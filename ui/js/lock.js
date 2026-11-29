@@ -1,6 +1,7 @@
 /* lock.js — первая настройка (пароль, ключ восстановления, Google Drive) и экран входа.
    До ввода пароля ядро не читает ни одного файла данных: всё, что здесь видно, — фото темы, часы и дата. */
 import { core, inTauri } from "./core.js";
+import { applyBrand } from "./branding.js";
 import { greetingText } from "./themes.js";
 import { driveGuide } from "./help.js";
 
@@ -327,6 +328,7 @@ export function runLock() {
           </form>
         </main>
         <p class="hub-lock__hint">${mode === "lock" ? "Нажмите любую клавишу" : "Enter — войти · Esc — назад"}</p>`;
+      applyBrand();
       H.icons(el);
       const form = el.querySelector("form"), input = form.querySelector("input");
       form.addEventListener("submit", async e => {

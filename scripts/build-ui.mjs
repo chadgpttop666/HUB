@@ -15,6 +15,8 @@ export function build({ quiet = false } = {}) {
   rmSync(dist, { recursive: true, force: true });
   mkdirSync(dist, { recursive: true });
   cpSync(join(root, "ui"), dist, { recursive: true });
+  mkdirSync(join(dist, "brand"), { recursive: true });
+  cpSync(join(root, "docs", "branding", "orbit", "app-icon.svg"), join(dist, "brand", "orbit.svg"));
   cpSync(join(root, "APP_SPEC.md"), join(dist, "APP_SPEC.md"));
 
   const hub = join(dist, "hub");

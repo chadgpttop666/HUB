@@ -472,20 +472,9 @@ pub fn run() {
 
             #[cfg(desktop)]
             {
-                use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
-                let capture = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space);
-                app.handle().plugin(
-                    tauri_plugin_global_shortcut::Builder::new()
-                        .with_handler(move |app, shortcut, event| {
-                            if shortcut == &capture && event.state() == ShortcutState::Pressed {
-                                desktop::hotkey(app);
-                            }
-                        })
-                        .build(),
-                )?;
-                if let Err(e) = app.global_shortcut().register(capture) {
-                    // клавиша может быть занята другой программой — хаб работает и без неё
-                    eprintln!("[хаб] Ctrl+Alt+Пробел не зарегистрирована: {e}");
+                app.handle().plugin(tauri_plugin_global_shortcut::Builder::new().build())?;
+                if let Err(e) = desktop::register_saved_capture(app.handle()) {
+                    eprintln!("[хаб] системное сочетание не зарегистрировано: {e}");
                 }
                 if let Err(e) = desktop::tray(app.handle()) {
                     eprintln!("[хаб] значок в трее не появился: {e}");
@@ -554,6 +543,8 @@ pub fn run() {
             desktop::mini_open_hub,
             #[cfg(desktop)]
             desktop::desktop_prefs,
+            #[cfg(desktop)]
+            desktop::desktop_capture_shortcut,
             #[cfg(desktop)]
             desktop::desktop_set
         ])

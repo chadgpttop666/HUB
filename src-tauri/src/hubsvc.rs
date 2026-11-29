@@ -517,11 +517,13 @@ pub async fn unlock(app: AppHandle, hub: State<'_, Hub>, store: State<'_, Store>
     hub.opened(&store);
     let _ = app.emit("hub://sync", hub.status(&store));
     hub.poke();
+    #[cfg(windows)]
+    crate::desktop::maximize_after_unlock(&app);
     Ok(())
 }
 
 #[tauri::command]
-pub async fn unlock_with_recovery(hub: State<'_, Hub>, store: State<'_, Store>, code: String, new_password: String) -> Result<(), String> {
+pub async fn unlock_with_recovery(app: AppHandle, hub: State<'_, Hub>, store: State<'_, Store>, code: String, new_password: String) -> Result<(), String> {
     let kf = hub.read_keys().ok_or("Хаб ещё не настроен")?;
     check_password(&new_password)?;
     let key = crypto::unlock_recovery(&kf, &code)?;
@@ -532,6 +534,10 @@ pub async fn unlock_with_recovery(hub: State<'_, Hub>, store: State<'_, Store>, 
     hub.opened(&store);
     hub.rt().keys_pending = true;
     hub.poke();
+    #[cfg(windows)]
+    crate::desktop::maximize_after_unlock(&app);
+    #[cfg(not(windows))]
+    let _ = app;
     Ok(())
 }
 

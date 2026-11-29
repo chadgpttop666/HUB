@@ -12,6 +12,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 use crate::hubsvc::Hub;
 use crate::store::Store;
@@ -19,42 +20,46 @@ use crate::store::Store;
 pub const MINI: &str = "mini";
 const MINI_W: f64 = 600.0;
 const MINI_H: f64 = 132.0;
+const DEFAULT_CAPTURE: &str = "Ctrl+Alt+Space";
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Prefs {
-    /// Крестик прячет хаб в трей: Ctrl+Alt+Пробел продолжает работать
+    /// Крестик прячет хаб в трей. Системная клавиша продолжает работать.
     pub close_to_tray: bool,
+    pub capture_shortcut: String,
     /// Подсказку «хаб в трее» уже показывали
     pub tray_hint_shown: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { close_to_tray: true, tray_hint_shown: false }
+        Prefs { close_to_tray: true, tray_hint_shown: false, capture_shortcut: DEFAULT_CAPTURE.into() }
     }
 }
 
 pub struct Desktop {
     file: PathBuf,
     prefs: Mutex<Prefs>,
+    shortcut_change: Mutex<()>,
 }
 
 impl Desktop {
     pub fn new(base: PathBuf) -> Self {
         let file = base.join("prefs.json");
         let prefs = fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Desktop { file, prefs: Mutex::new(prefs) }
+        Desktop { file, prefs: Mutex::new(prefs), shortcut_change: Mutex::new(()) }
     }
     fn get(&self) -> Prefs {
         self.prefs.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
     fn update(&self, f: impl FnOnce(&mut Prefs)) -> Result<(), String> {
         let mut p = self.prefs.lock().unwrap_or_else(|e| e.into_inner());
-        f(&mut p);
-        let tmp = self.file.with_extension("tmp");
-        fs::write(&tmp, serde_json::to_vec_pretty(&*p).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        fs::rename(&tmp, &self.file).map_err(|e| e.to_string())
+        let mut next = p.clone();
+        f(&mut next);
+        crate::store::write_atomic(&self.file, &serde_json::to_vec_pretty(&next).map_err(|e| e.to_string())?)?;
+        *p = next;
+        Ok(())
     }
 }
 
@@ -75,13 +80,42 @@ fn main_in_front(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
-/// Ctrl+Alt+Пробел: хаб впереди — курсор в его строку ввода; иначе — мини-окно поверх других программ.
-pub fn hotkey(app: &AppHandle) {
-    if main_in_front(app) {
+/// Хаб впереди — курсор в его строку ввода; иначе — мини-окно поверх других программ.
+fn hotkey(app: &AppHandle) {
+    if app.state::<Store>().is_open() && main_in_front(app) {
         let _ = app.emit_to("main", "hub://capture", ());
     } else {
         show_mini(app);
     }
+}
+
+#[cfg(windows)]
+pub fn maximize_after_unlock(app: &AppHandle) {
+    bring_to_front(app);
+    if let Some(w) = app.get_webview_window("main") {
+        if let Err(e) = w.maximize() {
+            eprintln!("[хаб] главное окно не развернулось: {e}");
+        }
+    }
+}
+
+fn capture_shortcut(text: &str) -> Result<Shortcut, String> {
+    let shortcut = text.replace("Meta+", "Super+").parse::<Shortcut>()
+        .map_err(|_| "Это сочетание не поддерживается системой".to_owned())?;
+    if !shortcut.mods.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER) {
+        return Err("Добавьте Ctrl, Alt или Win к системному сочетанию".into());
+    }
+    Ok(shortcut)
+}
+
+fn register_capture(app: &AppHandle, key: Shortcut) -> Result<(), String> {
+    app.global_shortcut().on_shortcut(key, |app, _, event| {
+        if event.state() == ShortcutState::Pressed { hotkey(app); }
+    }).map_err(|e| format!("Система не приняла сочетание. Оно может быть занято другой программой. {e}"))
+}
+
+pub fn register_saved_capture(app: &AppHandle) -> Result<(), String> {
+    register_capture(app, capture_shortcut(&app.state::<Desktop>().get().capture_shortcut)?)
 }
 
 pub fn show_mini(app: &AppHandle) {
@@ -152,7 +186,7 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
                     .notification()
                     .builder()
                     .title("Хаб работает в трее")
-                    .body("Ctrl+Alt+Пробел — мысль в корзину из любой программы. Выйти — правой кнопкой по значку хаба.")
+                    .body("Системное сочетание открывает мини-окно для записи мысли. Выйти можно через меню значка Хаба.")
                     .show();
             }
         }
@@ -171,7 +205,7 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
 
 pub fn tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Открыть хаб", true, None::<&str>)?;
-    let capture = MenuItem::with_id(app, "capture", "Мысль в корзину", true, Some("Ctrl+Alt+Space"))?;
+    let capture = MenuItem::with_id(app, "capture", "Мысль в корзину", true, None::<&str>)?;
     let lock = MenuItem::with_id(app, "lock", "Заблокировать", true, None::<&str>)?;
     let exit = MenuItem::with_id(app, "quit", "Выйти", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &capture, &lock, &PredefinedMenuItem::separator(app)?, &exit])?;
@@ -242,15 +276,43 @@ pub struct DesktopPrefs {
     close_to_tray: bool,
     autostart: bool,
     pending: usize,
+    capture_shortcut: String,
+    capture_available: bool,
 }
 
 #[tauri::command]
 pub fn desktop_prefs(app: AppHandle, d: State<'_, Desktop>, hub: State<'_, Hub>) -> DesktopPrefs {
+    let p = d.get();
     DesktopPrefs {
-        close_to_tray: d.get().close_to_tray,
+        close_to_tray: p.close_to_tray,
         autostart: app.autolaunch().is_enabled().unwrap_or(false),
         pending: hub.quick().pending_count(),
+        capture_available: capture_shortcut(&p.capture_shortcut).is_ok_and(|key| app.global_shortcut().is_registered(key)),
+        capture_shortcut: p.capture_shortcut,
     }
+}
+
+#[tauri::command]
+pub async fn desktop_capture_shortcut(app: AppHandle, d: State<'_, Desktop>, shortcut: String) -> Result<(), String> {
+    let next = capture_shortcut(&shortcut)?;
+    let _change = d.shortcut_change.lock().unwrap_or_else(|e| e.into_inner());
+    let manager = app.global_shortcut();
+    let old = capture_shortcut(&d.get().capture_shortcut).ok();
+    if old == Some(next) && manager.is_registered(next) { return Ok(()); }
+    register_capture(&app, next)?;
+    let registered_old = old.filter(|key| *key != next && manager.is_registered(*key));
+    if let Some(key) = registered_old {
+        if let Err(e) = manager.unregister(key) {
+            let _ = manager.unregister(next);
+            return Err(format!("Не удалось заменить системное сочетание. {e}"));
+        }
+    }
+    if let Err(e) = d.update(|p| p.capture_shortcut = shortcut) {
+        let _ = manager.unregister(next);
+        if let Some(key) = registered_old { let _ = register_capture(&app, key); }
+        return Err(e);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -271,5 +333,20 @@ pub fn refresh_autostart(app: &AppHandle) {
     let autostart = app.autolaunch();
     if let Err(e) = autostart.is_enabled().and_then(|on| if on { autostart.enable() } else { Ok(()) }) {
         eprintln!("[хаб] запись автозапуска не обновилась: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_desktop_prefs_get_default_shortcut_and_new_chords_parse() {
+        let prefs: Prefs = serde_json::from_str(r#"{"closeToTray":false}"#).unwrap();
+        assert!(!prefs.close_to_tray);
+        assert_eq!(prefs.capture_shortcut, DEFAULT_CAPTURE);
+        assert!(capture_shortcut("Ctrl+Shift+KeyJ").is_ok());
+        assert!(capture_shortcut("Meta+Digit3").is_ok());
+        assert!(capture_shortcut("Shift+KeyJ").is_err());
     }
 }

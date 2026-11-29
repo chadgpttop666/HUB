@@ -3,6 +3,7 @@ import { core, inTauri } from "./core.js";
 import { bindDriveClient, driveClientFields, withDriveClient } from "./lock.js";
 import { copyField } from "./help.js";
 import { handleConflict, renderConflicts } from "./conflicts.js";
+import { getShortcut, shortcutKbd } from "./shortcuts.js";
 
 const H = window.HubUI;
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -130,7 +131,7 @@ export function renderSyncSettings(el, ctx) {
         <label class="hub-field"><span class="hub-label">Запирать хаб без дела через</span>
           <span class="hub-select"><select id="sec-autolock">${[[5, "5 минут"], [15, "15 минут"], [60, "час"], [0, "не запирать"]].map(([v, l]) =>
             `<option value="${v}"${Number(state.local.autolock) === v ? " selected" : ""}>${l}</option>`).join("")}</select></span></label>
-        <button class="hub-btn" type="button" data-sec="lock"><i data-icon="lock"></i>Заблокировать <kbd class="hub-kbd">Ctrl</kbd><kbd class="hub-kbd">L</kbd></button>
+        <button class="hub-btn" type="button" data-sec="lock"><i data-icon="lock"></i>Заблокировать ${phone ? "" : `<span data-lock-keys>${shortcutKbd(getShortcut("lock"))}</span>`}</button>
       </div>
       <details class="shell-details" style="margin-top:var(--space-5)"><summary>Сменить пароль</summary>
         <form id="sec-pw" style="display:grid;gap:var(--space-3);max-width:420px;margin-top:var(--space-3)">

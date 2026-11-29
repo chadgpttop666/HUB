@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="hub/hub.css">
 <link rel="stylesheet" href="shell.css">
 <script src="hub/hub-ui.js"></script>
+<script src="hub/hub-keys.js"></script>
 <script type="module" src="js/main.js"></script>
 </head>
 <body>
@@ -34,10 +35,9 @@
 <!-- «Сегодня» -->
 <div class="hub-today" id="screen-today" hidden>
   <header class="hub-topbar">
-    <div><span class="hub-topbar__hello" id="today-hello">Добрый день</span> · <span id="today-date"></span></div>
+    <div><img class="shell-brand shell-brand--mobile" src="favicon.svg" alt="" width="20" height="20"><span class="hub-topbar__hello" id="today-hello">Добрый день</span> · <span id="today-date"></span></div>
     <div class="hub-topbar__right">
       <span id="today-sync"></span>
-      <span class="hub-row__trail shell-hint-keys"><kbd class="hub-kbd">Alt</kbd><kbd class="hub-kbd">1…9</kbd> приложения</span>
       <button class="hub-btn hub-btn--sm hub-btn--glass hub-btn--icon shell-desktop" type="button" data-go="settings" aria-label="Настройки" title="Настройки"><i data-icon="settings"></i></button>
       <button class="hub-btn hub-btn--sm hub-btn--glass shell-desktop" type="button" data-go="lock" title="Ctrl+L"><i data-icon="lock"></i>Заблокировать</button>
     </div>
@@ -61,7 +61,7 @@
   <header class="hub-topbar">
     <div><span class="hub-topbar__hello" id="triage-hello">Добрый день</span> · <span id="triage-date"></span></div>
     <div class="hub-topbar__right">
-      <button class="hub-btn hub-btn--sm hub-btn--glass" type="button" data-go="today"><i data-icon="house"></i>«Сегодня» <kbd class="hub-kbd">Esc</kbd></button>
+      <button class="hub-btn hub-btn--sm hub-btn--glass" type="button" data-go="today"><i data-icon="house"></i>«Сегодня» <span id="triage-back-key" class="shell-desktop"></span></button>
     </div>
   </header>
   <div class="hub-triage shell-triage" id="triage"></div>

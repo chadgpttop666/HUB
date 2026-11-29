@@ -41,10 +41,11 @@ export function injectPrelude(html, prelude) {
 }
 
 export class AppHost {
-  constructor({ state, container, getTheme, toast, onHotkey, onCard, onActivity }) {
+  constructor({ state, container, getTheme, getShortcuts, toast, onHotkey, onCard, onActivity }) {
     this.state = state;
     this.container = container;
     this.getTheme = getTheme;
+    this.getShortcuts = getShortcuts;
     this.toast = toast;
     this.onHotkey = onHotkey;
     this.onCard = onCard;
@@ -120,7 +121,7 @@ export class AppHost {
     const session = ++f.session;
     f.documents.set(session, new Map(Object.entries(dump.basis || {})));
     f.documents.delete(session - 2);
-    const boot = { appId: id, session, platform: document.documentElement.dataset.platform || "pc", data: dump.json, blobs: dump.blobs, theme: this.getTheme(), visible: this.active === id };
+    const boot = { appId: id, session, platform: document.documentElement.dataset.platform || "pc", data: dump.json, blobs: dump.blobs, theme: this.getTheme(), shortcuts: this.getShortcuts(), visible: this.active === id };
     const network = (app.manifest.permissions && app.manifest.permissions.network) || [];
     const prelude =
       `<meta http-equiv="Content-Security-Policy" content="${escAttr(buildCsp(base, appBase, network))}">` +
@@ -129,6 +130,7 @@ export class AppHost {
       `<link rel="stylesheet" href="${escAttr(base)}_hub/hub.css">` +
       `<link rel="stylesheet" href="${escAttr(base)}_hub/app.css">` +
       `<script>window.__HUB_BOOT__=${safeJson(boot)};</script>` +
+      `<script src="${escAttr(base)}_hub/hub-keys.js"></script>` +
       `<script src="${escAttr(base)}_hub/hub-app.js"></script>` +
       `<script src="${escAttr(base)}_hub/hub-ui.js"></script>`;
     f.inboxReady = false; f.sent.clear();
@@ -136,6 +138,7 @@ export class AppHost {
       if (!current()) return;
       f.loaded = true;
       this.post(id, "app.visibility", this.active === id);
+      this.post(id, "app.shortcuts", this.getShortcuts());
       if (f.pendingFiles) {
         this.post(id, "app.files", f.pendingFiles);
         f.pendingFiles = null;
@@ -193,6 +196,7 @@ export class AppHost {
     if (f && f.iframe.contentWindow) f.iframe.contentWindow.postMessage({ __hub: 1, event, payload }, "*");
   }
   broadcastTheme() { const t = this.getTheme(); for (const id of this.frames.keys()) this.post(id, "theme", t); }
+  broadcastShortcuts() { const keys = this.getShortcuts(); for (const id of this.frames.keys()) this.post(id, "app.shortcuts", keys); }
 
   /* доставки в приложения */
   flushDeliveries(id) {

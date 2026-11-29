@@ -97,6 +97,7 @@ const tauriCore = {
   miniHide: () => T.core.invoke("mini_hide"),
   desktopPrefs: () => T.core.invoke("desktop_prefs"),
   desktopSet: (prefs) => T.core.invoke("desktop_set", prefs),
+  desktopCaptureShortcut: shortcut => T.core.invoke("desktop_capture_shortcut", { shortcut }),
   onLockRequest(cb) { T.event.listen("hub://lock-request", () => cb()); },
   /* своё окно без системной рамки: свернуть, развернуть, закрыть */
   get nativeWindow() { return !!(T.window && !/Android/i.test(navigator.userAgent)); },

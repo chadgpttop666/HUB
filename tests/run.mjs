@@ -949,6 +949,112 @@ await test("старые уведомления о «Сегодня» закры
   } finally { await native.close(); }
 });
 
+await test("логотип переключается на телефоне, своё изображение переживает перезапуск", async () => {
+  const phone = await browser.newPage({ viewport: { width: 390, height: 780 } });
+  try {
+    await phone.addInitScript(() => {
+      window.__TAURI__ = { event: { listen: async () => {} }, core: {
+        invoke: async cmd => {
+          if (cmd === "hub_status") return { setupDone: true, unlocked: true, platform: "phone" };
+          if (cmd === "data_dump") return { json: {}, blobs: {} };
+          if (cmd === "apps_list") return [];
+        },
+      } };
+    });
+    await phone.goto(URL0);
+    await phone.locator('#navbar [data-go="settings"]').click();
+    const brand = phone.locator("#settings-brand");
+    await brand.getByRole("button", { name: "Орбита" }).click();
+    await phone.waitForFunction(() => {
+      const icon = document.querySelector(".shell-brand--mobile");
+      return icon.getAttribute("src") === "brand/orbit.svg" && icon.complete && icon.naturalWidth > 0;
+    });
+    await brand.locator('input[type="file"]').setInputFiles(join(root, "src-tauri", "icons", "32x32.png"));
+    await phone.waitForFunction(() => document.querySelector('link[rel="icon"]').href.startsWith("data:image/png;base64,"));
+    await phone.reload();
+    await phone.locator('#navbar [data-go="settings"]').click();
+    eq(await brand.getByRole("button", { name: "Свой", exact: true }).getAttribute("aria-pressed"), "true", "свой логотип сохранился");
+    await brand.getByRole("button", { name: "Удалить свой логотип" }).click();
+    eq(await brand.getByRole("button", { name: "Модульный", exact: true }).getAttribute("aria-pressed"), "true", "по умолчанию выбран модульный");
+  } finally { await phone.close(); }
+});
+
+await test("сочетания переназначаются в Хабе и в приложении, занятое системное сочетание обрабатывается", async () => {
+  const pc = await browser.newPage({ viewport: { width: 1024, height: 800 } });
+  try {
+    await pc.addInitScript(() => {
+      window.__captureAttempts = [];
+      const prefs = { closeToTray: true, captureShortcut: "Ctrl+Alt+Space", captureAvailable: true };
+      window.__TAURI__ = { event: { listen: async () => {} }, core: {
+        convertFileSrc: () => location.origin + "/hubapp/",
+        invoke: async (cmd, args) => {
+          if (cmd === "hub_status") return { setupDone: true, unlocked: true, platform: "pc" };
+          if (cmd === "apps_list") return [{ id: "repetition", manifest: { name: "Повторение", card: true } }];
+          if (cmd === "desktop_prefs") return prefs;
+          if (cmd === "data_dump") return { json: args.ns === "hub" ? { "settings-local": JSON.parse(localStorage.getItem("test:local")) || {} } : {}, blobs: {} };
+          if (cmd === "data_set" && args.key === "settings-local") localStorage.setItem("test:local", JSON.stringify(args.value));
+          if (cmd === "desktop_capture_shortcut") {
+            window.__captureAttempts.push(args.shortcut);
+            if (window.__captureAttempts.length === 1) throw "Это сочетание занято";
+            prefs.captureShortcut = args.shortcut;
+          }
+        },
+      } };
+    });
+    await pc.goto(URL0);
+    await pc.waitForSelector("#screen-today:not([hidden])");
+    await pc.evaluate(() => window.__hubShell.go("settings"));
+    const settings = pc.locator("#settings-shortcuts");
+    const dialog = pc.locator("dialog[aria-labelledby=shortcut-title]");
+    const recorder = dialog.locator("[data-record]");
+    const save = dialog.getByRole("button", { name: "Сохранить", exact: true });
+    await settings.locator('[data-shortcut="command"]').click();
+    await recorder.press("Control+l");
+    await dialog.getByText("Это сочетание уже назначено", { exact: false }).waitFor();
+    assert(await save.isDisabled(), "сочетание блокировки защищено от дубля");
+    await recorder.press("Control+Shift+y");
+    await save.click();
+    await dialog.waitFor({ state: "detached" });
+    await pc.evaluate(() => window.__hubShell.openApp("repetition"));
+    const frame = pc.frameLocator('iframe[data-app="repetition"]');
+    await frame.locator("#tab-base").click();
+    await pc.keyboard.press("Control+Shift+y");
+    await pc.locator(".hub-command[open]").waitFor();
+    await pc.keyboard.press("Escape");
+    await pc.reload();
+    await pc.waitForSelector("#screen-today:not([hidden])");
+    await pc.keyboard.press("Control+Shift+y");
+    await pc.locator(".hub-command[open]").waitFor();
+    await pc.keyboard.press("Escape");
+
+    await pc.evaluate(() => window.__hubShell.go("settings"));
+    const global = settings.locator('[data-shortcut="globalCapture"]');
+    await global.click();
+    await recorder.press("Alt+Shift+Space");
+    await save.click();
+    await dialog.getByText("Это сочетание занято", { exact: true }).waitFor();
+    eq(await global.locator("kbd").allTextContents(), ["Ctrl", "Alt", "Пробел"], "ошибка сохраняет прежнюю системную клавишу");
+    await recorder.press("Control+Alt+Shift+Space");
+    await save.click();
+    await dialog.waitFor({ state: "detached" });
+    eq(await global.locator("kbd").allTextContents(), ["Ctrl", "Alt", "Shift", "Пробел"], "системная клавиша обновилась");
+    eq(await pc.evaluate(() => window.__captureAttempts), ["Alt+Shift+Space", "Ctrl+Alt+Shift+Space"], "в ядро переданы обе попытки");
+
+    await settings.getByText("Ввод и навигация", { exact: true }).click();
+    await settings.locator('[data-shortcut="submit"]').click();
+    await recorder.press("Control+Enter");
+    await save.click();
+    await dialog.waitFor({ state: "detached" });
+    await pc.evaluate(() => window.__hubShell.go("today"));
+    const input = pc.locator("#capture-main input");
+    await input.fill("Проверка нового сочетания");
+    await input.press("Enter");
+    eq(await pc.evaluate(() => window.__hubShell.state.visibleItems().length), 0, "прежняя клавиша больше не сохраняет");
+    await input.press("Control+Enter");
+    await pc.waitForFunction(() => window.__hubShell.state.visibleItems().some(item => item.text === "Проверка нового сочетания"));
+  } finally { await pc.close(); }
+});
+
 await test("без ошибок в консоли", async () => { eq(errors, [], "ошибки страницы"); });
 
 await browser.close();

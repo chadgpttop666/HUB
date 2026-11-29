@@ -10,6 +10,9 @@ import { themeEditor, greetingText } from "./themes.js";
 import { openCommand } from "./command.js";
 import { aiGuide, showAiPrompt } from "./help.js";
 import { renderUpdates } from "./updates.js";
+import { applyBrand, renderBrand } from "./branding.js";
+import { editShortcut, getShortcut, loadShortcuts, matchesKey, matchShellKey, renderShortcuts,
+  shellShortcuts, shortcutKbd, shortcutLabel, shortcutLabels, triageShortcut } from "./shortcuts.js";
 
 const H = window.HubUI;
 const $ = sel => document.querySelector(sel);
@@ -22,6 +25,8 @@ const state = new HubState();
 let host = null;
 let themes = [];
 let view = { name: "today", app: null };
+let desktopKeys;
+let activeShellKeys = shellShortcuts();
 
 /* ───────── даты ───────── */
 const fmtLong = new Intl.DateTimeFormat("ru-RU", { weekday: "long", day: "numeric", month: "long" });
@@ -348,13 +353,13 @@ function setupCapture(form) {
   const send = form.querySelector(".hub-capture__send");
   const note = form.querySelector(".hub-capture__note");
   const compact = form.classList.contains("hub-capture--compact");
-  const idle = compact ? "" : "Enter — сохранить, разобрать можно потом";
+  const idle = () => compact ? "" : `${shortcutLabel(getShortcut("submit"))} — сохранить, разобрать можно потом`;
   let okTimer = null;
   function showIdle() {
     note.classList.remove("is-ok");
     const tags = tagsOf(input.value);
     if (tags.length) note.innerHTML = `<span>метки:</span>${tags.map(t => `<span class="hub-tag">#${esc(t)}</span>`).join("")}`;
-    else note.textContent = idle;
+    else note.textContent = idle();
   }
   input.addEventListener("input", () => {
     send.disabled = !input.value.trim();
@@ -364,7 +369,7 @@ function setupCapture(form) {
   form.addEventListener("submit", e => {
     e.preventDefault();
     const text = input.value.trim();
-    if (!text) { note.textContent = "Напишите мысль и нажмите Enter"; return; }
+    if (!text) { note.textContent = "Напишите мысль и сохраните её"; return; }
     const item = state.add(text);
     if (!item) return;
     lastAdded = item.id;
@@ -376,20 +381,25 @@ function setupCapture(form) {
     }
     clearTimeout(okTimer);
     note.classList.add("is-ok");
-    note.innerHTML = `${H.icon("check")}<span>В корзине — ${esc(plural(n, UNSORTED))} · <kbd class="hub-kbd">Ctrl</kbd><kbd class="hub-kbd">Z</kbd> — отменить</span>`;
+    note.innerHTML = `${H.icon("check")}<span>В корзине — ${esc(plural(n, UNSORTED))} · ${shortcutKbd(getShortcut("undo"))} — отменить</span>`;
     okTimer = setTimeout(() => { okTimer = null; showIdle(); }, 2600);
     bumpInboxCard();
   });
   input.addEventListener("keydown", e => {
-    if ((e.ctrlKey || e.metaKey) && e.code === "KeyZ" && !input.value && lastAdded) {
+    if (e.isComposing) return;
+    if (matchesKey(e, "submit")) {
+      e.preventDefault();
+      if (!e.repeat) form.requestSubmit();
+    } else if (matchesKey(e, "undo") && !input.value && lastAdded) {
       e.preventDefault();
       undoCapture();
       clearTimeout(okTimer); okTimer = null;
       note.classList.remove("is-ok"); note.textContent = "Убрано из корзины";
       okTimer = setTimeout(() => { okTimer = null; showIdle(); }, 2600);
-    } else if (e.key === "Escape" && view.name === "app") {
+    } else if (matchesKey(e, "back") && view.name === "app") {
+      e.preventDefault();
       input.blur(); host.focus(view.app);
-    }
+    } else if (e.key === "Enter" && getShortcut("submit") !== "Enter") e.preventDefault();
   });
   showIdle();
 }
@@ -421,7 +431,7 @@ function renderRail() {
     <button class="hub-rail__item" type="button" data-go="triage" title="Корзина" aria-label="Корзина${n ? `, ${n}` : ""}"><i data-icon="inbox"></i>${n ? `<span class="hub-rail__badge">${n > 99 ? "99+" : n}</span>` : ""}</button>
     <div class="hub-rail__sep"></div>
     ${appsInOrder().map((a, i) => `<button class="hub-rail__item" type="button" data-open="${esc(a.id)}"
-        title="${esc(a.manifest.name || a.id)}${i < 9 ? ` · Alt+${i + 1}` : ""}" aria-label="${esc(a.manifest.name || a.id)}"${cur("app", a.id)}>${iconHTML(a.manifest.icon)}</button>`).join("")}
+        title="${esc(a.manifest.name || a.id)}${i < 9 ? ` · ${esc(shortcutLabel(getShortcut(`app:${i + 1}`)))}` : ""}" aria-label="${esc(a.manifest.name || a.id)}"${cur("app", a.id)}>${iconHTML(a.manifest.icon)}</button>`).join("")}
     <div class="hub-rail__end"><button class="hub-rail__item" type="button" data-go="settings" title="Настройки" aria-label="Настройки"${cur("settings")}><i data-icon="settings"></i></button></div>`;
   H.icons($("#rail"));
 }
@@ -457,8 +467,8 @@ function renderTriage() {
       <i data-icon="inbox" class="hub-empty__icon"></i>
       <h2 class="hub-empty__title">Корзина пуста</h2>
       <p class="hub-empty__text">Всё разобрано${parts.length ? `: ${parts.join(", ")}` : ""}.${waiting ? ` Отложенные вернутся сами.` : ""}
-        Новая мысль — <kbd class="hub-kbd">Ctrl</kbd><kbd class="hub-kbd">Alt</kbd><kbd class="hub-kbd">Пробел</kbd> из любой программы.</p>
-      <div class="hub-empty__action"><button class="hub-btn hub-btn--primary" type="button" data-go="today">На «Сегодня» <kbd class="hub-kbd">Esc</kbd></button></div>
+        ${platform !== "phone" && desktopKeys?.captureAvailable !== false ? `Новая мысль из любой программы · ${shortcutKbd(getShortcut("globalCapture"))}.` : ""}</p>
+      <div class="hub-empty__action"><button class="hub-btn hub-btn--primary" type="button" data-go="today">На «Сегодня» <span class="shell-desktop">${shortcutKbd(getShortcut("back"))}</span></button></div>
     </div></div>`;
     H.icons(el);
     return;
@@ -478,15 +488,15 @@ function renderTriage() {
     <div>
       <div class="hub-triage__label" style="margin-bottom:var(--space-3)">Куда перенести</div>
       ${targets.length ? `<div class="hub-targets">${targets.map((t, i) => `<button class="hub-target" type="button" data-target="${i}">
-          ${iconHTML(t.icon)}<span class="hub-target__name">${esc(t.name)}</span><span class="hub-target__what">${esc(t.label)}</span><kbd class="hub-kbd">${i + 1}</kbd></button>`).join("")}</div>`
+          ${iconHTML(t.icon)}<span class="hub-target__name">${esc(t.name)}</span><span class="hub-target__what">${esc(t.label)}</span>${i < 9 ? `<span class="shell-desktop">${shortcutKbd(getShortcut(`target:${i + 1}`))}</span>` : ""}</button>`).join("")}</div>`
         : `<p class="hub-muted" style="margin:0">Пока ни одно приложение не принимает элементы корзины.</p>`}
     </div>
     <div class="hub-triage__actions">
-      <button class="hub-btn" type="button" data-tri="snooze" aria-haspopup="listbox" aria-expanded="false"><i data-icon="alarm-clock"></i>Отложить <kbd class="hub-kbd">S</kbd></button>
-      <button class="hub-btn hub-btn--danger" type="button" data-tri="delete"><i data-icon="trash-2"></i>Удалить <kbd class="hub-kbd">Del</kbd></button>
-      <button class="hub-btn hub-btn--quiet" type="button" data-tri="skip">Пропустить <kbd class="hub-kbd">→</kbd></button>
+      <button class="hub-btn" type="button" data-tri="snooze" aria-haspopup="listbox" aria-expanded="false"><i data-icon="alarm-clock"></i>Отложить <span class="shell-desktop">${shortcutKbd(getShortcut("snooze"))}</span></button>
+      <button class="hub-btn hub-btn--danger" type="button" data-tri="delete"><i data-icon="trash-2"></i>Удалить <span class="shell-desktop">${shortcutKbd(getShortcut("delete"))}</span></button>
+      <button class="hub-btn hub-btn--quiet" type="button" data-tri="skip">Пропустить <span class="shell-desktop">${shortcutKbd(getShortcut("next"))}</span></button>
     </div>
-    <p class="hub-hint" style="justify-content:center">${targets.length > 1 ? `1–${targets.length} перенести · ` : targets.length ? "1 перенести · " : ""}S отложить · Del удалить · ← → листать · Esc выйти</p>`;
+    ${platform !== "phone" ? `<p class="hub-hint" style="justify-content:center">${shortcutKbd(getShortcut("previous"))} — предыдущая мысль</p>` : ""}`;
   H.icons(el);
 }
 function currentItem() { const items = state.visibleItems(); return items[Math.min(tri.pos, items.length - 1)] || null; }
@@ -641,14 +651,16 @@ function triageKey(e) {
     else if (e.key === "Escape") { e.preventDefault(); closeSnoozeMenu(); }
     return;
   }
-  if (e.ctrlKey || e.altKey || e.metaKey) return;
-  if (e.key === "Escape") { e.preventDefault(); go("today"); return; }
-  if (!state.visibleItems().length) return;
-  if (/^Digit[1-9]$/.test(e.code) || /^Numpad[1-9]$/.test(e.code)) { e.preventDefault(); moveTo(Number(e.code.slice(-1)) - 1); }
-  else if (e.code === "KeyS") { e.preventDefault(); openSnoozeMenu(); }
-  else if (e.key === "Delete") { e.preventDefault(); deleteCurrent(); }
-  else if (e.key === "ArrowRight") { e.preventDefault(); step(1); }
-  else if (e.key === "ArrowLeft") { e.preventDefault(); step(-1); }
+  if (matchesKey(e, "back")) { e.preventDefault(); go("today"); return; }
+  if (!state.visibleItems().length || isTyping(e.target)) return;
+  const action = triageShortcut(e);
+  if (!action) return;
+  e.preventDefault();
+  if (e.repeat && action !== "previous" && action !== "next") return;
+  if (action.startsWith("target:")) moveTo(Number(action.slice(7)) - 1);
+  else if (action === "snooze") openSnoozeMenu();
+  else if (action === "delete") deleteCurrent();
+  else step(action === "next" ? 1 : -1);
 }
 
 /* ───────── настройки ───────── */
@@ -658,15 +670,7 @@ function renderSettings() {
   const keepConnection = !syncStatus.configured && !!syncPanel?.querySelector("#gc-id");
   const cur = currentTheme();
   const apps = appsInOrder();
-  const keys = [
-    [["Ctrl", "Alt", "Пробел"], "мысль в корзину из любой программы"],
-    [["Ctrl", "Пробел"], "к строке ввода (или /, на «Сегодня»)"],
-    [["Alt", "1…9"], "приложение по номеру"],
-    [["Enter"], "в строке ввода — сохранить; Ctrl Z — отменить"],
-    [["1…9", "S", "Del", "← →", "Esc"], "разбор корзины: перенести, отложить, удалить, листать, выйти"],
-    [["Ctrl", "K"], "командная строка: приложение, команда или запись"],
-    [["Ctrl", "L"], "заблокировать хаб"],
-  ];
+  const openGroups = [...el.querySelectorAll(".shell-shortcut-group")].map(group => group.open);
   el.innerHTML = `
     <div><h1 class="hub-page-title">Настройки</h1>
       <p class="hub-muted" style="margin:var(--space-1) 0 0">${syncStatus.configured ? "данные зашифрованы · синхронизация с Google Drive" : "данные зашифрованы · только на этом устройстве"}</p></div>
@@ -675,6 +679,7 @@ function renderSettings() {
         <input class="hub-input" id="set-name" maxlength="40" value="${esc(userName())}" placeholder="Имя для приветствия"></label>
       <p class="hub-hint" style="margin-top:var(--space-3)">Видно в приветствии на «Сегодня» и на экране входа. Своё приветствие можно задать в теме.</p>
     </section>
+    <section class="shell-section" id="settings-brand"></section>
     <section class="shell-section" id="settings-themes"><h2 class="hub-section-title">Тема</h2>
       <div class="hub-themes" role="radiogroup" aria-label="Тема">${allThemes().map(t => `
         <button class="hub-theme" type="button" role="radio" aria-checked="${t.id === cur.id}" data-theme-id="${esc(t.id)}">
@@ -701,7 +706,7 @@ function renderSettings() {
             <span class="hub-row__meta">${esc([a.manifest.version ? `версия ${a.manifest.version}` : "", { user: "из папки приложений", installed: "установлено" }[a.source] || "встроено",
               (a.manifest.accepts || []).length ? `принимает: ${(a.manifest.accepts || []).map(x => x.label).join(", ")}` : "",
               (a.manifest.permissions && (a.manifest.permissions.network || []).length) ? "сеть" : ""].filter(Boolean).join(" · "))}</span></button>
-          <span class="hub-row__trail">${i < 9 ? `<kbd class="hub-kbd">Alt</kbd><kbd class="hub-kbd">${i + 1}</kbd>` : ""}
+          <span class="hub-row__trail">${i < 9 && platform !== "phone" ? shortcutKbd(getShortcut(`app:${i + 1}`)) : ""}
             <button class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" type="button" data-app-move="${esc(a.id)}" data-d="-1" aria-label="Выше" title="Выше"${i === 0 ? " disabled" : ""}><i data-icon="arrow-up"></i></button>
             <button class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" type="button" data-app-move="${esc(a.id)}" data-d="1" aria-label="Ниже" title="Ниже"${i === apps.length - 1 ? " disabled" : ""}><i data-icon="arrow-down"></i></button>
             ${a.source === "installed" ? `<button class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" type="button" data-app-remove="${esc(a.id)}" aria-label="Удалить ${esc(a.manifest.name || a.id)}" title="Удалить"><i data-icon="trash-2"></i></button>` : ""}</span>
@@ -728,9 +733,13 @@ function renderSettings() {
       <p class="hub-muted">Для замера задержек откройте DevTools, выберите Performance, включите Screenshots и запишите переключение экранов.</p>
       <div class="hub-btn-row"><button class="hub-btn" type="button" data-act="devtools">Открыть DevTools</button></div>
     </section>` : ""}
-    ${platform !== "phone" ? `<section class="shell-section"><h2 class="hub-section-title">Клавиши</h2>
-      <dl class="shell-keys">${keys.map(([ks, what]) => `<dt>${ks.map(k => `<kbd class="hub-kbd">${esc(k)}</kbd>`).join(" ")}</dt><dd>${esc(what)}</dd>`).join("")}</dl>
-    </section>` : ""}`;
+    ${platform !== "phone" ? renderShortcuts(desktopKeys?.captureAvailable) : ""}`;
+  renderBrand($("#settings-brand"), toast);
+  el.querySelectorAll(".shell-shortcut-group").forEach((group, i) => { group.open = !!openGroups[i]; });
+  $("#settings-shortcuts")?.addEventListener("click", event => {
+    const button = event.target.closest("[data-shortcut]");
+    if (button) editShortcut(button.dataset.shortcut, saveShortcut);
+  });
   H.icons(el);
   const nm = $("#set-name");
   nm.addEventListener("change", () => { if (nm.value.trim() === userName()) return; state.setSetting("name", nm.value.trim()); applyTheme(); renderHello(); toast("Сохранено", { icon: "check" }); });
@@ -757,7 +766,8 @@ function renderDesktopPrefs(el, desk) {
         <label class="hub-switch"><input type="checkbox" role="switch" id="pc-autostart"${desk.autostart ? " checked" : ""}><span>Открывать хаб при входе в Windows</span></label>
         <label class="hub-switch"><input type="checkbox" role="switch" id="pc-tray"${desk.closeToTray ? " checked" : ""}><span>Крестик прячет хаб в трей</span></label>
       </div>
-      <p class="hub-hint" style="margin-top:var(--space-3)">${desk.closeToTray ? "Хаб остаётся в трее, и <kbd class=\"hub-kbd\">Ctrl</kbd><kbd class=\"hub-kbd\">Alt</kbd><kbd class=\"hub-kbd\">Пробел</kbd> открывает мини-окно поверх любой программы — даже когда хаб заперт: такая мысль запирается ключом этого компьютера и попадает в корзину после входа. Выйти — правой кнопкой по значку в трее." : "Крестик закрывает хаб совсем; Ctrl+Alt+Пробел работает, только пока хаб открыт."}</p>
+      <p class="hub-hint" style="margin-top:var(--space-3)">${desk.closeToTray ? "Хаб остаётся в трее после закрытия окна." : "Крестик завершает работу Хаба."}
+        ${desk.captureAvailable === false ? "" : `${shortcutKbd(getShortcut("globalCapture"))} открывает мини-окно поверх других программ.`}</p>
 `;
   for (const [sel, key] of [["#pc-autostart", "autostart"], ["#pc-tray", "closeToTray"]]) {
     const sw = el.querySelector(sel);
@@ -787,15 +797,38 @@ function syncCtx() {
 }
 
 /* ───────── клавиши ───────── */
-function hotkeyOf(e) {
-  if (e.ctrlKey && !e.altKey && !e.shiftKey && e.code === "Space") return "capture";
-  if (e.ctrlKey && !e.altKey && e.code === "KeyK") return "command";
-  if (e.ctrlKey && !e.altKey && e.code === "KeyL") return "lock";
-  if (e.altKey && !e.ctrlKey && /^Digit[1-9]$/.test(e.code)) return "app:" + e.code.slice(5);
-  return null;
+function refreshShortcuts() {
+  loadShortcuts(state.local?.shortcuts, desktopKeys?.captureShortcut ?? state.local?.shortcuts?.globalCapture);
+  activeShellKeys = shellShortcuts();
+  host?.broadcastShortcuts();
+  for (const b of document.querySelectorAll('button[data-go="lock"]')) b.title = `Заблокировать · ${shortcutLabel(getShortcut("lock"))}`;
+  const top = document.querySelector('button[data-panel="top"]');
+  top.title = `Строка ввода сверху · ${shortcutLabel(getShortcut("capture"))}`;
+  $("#triage-back-key").innerHTML = shortcutKbd(getShortcut("back"));
+  const lockHint = $("[data-lock-keys]");
+  if (lockHint) lockHint.innerHTML = shortcutKbd(getShortcut("lock"));
+  const input = $("#capture-main .hub-capture__input");
+  const note = $("#capture-main .hub-capture__note");
+  if (!input.value && !note.classList.contains("is-ok")) note.textContent = `${shortcutLabel(getShortcut("submit"))} — сохранить, разобрать можно потом`;
 }
+
+async function saveShortcut(id, value) {
+  if (id === "globalCapture" && inTauri) {
+    await core.desktopCaptureShortcut(value);
+    desktopKeys = { ...desktopKeys, captureShortcut: value, captureAvailable: true };
+  } else {
+    const shortcuts = { ...state.local.shortcuts, [id]: value };
+    await state.save("settings-local", { ...state.local, shortcuts });
+    state.local.shortcuts = shortcuts;
+  }
+  refreshShortcuts();
+  renderRail();
+  if (view.name === "settings") renderSettings();
+  toast("Сочетание сохранено", { icon: "check" });
+}
+
 function handleHotkey(k) {
-  if (!unlocked) return;
+  if (!unlocked || $("dialog[aria-labelledby=shortcut-title][open]")) return;
   if (k === "capture") focusCapture();
   else if (k === "lock") lockNow();
   else if (k.startsWith("app:")) { const a = appsInOrder()[Number(k.slice(4)) - 1]; if (a) openApp(a.id); }
@@ -811,30 +844,31 @@ function openPalette() {
     openItem: id => { startTriage(); const i = state.visibleItems().findIndex(x => x.id === id); if (i >= 0) { tri.pos = i; renderTriage(); } },
     capture: text => { const item = state.add(text); if (item) { lastAdded = item.id; toast(`В корзине — ${plural(state.visibleItems().length, UNSORTED)}`, { icon: "check", tone: "accent", action: "Отменить", onAction: undoCapture, timeout: 2600 }); } },
     commands: [
-      { id: "capture", label: "Новая мысль", icon: "lightbulb", keys: ["Ctrl", "Пробел"], words: "корзина ввод", run: () => focusCapture() },
+      { id: "capture", label: "Новая мысль", icon: "lightbulb", keys: shortcutLabels(getShortcut("capture")), words: "корзина ввод", run: () => focusCapture() },
       { id: "today", label: "Сегодня", icon: "house", words: "главная", run: () => go("today") },
       { id: "triage", label: "Разобрать корзину", icon: "inbox", meta: plural(state.visibleItems().length, ["элемент", "элемента", "элементов"]), words: "разбор", run: () => go("triage") },
       ...(syncStatus.configured ? [{ id: "sync", label: "Синхронизировать сейчас", icon: "refresh-cw", words: "drive google", run: () => { core.syncNow(); toast("Синхронизация запущена", { icon: "refresh-cw" }); } }] : []),
       { id: "theme", label: "Сменить тему…", icon: "palette", words: "фон фото", run: () => { go("settings"); setTimeout(() => { const s = $("#settings-themes"); if (s) s.scrollIntoView({ block: "start" }); }, 80); } },
       ...(inTauri && platform !== "phone" ? [{ id: "install", label: "Установить приложение…", icon: "package", words: "zip папка", run: () => pickAndInstall("folder", installCtx()) }] : []),
       { id: "settings", label: "Настройки", icon: "settings", run: () => go("settings") },
-      { id: "lock", label: "Заблокировать", icon: "lock", keys: ["Ctrl", "L"], words: "запереть", run: () => lockNow() },
+      { id: "lock", label: "Заблокировать", icon: "lock", keys: shortcutLabels(getShortcut("lock")), words: "запереть", run: () => lockNow() },
     ],
   });
 }
 const isTyping = t => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 document.addEventListener("keydown", e => {
-  if (!unlocked) return;
+  if (!unlocked || e.defaultPrevented || e.isComposing || e.target.closest?.("dialog")) return;
   if (e.key === "F12" && inTauri && platform !== "phone") {
     e.preventDefault();
     core.openDevTools().catch(err => toast(String(err.message || err), { tone: "danger", icon: "circle-alert" }));
     return;
   }
-  const k = hotkeyOf(e);
-  if (k) { e.preventDefault(); handleHotkey(k); return; }
+  const k = matchShellKey(e, activeShellKeys);
+  if (k) { e.preventDefault(); if (!e.repeat) handleHotkey(k); return; }
+  if (!inTauri && matchesKey(e, "globalCapture")) { e.preventDefault(); if (!e.repeat) handleHotkey("capture"); return; }
   if (view.name === "triage") { triageKey(e); return; }
-  if (view.name === "today" && e.key === "/" && !isTyping(e.target)) { e.preventDefault(); focusCapture(); return; }
-  if (view.name === "settings" && e.key === "Escape" && !isTyping(e.target)) { go("today"); }
+  if (view.name === "today" && matchesKey(e, "todayCapture") && !isTyping(e.target)) { e.preventDefault(); focusCapture(); return; }
+  if (view.name === "settings" && matchesKey(e, "back") && !isTyping(e.target)) { go("today"); }
 });
 
 /* ───────── клики ───────── */
@@ -1073,6 +1107,7 @@ async function start() {
   html.dataset.view = "none";
   if (core.nativeWindow) html.dataset.nativeWindow = "";
   H.icons($("#titlebar"));
+  applyBrand();
   window.__hubShell = { state, core, go, openApp, lockNow, get host() { return host; }, get unlocked() { return unlocked; } };   // для тестов и отладки
   if (!st.setupDone) await runSetup(st);
   else if (!st.unlocked) await runLock();
@@ -1081,7 +1116,8 @@ async function start() {
 
 /* после пароля: данные, приложения, «Сегодня» */
 async function enterHub() {
-  await state.load();
+  [, desktopKeys] = await Promise.all([state.load(), inTauri && platform !== "phone" ? core.desktopPrefs().catch(() => undefined) : undefined]);
+  refreshShortcuts();
   unlocked = true; lastActivity = Date.now();
   // имя, введённое при настройке (до того, как появились данные), переезжает в общие настройки
   if (typeof state.settings.name !== "string") { let n = ""; try { n = localStorage.getItem("hub:name") || ""; } catch { /* нет */ } state.setSetting("name", n); }
@@ -1094,6 +1130,7 @@ async function enterHub() {
       state,
       container: $("#frames"),
       getTheme: themePayload,
+      getShortcuts: () => activeShellKeys,
       toast,
       onHotkey: handleHotkey,
       onCard: () => {},

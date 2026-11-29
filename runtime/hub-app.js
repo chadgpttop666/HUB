@@ -16,6 +16,7 @@
   var appId = boot.appId || "app";
   var session = boot.session;
   var visible = boot.visible !== false;
+  var shortcuts = boot.shortcuts || {};
 
   /* ───────── связь с хабом ───────── */
   var seq = 0, waiting = {};
@@ -50,6 +51,7 @@
       return;
     }
     if (m.event === "app.visibility") visible = !!m.payload;
+    if (m.event === "app.shortcuts") shortcuts = m.payload || {};
     if (m.event === "theme") applyTheme(m.payload);
     else if (m.event === "inbox.items") receiveItems(m.payload || []);
     else if (m.event === "today.action") emit("today.action", m.payload || {});
@@ -569,13 +571,9 @@
   /* ───────── горячие клавиши хаба ─────────
      Пока фокус внутри приложения, клавиши хаба всё равно должны работать: передаём их хабу. */
   document.addEventListener("keydown", function (e) {
-    var k = null;
-    if (e.ctrlKey && !e.altKey && !e.shiftKey && e.code === "Space") k = "capture";
-    else if (e.ctrlKey && !e.altKey && e.code === "KeyK") k = "command";
-    else if (e.ctrlKey && !e.altKey && e.code === "KeyL") k = "lock";
-    else if (e.altKey && !e.ctrlKey && /^Digit[1-9]$/.test(e.code)) k = "app:" + e.code.slice(5);
+    var k = window.HubKeys && window.HubKeys.match(e, shortcuts);
     if (!k) return;
     e.preventDefault(); e.stopPropagation();
-    send("hotkey", { key: k });
+    if (!e.repeat) send("hotkey", { key: k });
   }, true);
 })();
