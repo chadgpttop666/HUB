@@ -53,12 +53,23 @@
 .shell-choice { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--space-3); }
 .shell-drive-fields { display: grid; gap: var(--space-3); margin-top: var(--space-4); }
 .shell-details summary { cursor: pointer; }
-.shell-conflict { padding: var(--space-3); min-width: 0; overflow-wrap: anywhere; }
+.shell-conflict-list { margin: var(--space-3) 0; padding: var(--space-1) var(--space-2); }
+.shell-conflict { display: flex; justify-content: space-between; align-items: start; flex-wrap: wrap; gap: var(--space-2) var(--space-4); padding: var(--space-3); min-width: 0; overflow-wrap: anywhere; }
+.shell-conflict-title { font-size: var(--font-size-md); }
+.shell-conflict-archive { margin-block: var(--space-3); }
+.shell-conflict-archive > summary { padding-block: var(--space-2); }
+.shell-conflict-dialog { width: min(880px, calc(100% - 24px)); max-width: none; }
 .shell-conflict-versions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: var(--space-3); margin-top: var(--space-3); }
 .shell-conflict-version { display: grid; justify-items: start; align-content: start; gap: var(--space-2); min-width: 0; padding: var(--space-3); border-radius: var(--radius-sm); background: var(--surface-sunken); }
 .shell-conflict-version details { width: 100%; min-width: 0; }
 .shell-conflict-version .shell-pre { max-height: 14rem; overflow: auto; }
 .shell-conflict-excerpt { margin: 0; }
+.shell-conflict-version h3 { margin: 0; font-size: var(--font-size-md); }
+.shell-conflict-fields { display: grid; gap: var(--space-2); width: 100%; margin: 0; }
+.shell-conflict-fields dt { color: var(--text-muted); font-size: var(--font-size-sm); }
+.shell-conflict-fields dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.shell-conflict-difference { border-inline-start: 2px solid var(--accent); padding-inline-start: var(--space-2); }
+.shell-conflict-actions { flex-wrap: wrap; }
 .shell-pre { margin: var(--space-4) 0 0; padding: var(--space-3) var(--space-4); border-radius: var(--radius-sm); background: var(--surface-sunken);
   font-size: var(--font-size-sm); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
 .shell-form-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-4); }

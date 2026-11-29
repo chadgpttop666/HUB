@@ -235,7 +235,11 @@ fn crypt(path: &str) -> String {
 pub fn absorb(store: &Store, st: &mut State) -> Result<bool, String> {
     let _g = store.mutation_guard();
     let mut conflicts_changed = false;
+    // Старые версии отправляли вычисляемые карточки «Сегодня». Оставляем локальный
+    // кэш доступным, а уже подготовленные операции исключаем из обмена.
+    st.dirty.retain(|id, _| { let (ns, key) = split_id(id); !local_only(ns, key) });
     for change in store.changes() {
+        if local_only(&change.ns, &change.key) { continue; }
         let id = id_of(&change.ns, &change.key);
         if st.versions.get(&id).is_some_and(|(ts, dev)| *ts == change.ts && *dev == st.device) {
             continue;
@@ -264,6 +268,7 @@ pub fn pending_info(store: &Store, st: &State) -> (usize, u64) {
     let mut count = st.dirty.len();
     let mut last = st.dirty.values().copied().max().unwrap_or(0);
     for change in store.changes() {
+        if local_only(&change.ns, &change.key) { continue; }
         if !st.dirty.contains_key(&id_of(&change.ns, &change.key)) {
             count += 1;
         }
@@ -274,7 +279,8 @@ pub fn pending_info(store: &Store, st: &State) -> (usize, u64) {
 
 pub fn checkpoint(store: &Store, st: &State, path: &Path, key: &DataKey) -> Result<(), String> {
     save_sealed(path, key, st)?;
-    store.acknowledge_changes(|c| st.versions.get(&id_of(&c.ns, &c.key)).is_some_and(|(ts, dev)| *ts == c.ts && *dev == st.device))
+    store.acknowledge_changes(|c| local_only(&c.ns, &c.key)
+        || st.versions.get(&id_of(&c.ns, &c.key)).is_some_and(|(ts, dev)| *ts == c.ts && *dev == st.device))
 }
 
 /// Первое устройство: всё, что уже есть в хабе, — в журнал.
@@ -908,6 +914,15 @@ mod tests {
         assert_eq!(conflicts.len(), 1, "конфликт виден и на ПК");
         assert_eq!(conflicts[0].1["variants"][0]["json"], json!([{"title": "Кант"}, {"title": "с ПК"}]));
         assert_eq!(conflicts[0].1["variants"][1]["json"], want);
+
+        // Сводки «Сегодня» вычисляются на каждом устройстве из его данных.
+        let card = "cards/repetition";
+        pc.store.set_json("hub", card, &json!({"main": "сводка ПК"})).unwrap();
+        ph.store.set_json("hub", card, &json!({"main": "сводка телефона"})).unwrap();
+        pc.st.dirty.insert(id_of("hub", card), 1); // незавершённая отправка из прежней версии
+        assert_eq!(sync_hub(&pc.store, &r, &mut pc.st).unwrap().pushed, 0);
+        assert_eq!(sync_hub(&ph.store, &r, &mut ph.st).unwrap().conflicts, 0);
+        assert_eq!(ph.store.get_json("hub", card).unwrap(), Some(json!({"main": "сводка телефона"})));
 
         // ничего нового — ничего не отправляется
         let rep = sync_hub(&pc.store, &r, &mut pc.st).unwrap();

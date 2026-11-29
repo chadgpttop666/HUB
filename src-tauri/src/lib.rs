@@ -19,7 +19,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use store::{Dump, Stat, Store};
+use store::{Dump, RecordPreview, Stat, Store};
 use sync::Clock;
 use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
@@ -44,6 +44,11 @@ async fn data_get(store: State<'_, Store>, ns: String, key: String) -> Result<Op
 #[tauri::command]
 async fn data_stat(store: State<'_, Store>, ns: String, key: String) -> Result<Option<Stat>, String> {
     store.stat(&ns, &key)
+}
+
+#[tauri::command]
+async fn data_preview(store: State<'_, Store>, ns: String, key: String) -> Result<RecordPreview, String> {
+    store.record_preview(&ns, &key)
 }
 
 #[tauri::command]
@@ -495,6 +500,7 @@ pub fn run() {
             data_dump,
             data_get,
             data_stat,
+            data_preview,
             data_set,
             data_remove,
             data_conflict_blob,

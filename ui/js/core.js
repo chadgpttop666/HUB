@@ -229,3 +229,10 @@ const devCore = {
 };
 
 export const core = inTauri ? tauriCore : devCore;
+
+// Для сравнения старой копии достаточно типа вложения, без загрузки содержимого.
+export async function recordPreview(ns, key) {
+  if (inTauri) return T.core.invoke("data_preview", { ns, key });
+  const json = await core.get(ns, key);
+  return json instanceof Blob ? { blob: true } : json === undefined ? { del: true } : { json };
+}

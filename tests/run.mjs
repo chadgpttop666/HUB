@@ -865,7 +865,7 @@ await test("конфликт данных показывает обе верси
   try {
     await native.addInitScript(() => {
       const conflict = {
-        ns: "repetition", key: "cards/example", at: 1700000000002,
+        ns: "repetition", key: "localstorage/tb-record%2Fr-example", at: 1700000000002,
         basis: { pc: 1700000000001, phone: 1700000000002 },
         variants: [{ dev: "pc", ts: 1700000000001, json: { record: { title: "Карточка с ПК", body: "Исходный конспект" } } },
           { dev: "phone", ts: 1700000000002, del: true }],
@@ -888,13 +888,64 @@ await test("конфликт данных показывает обе верси
     await native.locator('#navbar [data-go="settings"]').click();
     const panel = native.locator("#sync-conflicts");
     await panel.getByText("Карточка с ПК", { exact: true }).waitFor();
-    await panel.getByText("Запись удалена").waitFor();
-    await panel.getByRole("button", { name: "Выбрать эту версию" }).click();
+    await panel.getByRole("button", { name: "Сравнить" }).click();
+    const comparison = native.locator(".shell-conflict-dialog");
+    await comparison.getByText("Запись удалена.").waitFor();
+    await comparison.getByText("Исходный конспект", { exact: true }).waitFor();
+    assert((await comparison.innerText()).includes("2023"), "в сравнении видна дата правки");
+    await comparison.getByRole("button", { name: "Использовать другую правку" }).click();
+    await native.getByRole("button", { name: "Применить версию" }).click();
     await panel.waitFor({ state: "hidden" });
     eq(await native.evaluate(() => window.__resolution), {
-      ns: "repetition", key: "cards/example", value: { record: { title: "Карточка с ПК", body: "Исходный конспект" } },
+      ns: "repetition", key: "localstorage/tb-record%2Fr-example", value: { record: { title: "Карточка с ПК", body: "Исходный конспект" } },
       basis: { pc: 1700000000001, phone: 1700000000002 },
     }, "выбор отправлен с обеими версиями конфликта");
+  } finally { await native.close(); }
+});
+
+await test("старые уведомления о «Сегодня» закрываются вместе, старый конфликт записи показывает текущую и сохранённую версии", async () => {
+  const native = await browser.newPage({ viewport: { width: 360, height: 760 } });
+  try {
+    await native.addInitScript(() => {
+      const items = {
+        "cards/calendar": { main: "Сегодня два события" },
+        "inbox/one": { id: "one", text: "Текущий текст" },
+        "conflicts/old-card": { ns: "hub", key: "cards/calendar", ts: 1700000000000, dev: "pc-123", value: { main: "Сегодня одно событие" } },
+        "conflicts/old-card-2": { ns: "hub", key: "cards/repetition", ts: 1700000000000, dev: "pc-123", value: { main: "Нет вопросов" } },
+        "conflicts/old-inbox": { ns: "hub", key: "inbox/one", ts: 1700000000000, dev: "pc-123", value: { text: "Текст сохранённой копии" } },
+        "conflicts/old-file": { ns: "repetition", key: "attachment", ts: 1700000000000, dev: "pc-123", value: null },
+      };
+      window.__dismissals = [];
+      window.__TAURI__ = { event: { listen: async () => {} }, core: {
+        convertFileSrc: () => location.origin + "/hubapp/",
+        invoke: async (command, args) => {
+          if (command === "hub_status") return { setupDone: true, unlocked: true, platform: "phone" };
+          if (command === "sync_status") return { state: "idle", device: "phone-456", configured: true, folders: [] };
+          if (command === "apps_list") return [];
+          if (command === "data_dump") return { json: args.ns === "hub" ? items : {}, blobs: {} };
+          if (command === "data_preview") return args.key === "attachment" ? { blob: true } : { json: items[args.key], ts: 1700000000001, dev: "phone-456" };
+          if (command === "data_remove") { window.__dismissals.push(args.key); delete items[args.key]; }
+        },
+      } };
+    });
+    await native.goto(URL0);
+    await native.locator('#navbar [data-go="settings"]').click();
+    const panel = native.locator("#sync-conflicts");
+    await panel.getByText("Уведомления о карточках «Сегодня» · 2").click();
+    await panel.getByRole("button", { name: "Закрыть все уведомления о карточках (2)", exact: true }).click();
+    await native.getByRole("button", { name: "Закрыть уведомления", exact: true }).click();
+    await panel.locator(".shell-conflict-archive").waitFor({ state: "hidden" });
+    eq(await native.evaluate(() => window.__dismissals), ["conflicts/old-card", "conflicts/old-card-2"], "удалены только уведомления о сводках");
+    await panel.getByRole("listitem").filter({ hasText: "Текст сохранённой копии" }).getByRole("button", { name: "Сравнить" }).click();
+    const comparison = native.locator(".shell-conflict-dialog");
+    await comparison.getByText("Текущий текст", { exact: true }).waitFor();
+    await comparison.getByText("Телефон (это устройство)", { exact: false }).waitFor();
+    await comparison.getByText("Текст сохранённой копии", { exact: true }).first().waitFor();
+    await comparison.getByRole("button", { name: "Оставить как сейчас" }).click();
+    eq(await native.evaluate(() => window.__dismissals.at(-1)), "conflicts/old-inbox", "текущая запись осталась прежней");
+    await panel.getByRole("button", { name: "Сравнить" }).click();
+    await comparison.getByText("Содержимое старой копии недоступно.").waitFor();
+    eq(await comparison.getByRole("button", { name: "Заменить сохранённой копией" }).count(), 0, "неизвестная операция не превращается в удаление");
   } finally { await native.close(); }
 });
 

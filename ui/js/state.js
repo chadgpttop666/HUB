@@ -21,6 +21,7 @@ export let DEVICE = "pc";
 export function setDevice(d) { DEVICE = d || "pc"; }
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 export const tagsOf = text => [...new Set((String(text).match(/(^|\s)#([\p{L}\p{N}_-]+)/gu) || []).map(t => t.trim().slice(1).toLowerCase()))];
+export const isCardConflict = c => c.ns === "hub" && c.key.startsWith("cards/");
 
 export class HubState extends EventTarget {
   constructor() {
@@ -69,6 +70,7 @@ export class HubState extends EventTarget {
     this.conflicts.sort((a, b) => (b.at || 0) - (a.at || 0));
   }
   changed(what) { this.dispatchEvent(new CustomEvent("change", { detail: what })); }
+  get unresolvedCount() { return this.conflicts.filter(c => !isCardConflict(c)).length; }
   save(key, value) {
     return persist(key, value, this.revisions).catch(e => { if (this.onError) this.onError(e); throw e; });
   }
@@ -163,7 +165,7 @@ export class HubState extends EventTarget {
   }
 
   /* конфликты синхронизации: вернуть проигравшую версию или забыть о ней */
-  async restoreConflict(id, stamp) {
+  async restoreConflict(id, stamp, basis) {
     const c = this.conflicts.find(x => x.id === id);
     if (!c) throw new Error("Конфликт уже закрыт");
     if (c.variants) {
@@ -179,14 +181,20 @@ export class HubState extends EventTarget {
       this.changed("conflicts");
       return c;
     }
-    if (c.value === null || c.value === undefined) await core.remove(c.ns, c.key);
-    else await core.set(c.ns, c.key, c.value);
+    if (c.value == null) throw new Error("Содержимое сохранённой версии недоступно");
+    await core.set(c.ns, c.key, c.value, basis);
     await this.dropConflict(id);
     return c;
   }
   async dropConflict(id) {
-    this.conflicts = this.conflicts.filter(x => x.id !== id);
-    await this.save(`conflicts/${id}`, undefined);
+    await this.dropConflicts([id]);
+  }
+  async dropConflicts(ids) {
+    // Для современных конфликтов нужен выбор версии. Их нельзя закрыть удалением уведомления.
+    const allowed = new Set(this.conflicts.filter(c => !c.variants || isCardConflict(c)).map(c => c.id));
+    const dismissed = new Set(ids.filter(id => allowed.has(id)));
+    await Promise.all([...dismissed].map(id => this.save(`conflicts/${id}`, undefined)));
+    this.conflicts = this.conflicts.filter(c => !dismissed.has(c.id));
     this.changed("conflicts");
   }
 }

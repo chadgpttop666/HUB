@@ -3,12 +3,30 @@
 //   разрешение пользователь включает сам: Настройки Android → Приложения → Хаб;
 // - библиотеки распаковываются на диск (useLegacyPackaging) — иначе librclone.so нельзя запустить;
 // - системные полосы, вырезы экрана и клавиатура учитываются в MainActivity.
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
 const app = join("src-tauri", "gen", "android", "app");
-const manifestPath = join(app, "src", "main", "AndroidManifest.xml");
+const sources = join(app, "src", "main");
+const manifestPath = join(sources, "AndroidManifest.xml");
 let m = readFileSync(manifestPath, "utf8");
+const icons = join("src-tauri", "gen", "brand-icons", "android");
+for (const folder of readdirSync(icons)) {
+  const target = join(sources, "res", folder);
+  mkdirSync(target, { recursive: true });
+  for (const file of readdirSync(join(icons, folder))) {
+    const name = file.replace(/^ic_launcher/, "hub_launcher");
+    const source = join(icons, folder, file);
+    if (file.endsWith(".xml")) {
+      const xml = readFileSync(source, "utf8").replaceAll("ic_launcher", "hub_launcher");
+      writeFileSync(join(target, name), xml);
+      if (file === "ic_launcher.xml") writeFileSync(join(target, "hub_launcher_round.xml"), xml);
+    } else copyFileSync(source, join(target, name));
+  }
+}
+m = m.replace(/<application\b[^>]*>/, tag => tag
+  .replace(/\s+android:(?:icon|roundIcon)="[^"]*"/g, "")
+  .replace(/>$/, ' android:icon="@mipmap/hub_launcher" android:roundIcon="@mipmap/hub_launcher_round">'));
 for (const perm of ["android.permission.MANAGE_EXTERNAL_STORAGE", "android.permission.POST_NOTIFICATIONS", "android.permission.INTERNET", "android.permission.REQUEST_INSTALL_PACKAGES", "android.permission.SCHEDULE_EXACT_ALARM", "android.permission.RECEIVE_BOOT_COMPLETED", "android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK", "android.permission.WAKE_LOCK"]) {
   if (!m.includes(perm)) m = m.replace(/<application/, `<uses-permission android:name="${perm}" />\n    <application`);
 }
@@ -33,7 +51,6 @@ if (!m.includes("CalendarAlarmReceiver")) {
   </application>`);
 }
 writeFileSync(manifestPath, m);
-const sources = join(app, "src", "main");
 const kotlin = join(sources, "java", "local", "hub", "mobile");
 const xml = join(sources, "res", "xml");
 mkdirSync(kotlin, { recursive: true });

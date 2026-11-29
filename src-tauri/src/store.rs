@@ -56,7 +56,7 @@ pub struct Change {
 }
 
 pub(crate) fn local_only(ns: &str, key: &str) -> bool {
-    (ns == "hub" && (key == "settings-local" || key.starts_with("device/") || key.starts_with("conflicts/causal/")))
+    (ns == "hub" && (key == "settings-local" || key.starts_with("device/") || key.starts_with("conflicts/causal/") || key.starts_with("cards/")))
         || (ns == "calendar" && key == "device/calendar-import")
 }
 
@@ -94,6 +94,19 @@ pub struct Dump {
     pub json: Map<String, Value>,
     pub blobs: Map<String, Value>,
     pub basis: BTreeMap<String, Clock>,
+}
+
+#[derive(Serialize)]
+pub struct RecordPreview {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    json: Option<Value>,
+    blob: bool,
+    del: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ts: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dev: Option<String>,
+    basis: Clock,
 }
 
 const MAX_KEY: usize = 512;
@@ -444,6 +457,22 @@ impl Store {
             return Ok(Some(Stat { kind: "blob", mime: Some(mime), size: plain_size(m.len()) }));
         }
         Ok(None)
+    }
+
+    pub fn record_preview(&self, ns: &str, key: &str) -> Result<RecordPreview, String> {
+        let _g = self.mutation_guard();
+        self.data_key()?;
+        let stat = self.stat(ns, key)?;
+        let revisions = self.revisions.lock().unwrap_or_else(|e| e.into_inner());
+        let revision = revisions.namespaces.get(ns).and_then(|keys| keys.get(key)).filter(|_| !local_only(ns, key));
+        Ok(RecordPreview {
+            json: self.get_json(ns, key)?,
+            blob: stat.as_ref().is_some_and(|s| s.kind == "blob"),
+            del: stat.is_none(),
+            ts: revision.map(|r| r.ts),
+            dev: revision.map(|r| r.dev.clone()),
+            basis: revision.map(Revision::clock).unwrap_or_default(),
+        })
     }
 
     pub fn remove(&self, ns: &str, key: &str) -> Result<(), String> {

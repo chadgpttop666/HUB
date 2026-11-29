@@ -187,7 +187,7 @@ function go(name) {
   else if (name === "triage") startTriage();
   else if (name === "sync") {
     go("settings");
-    $(`#${syncPillTarget((state.conflicts || []).length)}`)?.scrollIntoView({ block: "start" });
+    $(`#${syncPillTarget(state.unresolvedCount)}`)?.scrollIntoView({ block: "start" });
   }
   else if (name === "lock") lockNow();
   else if (name === "settings") {
@@ -261,7 +261,7 @@ function renderHello() {
   renderSyncPills();
 }
 function renderSyncPills() {
-  const conflicts = (state.conflicts || []).length;
+  const conflicts = state.unresolvedCount;
   for (const [sel, style] of [["#today-sync", isPhone() ? "phone" : "full"], ["#shell-sync", "icon"], ["#appbar-sync", "phone"], ["#titlebar-sync", "icon"]]) {
     const el = $(sel);
     if (!el) continue;
