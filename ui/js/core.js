@@ -33,6 +33,7 @@ const tauriCore = {
   appBase() { return T.core.convertFileSrc("", "hubapp"); },
   async notify(title, body) { try { await T.core.invoke("notify", { title, body }); } catch (e) { console.warn(e); } },
   async info() { return T.core.invoke("hub_info"); },
+  setLauncherIcon: (variant, image, pin = false) => T.core.invoke("set_launcher_icon", { variant, image, pin }),
   openDevTools: () => T.core.invoke("open_devtools"),
   calendarPermissions: request => T.core.invoke("calendar_permissions", { request }),
   setSystemBarColor: color => T.core.invoke("set_system_bar_color", { color }),
@@ -47,6 +48,7 @@ const tauriCore = {
   setupCreate: password => T.core.invoke("setup_create", { password }),
   setupJoin: (target, password) => T.core.invoke("setup_join", { target: Object.assign({ kind: "drive", token: "", clientId: "", clientSecret: "", path: "" }, target), password }),
   unlock: password => T.core.invoke("unlock", { password }),
+  passwordMatches: password => T.core.invoke("password_matches", { password }),
   unlockWithRecovery: (code, newPassword) => T.core.invoke("unlock_with_recovery", { code, newPassword }),
   changePassword: (oldPassword, newPassword) => T.core.invoke("change_password", { oldPassword, newPassword }),
   lock: () => T.core.invoke("lock"),
@@ -176,6 +178,7 @@ const devCore = {
   },
   async setupJoin() { throw new Error("В браузере синхронизации нет — только в приложении хаба"); },
   async unlock(password) { if (password !== devKeys()) throw new Error("Неверный пароль"); devOpen = true; devDrain(); },
+  async passwordMatches(password) { return password === devKeys(); },
   async unlockWithRecovery(code, p) {
     if (code.replace(/[^0-9a-z]/gi, "").toUpperCase() !== "7KQ2M9XDR4TWHC8P3VNJ6YBFQ2MSW9EA") throw new Error("Ключ восстановления не подходит");
     if ([...p].length < 8) throw new Error("Пароль — не короче 8 знаков");

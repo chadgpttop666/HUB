@@ -2,31 +2,51 @@
 // - «Доступ ко всем файлам» (MANAGE_EXTERNAL_STORAGE) — чтобы синхронизировать папку Obsidian по обычному пути;
 //   разрешение пользователь включает сам: Настройки Android → Приложения → Хаб;
 // - библиотеки распаковываются на диск (useLegacyPackaging) — иначе librclone.so нельзя запустить;
-// - системные полосы, вырезы экрана и клавиатура учитываются в MainActivity.
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
+// - системные полосы, вырезы экрана и клавиатура учитываются в HubActivity.
+import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
 const app = join("src-tauri", "gen", "android", "app");
 const sources = join(app, "src", "main");
 const manifestPath = join(sources, "AndroidManifest.xml");
 let m = readFileSync(manifestPath, "utf8");
-const icons = join("src-tauri", "gen", "brand-icons", "android");
-for (const folder of readdirSync(icons)) {
-  const target = join(sources, "res", folder);
-  mkdirSync(target, { recursive: true });
-  for (const file of readdirSync(join(icons, folder))) {
-    const name = file.replace(/^ic_launcher/, "hub_launcher");
-    const source = join(icons, folder, file);
-    if (file.endsWith(".xml")) {
-      const xml = readFileSync(source, "utf8").replaceAll("ic_launcher", "hub_launcher");
-      writeFileSync(join(target, name), xml);
-      if (file === "ic_launcher.xml") writeFileSync(join(target, "hub_launcher_round.xml"), xml);
-    } else copyFileSync(source, join(target, name));
+for (const [directory, prefix] of [["brand-icons", "hub_launcher"], ["orbit-icons", "hub_launcher_orbit"]]) {
+  const icons = join("src-tauri", "gen", directory, "android");
+  for (const folder of readdirSync(icons)) {
+    const target = join(sources, "res", folder);
+    mkdirSync(target, { recursive: true });
+    for (const file of readdirSync(join(icons, folder))) {
+      const name = file.replace(/^ic_launcher/, prefix);
+      const source = join(icons, folder, file);
+      if (file.endsWith(".xml")) {
+        const xml = readFileSync(source, "utf8").replaceAll("ic_launcher", prefix);
+        writeFileSync(join(target, name), xml);
+        if (file === "ic_launcher.xml") writeFileSync(join(target, `${prefix}_round.xml`), xml);
+      } else copyFileSync(source, join(target, name));
+    }
   }
 }
 m = m.replace(/<application\b[^>]*>/, tag => tag
   .replace(/\s+android:(?:icon|roundIcon)="[^"]*"/g, "")
   .replace(/>$/, ' android:icon="@mipmap/hub_launcher" android:roundIcon="@mipmap/hub_launcher_round">'));
+if (!m.includes("local.hub.mobile.OrbitLauncher")) {
+  // Сохраняем имя исходной кнопки при обновлении. Обе кнопки открывают один экран.
+  m = m.replace(/<activity\b[^>]*>[\s\S]*?<\/activity>/g, activity => {
+    if (!/android:name="(?:local\.hub\.mobile\.)?\.?MainActivity"/.test(activity)) return activity;
+    const target = activity.replace(/android:name="(?:local\.hub\.mobile\.)?\.?MainActivity"/, 'android:name="local.hub.mobile.HubActivity"')
+      .replace(/<intent-filter\b[^>]*>[\s\S]*?<\/intent-filter>/g, filter => filter.includes("android.intent.category.LAUNCHER") ? "" : filter);
+    const aliases = [["MainActivity", "hub_launcher", true], ["OrbitLauncher", "hub_launcher_orbit", false]];
+    return target + aliases.map(([name, icon, enabled]) => `
+    <activity-alias android:name="local.hub.mobile.${name}" android:targetActivity="local.hub.mobile.HubActivity"
+      android:exported="true" android:enabled="${enabled}" android:icon="@mipmap/${icon}">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity-alias>`).join("");
+  });
+  if (!m.includes("local.hub.mobile.OrbitLauncher")) throw new Error("В манифесте Android не найдено главное окно");
+}
 for (const perm of ["android.permission.MANAGE_EXTERNAL_STORAGE", "android.permission.POST_NOTIFICATIONS", "android.permission.INTERNET", "android.permission.REQUEST_INSTALL_PACKAGES", "android.permission.SCHEDULE_EXACT_ALARM", "android.permission.RECEIVE_BOOT_COMPLETED", "android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK", "android.permission.WAKE_LOCK"]) {
   if (!m.includes(perm)) m = m.replace(/<application/, `<uses-permission android:name="${perm}" />\n    <application`);
 }
@@ -55,7 +75,8 @@ const kotlin = join(sources, "java", "local", "hub", "mobile");
 const xml = join(sources, "res", "xml");
 mkdirSync(kotlin, { recursive: true });
 mkdirSync(xml, { recursive: true });
-for (const name of ["CalendarReminders.kt", "MainActivity.kt", "SystemBars.kt", "UpdateInstaller.kt"]) {
+rmSync(join(kotlin, "MainActivity.kt"), { force: true });
+for (const name of ["CalendarReminders.kt", "HubActivity.kt", "LauncherIcon.kt", "SystemBars.kt", "UpdateInstaller.kt"]) {
   copyFileSync(join("src-tauri", "android", name), join(kotlin, name));
 }
 writeFileSync(join(xml, "hub_update_paths.xml"), '<paths><cache-path name="hub_updates" path="hub-updates/" /></paths>\n');

@@ -10,7 +10,7 @@ import { themeEditor, greetingText } from "./themes.js";
 import { openCommand } from "./command.js";
 import { aiGuide, showAiPrompt } from "./help.js";
 import { renderUpdates } from "./updates.js";
-import { applyBrand, renderBrand } from "./branding.js";
+import { applyBrand, restoreLauncherBrand, renderBrand } from "./branding.js";
 import { editShortcut, getShortcut, loadShortcuts, matchesKey, matchShellKey, renderShortcuts,
   shellShortcuts, shortcutKbd, shortcutLabel, shortcutLabels, triageShortcut } from "./shortcuts.js";
 
@@ -734,7 +734,7 @@ function renderSettings() {
       <div class="hub-btn-row"><button class="hub-btn" type="button" data-act="devtools">Открыть DevTools</button></div>
     </section>` : ""}
     ${platform !== "phone" ? renderShortcuts(desktopKeys?.captureAvailable) : ""}`;
-  renderBrand($("#settings-brand"), toast);
+  renderBrand($("#settings-brand"), toast, platform);
   el.querySelectorAll(".shell-shortcut-group").forEach((group, i) => { group.open = !!openGroups[i]; });
   $("#settings-shortcuts")?.addEventListener("click", event => {
     const button = event.target.closest("[data-shortcut]");
@@ -1108,6 +1108,7 @@ async function start() {
   if (core.nativeWindow) html.dataset.nativeWindow = "";
   H.icons($("#titlebar"));
   applyBrand();
+  restoreLauncherBrand(platform);
   window.__hubShell = { state, core, go, openApp, lockNow, get host() { return host; }, get unlocked() { return unlocked; } };   // для тестов и отладки
   if (!st.setupDone) await runSetup(st);
   else if (!st.unlocked) await runLock();

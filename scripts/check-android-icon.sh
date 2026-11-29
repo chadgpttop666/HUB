@@ -20,4 +20,19 @@ for pair in icon:hub_launcher roundIcon:hub_launcher_round; do
   fi
 done
 test -n "$(resource_id mipmap/hub_launcher_foreground)"
-echo "В APK обе иконки запуска используют ресурсы Хаба"
+test -n "$(resource_id mipmap/hub_launcher_orbit_foreground)"
+for alias in MainActivity:hub_launcher OrbitLauncher:hub_launcher_orbit; do
+  id=$(resource_id "mipmap/${alias#*:}")
+  if [[ -z $id ]] || ! awk -v name="local.hub.mobile.${alias%:*}" -v icon="$id" '
+    /E: / { in_alias = /E: activity-alias/; named = 0; pictured = 0; routed = 0 }
+    in_alias && /android:name\(/ && index($0, "\"" name "\"") { named = 1 }
+    in_alias && /android:icon\(/ && index($0, "=@" icon) { pictured = 1 }
+    in_alias && /android:targetActivity\(/ && /local\.hub\.mobile\.HubActivity/ { routed = 1 }
+    named && pictured && routed { found = 1 }
+    END { exit !found }
+  ' <<< "$manifest"; then
+    echo "AndroidManifest.xml не связывает ${alias%:*} с нужным значком и окном" >&2
+    exit 1
+  fi
+done
+echo "В APK оба переключаемых значка Хаба открывают главное окно"

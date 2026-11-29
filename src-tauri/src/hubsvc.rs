@@ -509,9 +509,25 @@ pub async fn setup_create(hub: State<'_, Hub>, store: State<'_, Store>, password
 }
 
 #[tauri::command]
+pub async fn password_matches(hub: State<'_, Hub>, password: String) -> Result<bool, String> {
+    let kf = hub.read_keys().ok_or("Хаб ещё не настроен")?;
+    match derive_password_key(kf, password).await {
+        Ok(_) => Ok(true),
+        Err(e) if e == "Неверный пароль" => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+async fn derive_password_key(file: KeyFile, password: String) -> Result<DataKey, String> {
+    let password = zeroize::Zeroizing::new(password);
+    tauri::async_runtime::spawn_blocking(move || crypto::unlock_password(&file, &password))
+        .await.map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
 pub async fn unlock(app: AppHandle, hub: State<'_, Hub>, store: State<'_, Store>, password: String) -> Result<(), String> {
     let kf = hub.read_keys().ok_or("Хаб ещё не настроен")?;
-    let key = crypto::unlock_password(&kf, &password)?;
+    let key = derive_password_key(kf, password).await?;
     store.set_key(Some(key.clone()));
     hub.open_runtime(&store, &key)?;
     hub.opened(&store);

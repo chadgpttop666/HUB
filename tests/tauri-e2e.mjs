@@ -171,8 +171,7 @@ try {
     await pc.js(async () => { document.querySelector(".shell-lock").click(); return true; });
     await pc.until(has, 3000, "поле пароля", ".hub-lock__form:not([hidden]) input");
     await pc.js(fill, ".hub-lock__form input", PW);
-    await pc.js(async () => { document.querySelector(".hub-lock__form").requestSubmit(); return true; });
-    await pc.until(has, 20000, "«Сегодня» после входа", "#screen-today:not([hidden])");
+    await pc.until(has, 20000, "«Сегодня» после автоматического входа", "#screen-today:not([hidden])");
     await pc.until(async () => window.__hubShell.state.items.some(i => i.text === "секрет из мини-окна #тайна" && i.tags[0] === "тайна"), 5000, "мысль из мини-окна в корзине");
     assert(readdirSync(join(pc.dataDir, "pending")).length === 0, "файл мысли удалён");
     const r2 = await pc.js(async () => window.__TAURI__.core.invoke("quick_capture", { text: "открытая мысль" }));

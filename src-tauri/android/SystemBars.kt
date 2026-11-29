@@ -23,7 +23,7 @@ class SystemBars(private val activity: Activity) : Plugin(activity) {
             return
         }
         activity.runOnUiThread {
-            (activity as MainActivity).setBarColor(Color.parseColor(color))
+            (activity as HubActivity).setBarColor(Color.parseColor(color))
             invoke.resolve()
         }
     }

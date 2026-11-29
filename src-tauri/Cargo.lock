@@ -1812,13 +1812,14 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "hub"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "argon2",
  "base64 0.22.1",
  "chacha20poly1305",
  "crypto_box",
  "hkdf",
+ "png",
  "rand 0.8.8",
  "reqwest 0.12.28",
  "semver",
@@ -1834,6 +1835,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
  "tempfile",
+ "windows",
  "zeroize",
  "zip",
 ]

@@ -1,6 +1,7 @@
 //! Ядро хаба: зашифрованные файлы данных, пароль и замок, синхронизация через rclone,
 //! список приложений, протокол hubapp:// для песочниц, уведомления, Ctrl+Alt+Пробел.
 
+mod branding;
 pub mod crypto;
 #[cfg(desktop)]
 pub mod desktop;
@@ -14,6 +15,8 @@ pub mod store;
 #[cfg(target_os = "android")]
 mod system_bars;
 mod updates;
+#[cfg(windows)]
+mod windows_icon;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -433,7 +436,7 @@ pub fn run() {
     }
 
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(updates::android_plugin()).plugin(system_bars::plugin()).plugin(reminders::android_plugin());
+    let builder = builder.plugin(updates::android_plugin()).plugin(system_bars::plugin()).plugin(reminders::android_plugin()).plugin(branding::plugin());
 
     builder
         .manage(updates::Updates::default())
@@ -479,6 +482,8 @@ pub fn run() {
                 if let Err(e) = desktop::tray(app.handle()) {
                     eprintln!("[хаб] значок в трее не появился: {e}");
                 }
+                #[cfg(windows)]
+                windows_icon::restore(app.handle());
                 desktop::bring_to_front(app.handle());
                 #[cfg(windows)]
                 desktop::refresh_autostart(app.handle());
@@ -497,6 +502,7 @@ pub fn run() {
             blob_put,
             apps_list,
             hub_info,
+            branding::set_launcher_icon,
             #[cfg(target_os = "android")]
             system_bars::set_system_bar_color,
             updates::update_check,
@@ -517,6 +523,7 @@ pub fn run() {
             hubsvc::setup_create,
             hubsvc::setup_join,
             hubsvc::unlock,
+            hubsvc::password_matches,
             hubsvc::unlock_with_recovery,
             hubsvc::change_password,
             hubsvc::lock,

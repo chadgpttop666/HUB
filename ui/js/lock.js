@@ -283,9 +283,14 @@ export function runLock() {
   return new Promise(resolve => {
     const el = screen();
     scene("lock");
-    let mode = "lock", idleTimer = null, clockTimer = null;
+    let mode = "lock", idleTimer = null, clockTimer = null, autoTimer = null;
+    let checking = false, committing = false, finished = false;
+    let scheduleCurrent = () => {};
 
-    function draw(msg, tone) {
+    function draw(msg) {
+      clearTimeout(autoTimer);
+      scheduleCurrent = () => {};
+
       const now = new Date();
       if (mode === "recover") {
         scene("pass");
@@ -319,40 +324,101 @@ export function runLock() {
           <h1 class="hub-lock__greet"><span>${phone ? '<img class="shell-brand" src="favicon.svg" alt="" width="24" height="24">' : ""}${esc(greet())}</span></h1>
           <form class="hub-lock__form"${mode === "lock" ? " hidden" : ""}>
             <div class="hub-lock__row">
-              <input class="hub-input hub-input--line hub-input--secret" type="password" placeholder="Пароль" aria-label="Пароль" autocomplete="current-password"${msg && tone === "danger" ? ' aria-invalid="true"' : ""}>
+              <input class="hub-input hub-input--line hub-input--secret" type="password" placeholder="Пароль" aria-label="Пароль" autocomplete="current-password">
               <button class="hub-btn hub-btn--quiet hub-btn--icon hub-lock__go" type="submit" aria-label="Войти"><i data-icon="arrow-right"></i></button>
             </div>
             <p class="hub-lock__caps hub-hint hub-hint--warning" id="lock-caps" aria-live="polite" hidden></p>
-            <p class="hub-lock__msg" data-tone="${tone || ""}" aria-live="polite">${msg ? H.icon(tone === "danger" ? "circle-alert" : "triangle-alert") + esc(msg) : ""}</p>
-            ${tone === "danger" ? `<button class="hub-btn hub-btn--quiet hub-btn--sm" type="button" data-act="recover">Войти ключом восстановления</button>` : ""}
+            <p class="hub-lock__msg" data-tone="" aria-live="polite"></p>
+            <button class="hub-btn hub-btn--quiet hub-btn--sm" type="button" data-act="recover" hidden>Войти ключом восстановления</button>
           </form>
         </main>
-        <p class="hub-lock__hint">${mode === "lock" ? "Нажмите любую клавишу" : "Enter — войти · Esc — назад"}</p>`;
+        <p class="hub-lock__hint">${mode === "lock" ? "Нажмите любую клавишу" : "Хаб откроется после ввода пароля · Esc — назад"}</p>`;
       applyBrand();
       H.icons(el);
       const form = el.querySelector("form"), input = form.querySelector("input");
-      form.addEventListener("submit", async e => {
-        e.preventDefault();
-        const pw = input.value;
-        if (!pw) return;
-        form.querySelector(".hub-lock__go").setAttribute("aria-busy", "true");
-        try { await core.unlock(pw); finish(); }
-        catch (err) {
-          const latin = /[a-z]/i.test(pw) && !/[а-яё]/i.test(pw);
-          draw(String(err.message || err) + (latin ? ": похоже, включена английская раскладка" : ""), "danger");
-          const inp = el.querySelector(".hub-lock__form input");
-          inp.value = pw; inp.select();
-          const row = el.querySelector(".hub-lock__row");
-          row.classList.add("hub-shake"); setTimeout(() => row.classList.remove("hub-shake"), 450);
+      const button = form.querySelector(".hub-lock__go");
+      const message = form.querySelector(".hub-lock__msg");
+      let lastChecked = "", preserveSelection = false, composing = false, manualRequested = false;
+      const current = () => !finished && mode === "pass" && input.isConnected;
+      function schedule() {
+        clearTimeout(autoTimer);
+        if (current() && (manualRequested || (input.value && !composing && input.value !== lastChecked))) {
+          autoTimer = setTimeout(() => attempt(manualRequested), manualRequested ? 0 : 600);
         }
-      });
+      }
+      scheduleCurrent = schedule;
+      function error(text, shake, latin) {
+        input.setAttribute("aria-invalid", "true");
+        message.dataset.tone = "danger";
+        message.innerHTML = H.icon("circle-alert") + esc(text + (latin ? ". Возможно, включена английская раскладка" : ""));
+        form.querySelector("[data-act=recover]").hidden = false;
+        if (shake) {
+          preserveSelection = true;
+          const row = form.querySelector(".hub-lock__row");
+          row.classList.add("hub-shake");
+          setTimeout(() => row.classList.remove("hub-shake"), 450);
+        }
+      }
+      async function attempt(manual) {
+        clearTimeout(autoTimer);
+        if (!current() || !input.value || composing) return;
+        if (checking || committing) { if (manual) manualRequested = true; return; }
+        manualRequested = false;
+        const pw = input.value;
+        if (!manual && pw === lastChecked) return;
+        lastChecked = pw;
+        checking = true;
+        button.setAttribute("aria-busy", "true");
+        try {
+          if (!manual) {
+            const valid = await core.passwordMatches(pw);
+            if (!current() || composing || input.value !== pw) return;
+            manual = manualRequested;
+            manualRequested = false;
+            if (!valid) {
+              if (manual) error("Неверный пароль", true, /[a-z]/i.test(pw) && !/[а-яё]/i.test(pw));
+              return;
+            }
+          }
+          // Фиксируем пароль только после успешной проверки текущего ввода.
+          committing = true;
+          input.readOnly = true;
+          await core.unlock(pw);
+          finish();
+        } catch (err) {
+          if (current() && input.value === pw) error(String(err.message || err), manual,
+            manual && /[a-z]/i.test(pw) && !/[а-яё]/i.test(pw));
+        } finally {
+          checking = false;
+          committing = false;
+          input.readOnly = false;
+          button.removeAttribute("aria-busy");
+          if (preserveSelection && current()) { preserveSelection = false; input.select(); }
+          scheduleCurrent();
+        }
+      }
+      form.addEventListener("submit", e => { e.preventDefault(); attempt(true); });
+      function onInput() {
+        armIdle();
+        if (input.value !== lastChecked) {
+          lastChecked = "";
+          input.removeAttribute("aria-invalid");
+          message.dataset.tone = "";
+          message.textContent = "";
+        }
+        schedule();
+      }
+      input.addEventListener("input", onInput);
+      input.addEventListener("change", schedule);
+      input.addEventListener("compositionstart", () => { composing = true; clearTimeout(autoTimer); });
+      input.addEventListener("compositionend", () => { composing = false; onInput(); });
       const caps = form.querySelector("#lock-caps");
       caps.innerHTML = H.icon("triangle-alert") + "Включён Caps Lock";
       const updateCaps = e => { caps.hidden = !e.getModifierState("CapsLock"); };
       input.addEventListener("keydown", updateCaps);
       input.addEventListener("keyup", updateCaps);
       const rec = el.querySelector("[data-act=recover]");
-      if (rec) rec.addEventListener("click", () => { mode = "recover"; draw(); });
+      rec.addEventListener("click", () => { if (!committing) { mode = "recover"; draw(); } });
       if (mode === "pass") { input.focus(); armIdle(); }
     }
 
@@ -360,11 +426,14 @@ export function runLock() {
       if (mode !== "lock") return;
       mode = "pass"; scene("pass"); draw();
       const input = el.querySelector(".hub-lock__form input");
-      if (firstChar) input.value = firstChar;
+      if (firstChar) { input.value = firstChar; scheduleCurrent(); }
     }
     function armIdle() {
       clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => { if (mode === "pass") { mode = "lock"; scene("lock"); draw(); } }, 30e3);
+      idleTimer = setTimeout(() => {
+        if (committing) armIdle();
+        else if (mode === "pass") { mode = "lock"; scene("lock"); draw(); }
+      }, 30e3);
     }
     function onKey(e) {
       if (mode === "lock") {
@@ -373,11 +442,13 @@ export function runLock() {
         toPass(e.key.length === 1 ? e.key : "");
       } else if (mode === "pass") {
         armIdle();
-        if (e.key === "Escape") { mode = "lock"; scene("lock"); draw(); }
+        if (e.key === "Escape" && !committing) { mode = "lock"; scene("lock"); draw(); }
       }
     }
     function onClick() { if (mode === "lock") toPass(""); }
     function finish() {
+      finished = true;
+      clearTimeout(autoTimer);
       clearTimeout(idleTimer); clearInterval(clockTimer);
       document.removeEventListener("keydown", onKey, true);
       el.removeEventListener("click", onClick);

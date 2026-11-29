@@ -953,11 +953,13 @@ await test("логотип переключается на телефоне, с�
   const phone = await browser.newPage({ viewport: { width: 390, height: 780 } });
   try {
     await phone.addInitScript(() => {
+      window.__launcherRequests = [];
       window.__TAURI__ = { event: { listen: async () => {} }, core: {
-        invoke: async cmd => {
+        invoke: async (cmd, args) => {
           if (cmd === "hub_status") return { setupDone: true, unlocked: true, platform: "phone" };
           if (cmd === "data_dump") return { json: {}, blobs: {} };
           if (cmd === "apps_list") return [];
+          if (cmd === "set_launcher_icon") { window.__launcherRequests.push(args); return { requested: args.pin }; }
         },
       } };
     });
@@ -969,14 +971,59 @@ await test("логотип переключается на телефоне, с�
       const icon = document.querySelector(".shell-brand--mobile");
       return icon.getAttribute("src") === "brand/orbit.svg" && icon.complete && icon.naturalWidth > 0;
     });
+    eq(await phone.evaluate(() => window.__launcherRequests.at(-1)), { variant: "orbit", image: null, pin: false }, "выбор отправлен в Android для замены значка приложения");
     await brand.locator('input[type="file"]').setInputFiles(join(root, "src-tauri", "icons", "32x32.png"));
     await phone.waitForFunction(() => document.querySelector('link[rel="icon"]').href.startsWith("data:image/png;base64,"));
     await phone.reload();
     await phone.locator('#navbar [data-go="settings"]').click();
     eq(await brand.getByRole("button", { name: "Свой", exact: true }).getAttribute("aria-pressed"), "true", "свой логотип сохранился");
+    await brand.locator("[data-logo-pin]").click();
+    await phone.waitForFunction(() => {
+      const last = window.__launcherRequests.at(-1);
+      return last?.variant === "custom" && last?.pin === true && last?.image.startsWith("iVBOR");
+    });
     await brand.getByRole("button", { name: "Удалить свой логотип" }).click();
     eq(await brand.getByRole("button", { name: "Модульный", exact: true }).getAttribute("aria-pressed"), "true", "по умолчанию выбран модульный");
   } finally { await phone.close(); }
+});
+
+await test("вход после ввода пароля без Enter, ответ для прежнего ввода игнорируется", async () => {
+  const native = await browser.newPage({ viewport: { width: 540, height: 360 } });
+  try {
+    await native.addInitScript(() => {
+      window.__checks = [];
+      window.__unlocks = [];
+      const password = "корректный пароль";
+      window.__TAURI__ = { event: { listen: async () => {} }, core: {
+        invoke: async (cmd, args) => {
+          if (cmd === "hub_status") return { setupDone: true, unlocked: false, platform: "pc" };
+          if (cmd === "password_matches") {
+            window.__checks.push(args.password);
+            if (window.__checks.length === 1) await new Promise(resolve => { window.__resolveCheck = resolve; });
+            return args.password === password;
+          }
+          if (cmd === "unlock") {
+            if (args.password !== password) throw "Неверный пароль";
+            window.__unlocks.push(args.password);
+          }
+          if (cmd === "data_dump") return { json: {}, blobs: {} };
+          if (cmd === "apps_list") return [];
+        },
+      } };
+    });
+    await native.goto(URL0);
+    await native.locator(".hub-lock__clock").click();
+    const input = native.getByRole("textbox", { name: "Пароль" }).or(native.locator(".hub-lock__form input"));
+    await input.fill("корректный пароль");
+    await native.waitForFunction(() => window.__resolveCheck);
+    await input.fill("изменили ввод, пока шла проверка");
+    await native.evaluate(() => window.__resolveCheck());
+    await native.waitForFunction(() => window.__checks.length === 2);
+    eq(await native.evaluate(() => window.__unlocks), [], "прошлый результат не открывает Хаб");
+    await input.fill("корректный пароль");
+    await native.locator("#screen-today:not([hidden])").waitFor();
+    eq(await native.evaluate(() => window.__unlocks), ["корректный пароль"], "после проверки Хаб открылся сам");
+  } finally { await native.close(); }
 });
 
 await test("сочетания переназначаются в Хабе и в приложении, занятое системное сочетание обрабатывается", async () => {
