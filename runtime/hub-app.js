@@ -27,7 +27,7 @@
       host.postMessage({ __hub: 1, session: session, id: id, method: method, params: params || {} }, "*", transfer || []);
     });
   }
-  function send(method, params) { host.postMessage({ __hub: 1, method: method, params: params || {} }, "*"); }
+  function send(method, params) { host.postMessage({ __hub: 1, session: session, method: method, params: params || {} }, "*"); }
 
   var listeners = {};
   function on(event, fn) { (listeners[event] = listeners[event] || []).push(fn); return function () { off(event, fn); }; }
@@ -41,9 +41,8 @@
   window.addEventListener("message", function (e) {
     if (e.source !== host) return;
     var m = e.data;
-    if (!m || m.__hub !== 1) return;
+    if (!m || m.__hub !== 1 || m.session !== session) return;
     if (m.reply) {
-      if (m.session !== session) return;
       var w = waiting[m.reply];
       if (!w) return;
       delete waiting[m.reply];
@@ -52,7 +51,8 @@
     }
     if (m.event === "app.visibility") visible = !!m.payload;
     if (m.event === "app.shortcuts") shortcuts = m.payload || {};
-    if (m.event === "theme") applyTheme(m.payload);
+    if (m.event === "data.patch") receivePatch(m.payload);
+    else if (m.event === "theme") applyTheme(m.payload);
     else if (m.event === "inbox.items") receiveItems(m.payload || []);
     else if (m.event === "today.action") emit("today.action", m.payload || {});
     else if (m.event) emit(m.event, m.payload);
@@ -61,13 +61,55 @@
   /* ───────── данные приложения ─────────
      Ключ — строка с «/» как разделителем, значение — любое JSON-значение или Blob.
      На диске каждый ключ — отдельный файл: <папка данных>/<приложение>/<ключ>.json (.bin для Blob). */
-  var store = boot.data || {};      // ключ → JSON-значение (всё, что не Blob)
-  var blobMeta = boot.blobs || {};  // ключ → { type, size }
+  var store = Object.assign(Object.create(null), boot.data);      // ключ → JSON-значение
+  var blobMeta = Object.assign(Object.create(null), boot.blobs);  // ключ → { type, size }
+  var watchers = [], watching = false, writes = new Map();
   var has = Object.prototype.hasOwnProperty;
   function clone(v) { return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); }
   function checkKey(key) {
     if (typeof key !== "string" || !key || key.length > 400) throw new TypeError("hub.data: ключ — непустая строка до 400 знаков");
     if (key.split("/").some(function (s) { return !s || s === "." || s === ".."; })) throw new TypeError("hub.data: в ключе пустая часть или «.»/«..»: " + key);
+  }
+  function notifyChanges(changes, source) {
+    watchers.slice().forEach(function (w) {
+      var mine = changes.filter(function (c) { return c.key.startsWith(w.prefix); });
+      if (!mine.length) return;
+      try {
+        Promise.resolve(w.fn(clone(mine), { source: source })).catch(function (err) { console.error("[hub] data.watch", err); });
+      } catch (err) { console.error("[hub] data.watch", err); }
+    });
+  }
+  function receivePatch(payload) {
+    var applied = [];
+    payload.patch.forEach(function (change) {
+      var key = change.key;
+      if (writes.has(key)) return;
+      if (change.deleted) { delete store[key]; delete blobMeta[key]; }
+      else if (change.blob) { delete store[key]; blobMeta[key] = change.blob; }
+      else { store[key] = change.value; delete blobMeta[key]; }
+      applied.push(change);
+    });
+    send("data.seen", { token: payload.token, keys: applied.map(function (c) { return c.key; }) });
+    updateLocalStorage(applied);
+    notifyChanges(applied, "external");
+  }
+  function writeData(method, key, value, change) {
+    var sequence = (writes.get(key) || 0) + 1;
+    writes.set(key, sequence);
+    return call(method, { key: key, value: value }).then(function (result) {
+      if (writes.get(key) === sequence) {
+        writes.delete(key);
+        updateLocalStorage([change]);
+        notifyChanges([change], "local");
+      }
+      return result;
+    }, function (error) {
+      if (writes.get(key) === sequence) {
+        writes.delete(key);
+        if (watching) send("data.refresh", { key: key });
+      }
+      throw error;
+    });
   }
   var data = {
     get: function (key) {
@@ -82,18 +124,18 @@
       if (typeof Blob !== "undefined" && value instanceof Blob) {
         delete store[key];
         blobMeta[key] = { type: value.type || "application/octet-stream", size: value.size };
-        return call("data.set", { key: key, value: value });
+        return writeData("data.set", key, value, { key: key, blob: blobMeta[key] });
       }
       var json = JSON.stringify(value);
       if (json === undefined) throw new TypeError("hub.data.set: значение не сохраняется в JSON");
       store[key] = JSON.parse(json);
       delete blobMeta[key];
-      return call("data.set", { key: key, value: store[key] });
+      return writeData("data.set", key, store[key], { key: key, value: store[key] });
     },
     remove: function (key) {
       checkKey(key);
       delete store[key]; delete blobMeta[key];
-      return call("data.remove", { key: key });
+      return writeData("data.remove", key, undefined, { key: key, deleted: true });
     },
     keys: function (prefix) {
       prefix = prefix || "";
@@ -101,7 +143,14 @@
       return Promise.resolve(out.sort());
     },
     /* синхронное чтение JSON-значений — для подмен ниже и для тех, кому удобнее так */
-    peek: function (key) { return has.call(store, key) ? clone(store[key]) : undefined; }
+    peek: function (key) { return has.call(store, key) ? clone(store[key]) : undefined; },
+    watch: function (prefix, fn) {
+      if (typeof prefix !== "string" || prefix.length > 400 || typeof fn !== "function") throw new TypeError("hub.data.watch: нужны префикс и функция");
+      var watcher = { prefix: prefix, fn: fn };
+      watchers.push(watcher);
+      if (!watching) { watching = true; send("data.watch", {}); }
+      return function () { watchers = watchers.filter(function (w) { return w !== watcher; }); };
+    }
   };
   // запись без ожидания ответа: порядок сохраняется, ошибку покажет хаб
   function quietSet(key, value) { data.set(key, value).catch(function (e) { console.error("[hub] не сохранилось", key, e); }); }
@@ -117,14 +166,14 @@
     if (!itemHandler) return;
     while (pendingItems.length) {
       (function (d) {
-        Promise.resolve().then(function () { return itemHandler(d.item, { type: d.type, label: d.label }); })
+        Promise.resolve().then(function () { return itemHandler(d.item, { id: d.id, type: d.type, label: d.label }); })
           .then(function (res) { send("inbox.ack", { id: d.id, ok: res !== false }); },
                 function (err) { console.error("[hub] элемент корзины не принят", err); send("inbox.ack", { id: d.id, ok: false, error: String(err && err.message || err) }); });
       })(pendingItems.shift());
     }
   }
   var inbox = {
-    add: function (text, opts) { return call("inbox.add", { text: String(text || ""), tags: (opts && opts.tags) || [] }); },
+    add: function (text, opts) { return call("inbox.add", { text: String(text || ""), tags: (opts && opts.tags) || [], files: opts ? opts.files : undefined }); },
     /* handler(item, {type, label}) — item: { id, text, created, device, tags }.
        Вернуть false или бросить ошибку — элемент вернётся в корзину. */
     onItem: function (handler) {
@@ -170,9 +219,24 @@
     __ready: true,
     appId: appId,
     platform: boot.platform || "pc",
-    calendar: appId === "calendar" ? { permissions: function (request) { return call("calendar.permissions", { request: request || "" }); } } : undefined,
+    calendar: {
+      permissions: function (request) { return call("calendar.permissions", { request: request || "" }); },
+      upsert: function (id, event) { return call("calendar.upsert", { id: id, event: event }); },
+      get: function (id) { return call("calendar.get", { id: id }); },
+      remove: function (id) { return call("calendar.remove", { id: id }); }
+    },
+    reminders: {
+      schedule: function (id, reminder) { return call("reminders.schedule", { id: id, reminder: reminder }); },
+      cancel: function (id) { return call("reminders.cancel", { id: id }); },
+      permissions: function (request) { return call("reminders.permissions", { request: request || "" }); }
+    },
+    files: { pick: function (options) { return call("files.pick", options || {}); } },
+    apps: {
+      open: function (id, action) { return call("apps.open", { appId: id, action: action }); },
+      onOpen: function (fn) { return on("app.open", fn); }
+    },
     get visible() { return visible; },
-    version: 1,
+    version: 2,
     data: data,
     inbox: inbox,
     today: today,
@@ -193,10 +257,21 @@
      Если строка — точный JSON, на диск ложится разобранное значение (файл читается глазами),
      иначе — сама строка. Чтение всегда возвращает ровно ту строку, что записали. */
   var LS = "localstorage/";
+  var localCache;
+  function updateLocalStorage(changes) {
+    changes.forEach(function (c) {
+      if (!localCache || !c.key.startsWith(LS)) return;
+      var key;
+      try { key = decodeURIComponent(c.key.slice(LS.length)); } catch (_) { return; }
+      if (c.deleted || c.blob) localCache.delete(key);
+      else localCache.set(key, typeof c.value === "string" ? c.value : JSON.stringify(c.value));
+    });
+  }
   function lsKey(k) { return LS + encodeURIComponent(k); }
   function makeStorage(persist) {
     var mem = new Map();
     if (persist) {
+      localCache = mem;
       Object.keys(store).forEach(function (key) {
         if (key.indexOf(LS) !== 0) return;
         var v = store[key], k = decodeURIComponent(key.slice(LS.length));

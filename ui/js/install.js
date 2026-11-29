@@ -30,8 +30,9 @@ export async function installFromPath(path, ctx) {
   const what = app ? "приложение" : "тема";
   const verb = p.installed !== null && p.installed !== undefined ? "Обновить" : "Установить";
   const asks = app ? [
-    row("database", "Свои данные", "видит только их; чужие данные и файлы на диске — нет"),
+    row("database", "Свои данные", "хранятся отдельно от данных других приложений"),
     ...p.accepts.map(a => row("inbox", "Приём из корзины", `«${a}»`)),
+    ...(p.capabilities || []).map(label => row("settings", label)),
     ...(p.card ? [row("layout-grid", "Карточка на «Сегодня»", "запускается в фоне вместе с хабом")] : []),
     ...p.network.map(h => row("globe", "Доступ в сеть", h, ` <span class="hub-tag hub-tag--warning">${H.icon("triangle-alert")}сеть</span>`)),
   ] : [row("palette", "Фото и цвета", "для хаба и всех приложений сразу")];
@@ -46,7 +47,7 @@ export async function installFromPath(path, ctx) {
       <p class="hub-hint" style="margin:0">Хаб ничего не поставил. Поправьте по APP_SPEC.md и перетащите ещё раз.</p></div>` : `
     <p class="hub-label" style="margin:var(--space-5) 0 var(--space-1)">${app ? "Что просит" : "Что это"}</p>
     <ul class="hub-list hub-list--divided">${asks.join("")}</ul>
-    ${app ? `<p class="hub-hint" style="margin-top:var(--space-3)">Никогда не получит: пароль и ключи хаба, Google Drive, другие приложения, файлы на диске${p.network.length ? "" : ", интернет"}.</p>` : ""}
+    ${app ? `<p class="hub-hint" style="margin-top:var(--space-3)">Хаб защищает пароль, ключи синхронизации и данные других приложений. Доступ к файлам требует вашего выбора.</p>` : ""}
     ${p.warnings.length ? `<div style="margin-top:var(--space-4);display:grid;gap:var(--space-2)">${p.warnings.map(w => `<p class="hub-hint hub-hint--warning" style="margin:0">${H.icon("triangle-alert")}${esc(w)}</p>`).join("")}
       <p class="hub-hint" style="margin:0">Работать будет, но выглядеть может не как хаб — стоит поправить по APP_SPEC.md.</p></div>` : ""}`}
     <div class="hub-dialog__actions"><button class="hub-btn hub-btn--quiet" value="cancel">${p.errors.length ? "Закрыть" : "Отмена"}</button>

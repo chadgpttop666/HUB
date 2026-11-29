@@ -55,6 +55,7 @@
     <p id="reminder-status" class="hub-hint" role="status"></p>
     <button class="hub-btn hub-btn--sm" id="reminder-permission" type="button" hidden>Разрешить напоминания на этом устройстве</button>
     <label class="hub-field"><span class="hub-label">Заметка</span><textarea class="hub-textarea" name="note" rows="2" maxlength="4000"></textarea></label>
+    <ul class="hub-list" id="event-attachments" aria-label="Вложения" hidden></ul>
     <p class="hub-hint hub-hint--error" id="event-error" role="alert"></p>
     <div class="hub-dialog__actions">
       <button class="hub-btn hub-btn--danger" id="event-delete" type="button" hidden>Удалить</button>
@@ -73,7 +74,8 @@
   <textarea class="hub-textarea" id="prompt-text" aria-label="Промпт" rows="6" readonly hidden></textarea>
   <label class="hub-field"><span class="hub-label">Ответ нейросети</span><textarea class="hub-textarea" id="import-text" rows="5" placeholder="Вставьте сюда ответ целиком"></textarea></label>
   <div class="import-buttons">
-    <label class="hub-btn hub-btn--sm import-file">Загрузить файл<input id="import-file" type="file" accept=".json,.txt,application/json,text/plain"></label>
+    <button class="hub-btn hub-btn--sm" type="button" id="import-pick">Загрузить файл</button>
+    <input id="import-file" type="file" accept=".json,.txt,application/json,text/plain" hidden>
     <button class="hub-btn hub-btn--sm" type="button" id="import-preview">Предпросмотр</button>
   </div>
   <div id="import-results"></div>

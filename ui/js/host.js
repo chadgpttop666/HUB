@@ -4,6 +4,7 @@
    Страница собирается в srcdoc: хаб читает index.html приложения и вставляет в <head> политику CSP
    (сеть закрыта), <base> на папку приложения, токены темы, hub.css, данные приложения и hub-app.js. */
 import { core } from "./core.js";
+import { calendarAction, reminderAction, confirmAppAlarm, checkedFiles, pickFiles } from "./app-api.js";
 
 const SANDBOX = "allow-scripts allow-forms allow-downloads allow-modals allow-pointer-lock";
 const DELIVERY_DELAY = 4500;   // столько живёт «Отменить» после переноса
@@ -41,7 +42,7 @@ export function injectPrelude(html, prelude) {
 }
 
 export class AppHost {
-  constructor({ state, container, getTheme, getShortcuts, toast, onHotkey, onCard, onActivity }) {
+  constructor({ state, container, getTheme, getShortcuts, toast, onHotkey, onCard, onActivity, onOpenApp }) {
     this.state = state;
     this.container = container;
     this.getTheme = getTheme;
@@ -50,6 +51,7 @@ export class AppHost {
     this.onHotkey = onHotkey;
     this.onCard = onCard;
     this.onActivity = onActivity || (() => {});
+    this.onOpenApp = onOpenApp;
     this.apps = new Map();     // id → { id, manifest, source }
     this.frames = new Map();   // id → { iframe, loaded, inboxReady, sent:Set, queue:Promise }
     this.timers = new Map();
@@ -69,7 +71,7 @@ export class AppHost {
     for (const a of this.list()) {
       for (const acc of a.manifest.accepts || []) {
         if (!acc || !acc.type) continue;
-        out.push({ appId: a.id, type: acc.type, label: acc.label || a.manifest.name, name: a.manifest.name || a.id, icon: a.manifest.icon || "package" });
+        out.push({ appId: a.id, type: acc.type, label: acc.label || a.manifest.name, name: a.manifest.name || a.id, icon: a.manifest.icon || "package", files: acc.files === true });
       }
     }
     return out;
@@ -87,7 +89,7 @@ export class AppHost {
     iframe.hidden = true;
     iframe.dataset.app = id;
     this.container.appendChild(iframe);
-    const f = { iframe, loaded: false, inboxReady: false, sent: new Set(), queue: Promise.resolve(), documents: new Map(), session: 0 };
+    const f = { iframe, loaded: false, inboxReady: false, sent: new Set(), queue: Promise.resolve(), session: 0 };
     this.frames.set(id, f);
     this.reload(id);
     return f;
@@ -119,8 +121,11 @@ export class AppHost {
     const dump = await core.dump(id);
     if (!current()) return;
     const session = ++f.session;
-    f.documents.set(session, new Map(Object.entries(dump.basis || {})));
-    f.documents.delete(session - 2);
+    f.basis = new Map(Object.entries(dump.basis || {}));
+    f.keys = new Set([...Object.keys(dump.json), ...Object.keys(dump.blobs)]);
+    f.watching = false;
+    f.patches = new Map();
+    f.patchId = 0;
     const boot = { appId: id, session, platform: document.documentElement.dataset.platform || "pc", data: dump.json, blobs: dump.blobs, theme: this.getTheme(), shortcuts: this.getShortcuts(), visible: this.active === id };
     const network = (app.manifest.permissions && app.manifest.permissions.network) || [];
     const prelude =
@@ -144,7 +149,7 @@ export class AppHost {
         f.pendingFiles = null;
       }
       if (f.pendingAction) {
-        this.post(id, "today.action", f.pendingAction);
+        this.post(id, f.pendingAction.event, f.pendingAction.value);
         f.pendingAction = null;
       }
     }, { once: true });
@@ -166,7 +171,7 @@ export class AppHost {
   }
   visible(id) { const f = this.frames.get(id); return !!(f && !f.iframe.hidden); }
 
-  show(id, action) {
+  show(id, action, event = "today.action") {
     const previous = this.frames.get(this.active);
     const changed = this.active !== id;
     if (previous && changed) {
@@ -179,8 +184,8 @@ export class AppHost {
     f.iframe.hidden = false;
     if (changed && f.loaded) this.post(id, "app.visibility", true);
     if (action) {
-      if (f.loaded) this.post(id, "today.action", action);
-      else f.pendingAction = action;
+      if (f.loaded) this.post(id, event, action);
+      else f.pendingAction = { event, value: action };
     }
   }
   importRepetition(files) {
@@ -193,31 +198,86 @@ export class AppHost {
 
   post(id, event, payload) {
     const f = this.frames.get(id);
-    if (f && f.iframe.contentWindow) f.iframe.contentWindow.postMessage({ __hub: 1, event, payload }, "*");
+    if (f && f.iframe.contentWindow) f.iframe.contentWindow.postMessage({ __hub: 1, session: f.session, event, payload }, "*");
   }
   broadcastTheme() { const t = this.getTheme(); for (const id of this.frames.keys()) this.post(id, "theme", t); }
   broadcastShortcuts() { const keys = this.getShortcuts(); for (const id of this.frames.keys()) this.post(id, "app.shortcuts", keys); }
 
+  enqueue(frame, operation) {
+    const job = frame.queue.then(operation);
+    frame.queue = job.catch(() => {});
+    return job;
+  }
+
+  refreshData(id, keys) {
+    const frame = this.frames.get(id);
+    if (!frame) return;
+    if (!frame.watching) return this.reload(id);
+    const session = frame.session;
+    const job = this.enqueue(frame, async () => {
+      if (this.frames.get(id) !== frame || frame.session !== session) return;
+      const batches = [];
+      if (Array.isArray(keys) && keys.length && core.dumpKeys) {
+        for (let i = 0; i < keys.length; i += 256) batches.push(keys.slice(i, i + 256));
+      } else batches.push(null);
+      for (const batch of batches) {
+        const partial = batch && await core.dumpKeys(id, batch);
+        const dump = partial || await core.dump(id);
+        if (this.frames.get(id) !== frame || frame.session !== session) return;
+        const names = batch || [...new Set([...frame.keys, ...Object.keys(dump.json), ...Object.keys(dump.blobs)])];
+        const patch = names.map(key => Object.hasOwn(dump.json, key) ? { key, value: dump.json[key] }
+          : Object.hasOwn(dump.blobs, key) ? { key, blob: dump.blobs[key] } : { key, deleted: true });
+        if (!patch.length) continue;
+        const token = ++frame.patchId;
+        if (frame.patches.size >= 64) frame.patches.delete(frame.patches.keys().next().value);
+        frame.patches.set(token, { patch, basis: dump.basis || {} });
+        this.post(id, "data.patch", { token, patch });
+      }
+    });
+    return job.catch(error => {
+      if (this.frames.get(id) === frame) this.toast(`Не удалось обновить «${this.name(id)}» — ${error.message || error}`, { tone: "warning" });
+    });
+  }
+
   /* доставки в приложения */
-  flushDeliveries(id) {
+  async flushDeliveries(id) {
     const f = this.frames.get(id);
     clearTimeout(this.timers.get(id));
     const now = Date.now();
     const mine = this.state.deliveries.filter(d => d.appId === id);
     if (!mine.length) return;
     if (!f) { this.ensure(id); return; }
-    if (!f.inboxReady) return;
+    if (!f.inboxReady || f.hydrating) return;
     const due = mine.filter(d => Date.parse(d.notBefore) <= now && !f.sent.has(d.id));
-    if (due.length) {
-      due.forEach(d => f.sent.add(d.id));
-      this.post(id, "inbox.items", due.map(d => ({ id: d.id, type: d.type, label: d.label, item: d.item })));
+    const session = f.session;
+    const retry = new Set();
+    f.hydrating = true;
+    try {
+      for (const d of due) {
+        try {
+          const files = await this.state.readAttachments(d.item);
+          if (this.frames.get(id) !== f || f.session !== session) return;
+          if (!this.state.deliveries.some(item => item.id === d.id)) continue;
+          f.sent.add(d.id);
+          this.post(id, "inbox.items", [{ id: d.id, type: d.type, label: d.label, item: files.length ? { ...d.item, files } : d.item }]);
+        } catch {
+          f.sent.delete(d.id);
+          retry.add(d.id);
+        }
+      }
+    } finally {
+      f.hydrating = false;
+      if (this.frames.get(id) === f && f.inboxReady) {
+        const later = this.state.deliveries.filter(d => d.appId === id && !f.sent.has(d.id))
+          .map(d => retry.has(d.id) ? Date.now() + 8000 : Date.parse(d.notBefore));
+        if (later.length) this.timers.set(id, setTimeout(() => this.flushDeliveries(id), Math.max(0, Math.min(...later) - Date.now()) + 50));
+      }
     }
-    const later = mine.filter(d => Date.parse(d.notBefore) > now).map(d => Date.parse(d.notBefore));
-    if (later.length) this.timers.set(id, setTimeout(() => this.flushDeliveries(id), Math.min(...later) - now + 50));
   }
   flushAll() { for (const id of new Set(this.state.deliveries.map(d => d.appId))) if (this.apps.has(id)) this.flushDeliveries(id); }
 
   transfer(item, target) {
+    if (item.attachments?.length && !target.files) throw new Error("Приложение не принимает вложения");
     const d = this.state.deliver(item, target, DELIVERY_DELAY);
     this.ensure(target.appId);
     setTimeout(() => this.flushDeliveries(target.appId), DELIVERY_DELAY + 50);
@@ -229,26 +289,55 @@ export class AppHost {
     for (const [fid, fr] of this.frames) if (fr.iframe.contentWindow === e.source) { id = fid; f = fr; break; }
     if (!id) return;
     const m = e.data;
-    if (!m || m.__hub !== 1 || typeof m.method !== "string") return;
+    if (!m || m.__hub !== 1 || typeof m.method !== "string" || m.session !== f.session) return;
     const reply = (result, error) => {
       if (!m.id) return;
       e.source.postMessage({ __hub: 1, session: m.session, reply: m.id, result, error: error ? String(error.message || error) : undefined }, "*");
     };
     const p = m.params || {};
+    const current = () => {
+      if (this.frames.get(id) !== f || f.session !== m.session) throw new Error("Сеанс приложения завершён");
+    };
+    const active = () => {
+      current();
+      if (this.active !== id) throw new Error("Откройте приложение для этого действия");
+    };
+    const permission = name => {
+      if (this.apps.get(id)?.manifest.permissions?.[name] !== true) throw new Error(`В манифесте приложения нужно разрешение ${name}`);
+    };
+    const alarm = async at => {
+      permission("reminders");
+      active();
+      await confirmAppAlarm(this.name(id), at);
+      active();
+    };
     try {
       switch (m.method) {
         case "data.get": reply(await core.get(id, String(p.key))); break;
+        case "data.watch": f.watching = true; reply(true); break;
+        case "data.refresh": if (f.watching) void this.refreshData(id, [String(p.key)]); break;
+        case "data.seen": {
+          const delivery = f.patches.get(p.token);
+          if (!delivery) break;
+          f.patches.delete(p.token);
+          const applied = new Set(Array.isArray(p.keys) ? p.keys : []);
+          for (const change of delivery.patch) if (applied.has(change.key)) {
+            const key = change.key;
+            f.basis.set(key, Object.hasOwn(delivery.basis, key) ? delivery.basis[key] : {});
+            if (change.deleted) f.keys.delete(key); else f.keys.add(key);
+          }
+          break;
+        }
         case "data.set":
         case "data.remove": {
-          const revisions = f.documents.get(m.session);
-          if (!revisions) { reply(undefined, "Страница приложения уже обновилась"); break; }
+          const revisions = f.basis;
           const key = String(p.key);
-          const job = f.queue.then(async () => {
+          const job = this.enqueue(f, async () => {
             const basis = revisions.get(key) || {};
             const saved = m.method === "data.set" ? await core.set(id, key, p.value, basis) : await core.remove(id, key, basis);
             if (saved && typeof saved === "object") revisions.set(key, saved);
+            if (m.method === "data.set") f.keys.add(key); else f.keys.delete(key);
           });
-          f.queue = job.catch(() => {});
           try { await job; reply(true); }
           catch (err) {
             this.toast(`«${this.name(id)}»: не сохранилось — ${err.message || err}`, { tone: "danger", icon: "circle-alert", timeout: 8000 });
@@ -257,13 +346,18 @@ export class AppHost {
           break;
         }
         case "inbox.add": {
-          const item = this.state.add(p.text, { tags: Array.isArray(p.tags) ? p.tags : [], source: id });
+          const files = checkedFiles(p.files);
+          if (files.length) { permission("files"); active(); }
+          const item = await this.state.addWithFiles(p.text, { tags: Array.isArray(p.tags) ? p.tags : [], source: id }, files, files.length ? active : undefined);
           reply(item ? { id: item.id } : null);
           break;
         }
         case "inbox.ready": f.inboxReady = true; this.flushDeliveries(id); break;
         case "inbox.ack": {
-          const d = this.state.cancelDelivery(String(p.id));
+          const expected = String(p.id);
+          if (!f.sent.has(expected) || !this.state.deliveries.some(d => d.id === expected && d.appId === id)) break;
+          f.sent.delete(expected);
+          const d = this.state.cancelDelivery(expected);
           if (d && p.ok === false) {
             this.state.restore(d.item);
             this.toast(`«${this.name(id)}» не приняло элемент — он вернулся в корзину`, { tone: "warning", icon: "triangle-alert", timeout: 6000 });
@@ -275,6 +369,54 @@ export class AppHost {
           if (id !== "calendar" || this.apps.get(id)?.source !== "builtin") throw new Error("Доступно встроенному календарю");
           const request = this.active === id && ["notifications", "exact"].includes(p.request) ? p.request : "";
           reply(await core.calendarPermissions(request));
+          break;
+        }
+        case "calendar.upsert":
+        case "calendar.get":
+        case "calendar.remove": {
+          permission("calendar");
+          const result = await this.enqueue(f, () => {
+            current();
+            return calendarAction(id, m.method, p.id, p.event, alarm);
+          });
+          reply(result.value);
+          if (result.key) void this.refreshData("calendar", [result.key]);
+          break;
+        }
+        case "reminders.schedule":
+        case "reminders.cancel":
+          permission("reminders");
+          reply(await this.enqueue(f, () => {
+            current();
+            return reminderAction(id, m.method, p.id, p.reminder, alarm);
+          }));
+          break;
+        case "reminders.permissions":
+          permission("reminders");
+          if (p.request) active();
+          reply(await core.calendarPermissions(["notifications", "exact"].includes(p.request) ? p.request : ""));
+          break;
+        case "files.pick": {
+          permission("files"); active();
+          const files = await pickFiles(this.name(id), p);
+          active(); reply(files);
+          break;
+        }
+        case "apps.open": {
+          active();
+          const target = this.apps.get(p.appId);
+          const allowed = this.apps.get(id)?.manifest.permissions?.openApps;
+          if (!target || !Array.isArray(allowed) || !allowed.includes(p.appId)) throw new Error("Приложение не разрешено в permissions.openApps");
+          if (navigator.userActivation && !navigator.userActivation.isActive) throw new Error("Откройте приложение кнопкой или другим действием пользователя");
+          let action;
+          if (p.action != null) {
+            const { open, id: record } = p.action;
+            if (!Array.isArray(target.manifest.actions) || typeof open !== "string" || !target.manifest.actions.includes(open)
+              || (record !== undefined && (typeof record !== "string" || record.length > 128))) throw new Error("Приложение не поддерживает этот экран");
+            action = { open, id: record, sourceApp: id };
+          }
+          this.onOpenApp(p.appId, action, "app.open");
+          reply(true);
           break;
         }
         case "notify": {
@@ -290,7 +432,7 @@ export class AppHost {
         default: reply(undefined, new Error(`нет такой функции: ${m.method}`));
       }
     } catch (err) {
-      console.error(err);
+      if (!m.id) console.error(err);
       reply(undefined, err);
     }
   }

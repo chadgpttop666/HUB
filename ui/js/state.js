@@ -22,6 +22,15 @@ export function setDevice(d) { DEVICE = d || "pc"; }
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 export const tagsOf = text => [...new Set((String(text).match(/(^|\s)#([\p{L}\p{N}_-]+)/gu) || []).map(t => t.trim().slice(1).toLowerCase()))];
 export const isCardConflict = c => c.ns === "hub" && c.key.startsWith("cards/");
+const attachmentKey = (id, index) => `inbox-files/${id}/${index}`;
+
+function makeItem(text, { tags = [], source = null } = {}) {
+  text = String(text || "").trim().slice(0, 4000);
+  const item = { id: uid(), text, created: new Date().toISOString(), device: DEVICE,
+    tags: [...new Set([...tagsOf(text), ...tags.slice(0, 32).map(t => String(t).toLowerCase().slice(0, 64))])] };
+  if (source) item.source = source;
+  return item;
+}
 
 export class HubState extends EventTarget {
   constructor() {
@@ -86,16 +95,45 @@ export class HubState extends EventTarget {
     const t = this.items.map(i => i.snoozeUntil && Date.parse(i.snoozeUntil)).filter(x => x && x > now);
     return t.length ? Math.min(...t) : null;
   }
-  add(text, { tags = [], source = null } = {}) {
-    text = String(text || "").trim();
-    if (!text) return null;
-    const item = { id: uid(), text, created: new Date().toISOString(), device: DEVICE,
-                   tags: [...new Set([...tagsOf(text), ...tags.map(t => String(t).toLowerCase())])] };
-    if (source) item.source = source;
+  add(text, options) {
+    const item = makeItem(text, options);
+    if (!item.text) return null;
     this.items.push(item);
     this.saveItem(item);
     this.changed("inbox");
     return item;
+  }
+
+  async addWithFiles(text, options, files, checkActive = () => {}) {
+    const item = makeItem(text, options);
+    if (!item.text && !files.length) return null;
+    const written = [];
+    if (files.length) item.attachments = files.map(file => ({ name: file.name.slice(0, 200), size: file.size, type: file.type, lastModified: file.lastModified }));
+    try {
+      for (const [index, file] of files.entries()) {
+        checkActive();
+        const key = attachmentKey(item.id, index);
+        written.push(key);
+        await core.set(NS, key, file);
+      }
+      checkActive();
+      await this.saveItem(item);
+    } catch (error) {
+      await Promise.allSettled(written.map(key => core.remove(NS, key)));
+      throw error;
+    }
+    if (!this.items.some(other => other.id === item.id)) this.items.push(item);
+    this.changed("inbox");
+    return item;
+  }
+
+  async readAttachments(item) {
+    if (!item.attachments?.length) return [];
+    return Promise.all(item.attachments.map(async ({ name, size, type, lastModified }, index) => {
+      const blob = await core.get(NS, attachmentKey(item.id, index));
+      if (!(blob instanceof Blob) || blob.size !== size) throw new Error("Вложение ещё не получено");
+      return new File([blob], name, { type, lastModified });
+    }));
   }
   take(id) {
     const i = this.items.findIndex(x => x.id === id);

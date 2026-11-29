@@ -11,6 +11,7 @@ import { openCommand } from "./command.js";
 import { aiGuide, showAiPrompt } from "./help.js";
 import { renderUpdates } from "./updates.js";
 import { applyBrand, restoreLauncherBrand, renderBrand } from "./branding.js";
+import { pickFiles } from "./app-api.js";
 import { editShortcut, getShortcut, loadShortcuts, matchesKey, matchShellKey, renderShortcuts,
   shellShortcuts, shortcutKbd, shortcutLabel, shortcutLabels, triageShortcut } from "./shortcuts.js";
 
@@ -216,13 +217,13 @@ function phoneCapture() {
   document.querySelectorAll(".hub-card").forEach(c => c.classList.toggle("hub-card--compact", isPhone()));
 }
 phoneMQ.addEventListener("change", () => { phoneCapture(); if (unlocked && view.name === "today") renderToday(); });
-function openApp(id, action) {
+function openApp(id, action, event) {
   if (!host.apps.has(id)) return;
   recentApps.splice(0, recentApps.length, id, ...recentApps.filter(x => x !== id).slice(0, 5));
   closeSnoozeMenu();
   view = { name: "app", app: id };
   showScreen("shell"); $("#settings").hidden = true;
-  host.show(id, action);
+  host.show(id, action, event);
   $("#appbar-title").textContent = host.name(id);
   renderRail(); remember();
   requestAnimationFrame(() => host.focus(id));
@@ -348,11 +349,15 @@ function bumpInboxCard() {
 
 /* ───────── строка ввода ───────── */
 let lastAdded = null;
+let captureFiles = [];
 function setupCapture(form) {
   const input = form.querySelector(".hub-capture__input");
   const send = form.querySelector(".hub-capture__send");
   const note = form.querySelector(".hub-capture__note");
   const compact = form.classList.contains("hub-capture--compact");
+  const attach = form.querySelector("[data-capture-files]");
+  const files = () => attach ? captureFiles : [];
+  let saving = false;
   const idle = () => compact ? "" : `${shortcutLabel(getShortcut("submit"))} — сохранить, разобрать можно потом`;
   let okTimer = null;
   function showIdle() {
@@ -360,17 +365,41 @@ function setupCapture(form) {
     const tags = tagsOf(input.value);
     if (tags.length) note.innerHTML = `<span>метки:</span>${tags.map(t => `<span class="hub-tag">#${esc(t)}</span>`).join("")}`;
     else note.textContent = idle();
+    if (files().length) note.innerHTML = `<span>${files().map(file => esc(file.name)).join(", ")}</span><button class="hub-btn hub-btn--quiet hub-btn--sm" type="button" data-capture-clear>Убрать файлы</button>`;
   }
-  input.addEventListener("input", () => {
+  attach?.addEventListener("click", async () => {
+    try {
+      const picked = await pickFiles("Корзина", { multiple: true });
+      if (!unlocked || !picked.length) return;
+      captureFiles = picked;
+      send.disabled = false;
+      showIdle();
+    } catch (error) { toast(error.message, { tone: "danger" }); }
+  });
+  note.addEventListener("click", event => {
+    if (!event.target.closest("[data-capture-clear]")) return;
+    captureFiles = [];
     send.disabled = !input.value.trim();
+    showIdle();
+  });
+  input.addEventListener("input", () => {
+    send.disabled = saving || (!input.value.trim() && !files().length);
     if (okTimer) { clearTimeout(okTimer); okTimer = null; }
     showIdle();
   });
-  form.addEventListener("submit", e => {
+  form.addEventListener("submit", async e => {
     e.preventDefault();
+    if (saving) return;
     const text = input.value.trim();
-    if (!text) { note.textContent = "Напишите мысль и сохраните её"; return; }
-    const item = state.add(text);
+    if (!text && !files().length) { note.textContent = "Напишите мысль или прикрепите файл"; return; }
+    let item;
+    if (files().length) {
+      saving = true; attach.disabled = true; send.disabled = true; input.readOnly = true;
+      try { item = await state.addWithFiles(text, {}, files(), () => { if (!unlocked) throw new Error("Хаб заперт"); }); }
+      catch (error) { toast(`Не удалось прикрепить файлы — ${error.message || error}`, { tone: "danger" }); }
+      finally { saving = false; attach.disabled = false; input.readOnly = false; send.disabled = !input.value.trim() && !files().length; }
+      if (item) captureFiles = [];
+    } else item = state.add(text);
     if (!item) return;
     lastAdded = item.id;
     input.value = ""; send.disabled = true;
@@ -446,7 +475,7 @@ function startTriage() {
   renderHello();
   renderTriage();
 }
-function triageTargets() { return host.targets().slice(0, 9); }
+function triageTargets(item) { return host.targets().filter(t => !item?.attachments?.length || t.files).slice(0, 9); }
 function originHTML(item) {
   if (item.source) return `${iconHTML((host.apps.get(item.source) || { manifest: {} }).manifest.icon, "hub-icon--sm")}из «${esc(host.name(item.source))}»`;
   const phone = String(item.device || "").startsWith("phone");
@@ -474,7 +503,7 @@ function renderTriage() {
     return;
   }
   tri.pos = Math.min(Math.max(tri.pos, 0), items.length - 1);
-  const item = items[tri.pos], targets = triageTargets();
+  const item = items[tri.pos], targets = triageTargets(item);
   el.innerHTML = `
     <div class="hub-triage__head">
       <h1 class="hub-triage__title">Разбор корзины</h1>
@@ -483,6 +512,7 @@ function renderTriage() {
     </div>
     <article class="hub-glass hub-triage__item" id="triage-item" data-id="${esc(item.id)}">
       <p class="hub-triage__text">${esc(item.text)}</p>
+      ${item.attachments?.length ? `<ul class="hub-list" aria-label="Вложения">${item.attachments.map(f => `<li>${iconHTML("paperclip")} ${esc(f.name)}</li>`).join("")}</ul>` : ""}
       <div class="hub-triage__meta"><span class="shell-row">${originHTML(item)}</span><span>${esc(whenText(item.created))}</span>${(item.tags || []).map(t => `<span class="hub-tag">#${esc(t)}</span>`).join("")}</div>
     </article>
     <div>
@@ -513,7 +543,7 @@ async function leave(kind, targetEl) {
   await wait(kind === "move" ? ms("--duration-slow") : ms("--duration-base"));
 }
 async function moveTo(i) {
-  const t = triageTargets()[i], item = currentItem();
+  const item = currentItem(), t = triageTargets(item)[i];
   if (!t || !item || tri.busy) return;
   tri.busy = true;
   const tile = document.querySelector(`[data-target="${i}"]`);
@@ -1035,6 +1065,10 @@ async function lockNow() {
   if (!unlocked || locking) return;
   locking = true;
   unlocked = false;
+  captureFiles = [];
+  const capture = $("#capture-main");
+  capture.reset();
+  capture.querySelector(".hub-capture__input").dispatchEvent(new Event("input"));
   html.dataset.view = "none"; renderNavbar();
   closeSnoozeMenu();
   document.querySelectorAll("dialog").forEach(d => d.close());
@@ -1073,9 +1107,9 @@ if (inTauri) {
   window.addEventListener("focus", reportActivity);
   window.addEventListener("online", reportActivity);
 }
-core.onDataChanged(async ({ namespaces = [] } = {}) => {
+core.onDataChanged(async ({ namespaces = [], keys = {} } = {}) => {
   if (!unlocked) return;
-  if (namespaces.includes("hub")) {
+  if (namespaces.includes("hub") && (!keys.hub?.length || keys.hub.some(key => !key.startsWith("app-reminders/")))) {
     await state.load();
     await loadCustomPhotos();
     applyTheme();
@@ -1088,8 +1122,9 @@ core.onDataChanged(async ({ namespaces = [] } = {}) => {
   for (const ns of namespaces) {
     if (ns === "hub" || !host.frames.has(ns)) continue;
     const shown = view.name === "app" && view.app === ns;
-    host.reload(ns);
-    if (shown) toast(`Пришли изменения с другого устройства — «${host.name(ns)}» обновлено`, { icon: "refresh-cw" });
+    const watching = host.frames.get(ns).watching;
+    void host.refreshData(ns, keys[ns]);
+    if (shown && !watching) toast(`Пришли изменения с другого устройства — «${host.name(ns)}» обновлено`, { icon: "refresh-cw" });
   }
 });
 
@@ -1134,6 +1169,7 @@ async function enterHub() {
       getShortcuts: () => activeShellKeys,
       toast,
       onHotkey: handleHotkey,
+      onOpenApp: openApp,
       onCard: () => {},
       onActivity: touch,
     });

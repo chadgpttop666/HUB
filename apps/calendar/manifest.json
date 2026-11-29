@@ -6,6 +6,7 @@
   "icon": "calendar",
   "entry": "index.html",
   "card": true,
-  "accepts": [{ "type": "event", "label": "Событие с датой" }],
-  "permissions": { "network": [] }
+  "accepts": [{ "type": "event", "label": "Событие с датой", "files": true }],
+  "actions": ["event"],
+  "permissions": { "network": [], "files": true }
 }

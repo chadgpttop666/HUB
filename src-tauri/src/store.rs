@@ -507,14 +507,46 @@ impl Store {
 
     /// Все данные пространства: JSON-значения целиком, у Blob — только тип и размер.
     pub fn dump(&self, ns: &str) -> Result<Dump, String> {
+        self.dump_dir(ns, None)
+    }
+
+    /// Ключи под конкретным префиксом. Планировщик не читает всю корзину и настройки.
+    pub fn dump_prefix(&self, ns: &str, prefix: &str) -> Result<Dump, String> {
+        self.dump_dir(ns, Some(prefix))
+    }
+
+    fn dump_dir(&self, ns: &str, prefix: Option<&str>) -> Result<Dump, String> {
         let _mutation = self.mutation_guard();
         let key = self.data_key()?;
-        let dir = self.ns_dir(ns)?;
+        let (dir, mut parts) = match prefix {
+            Some(prefix) => (self.key_base(ns, prefix)?, prefix.split('/').map(str::to_owned).collect()),
+            None => (self.ns_dir(ns)?, Vec::new()),
+        };
         let mut out = Dump::default();
         let _g = self.guard();
-        if dir.exists() { walk(&dir, &mut Vec::new(), &mut out, &key)?; }
+        if dir.exists() { walk(&dir, &mut parts, &mut out, &key)?; }
         if let Some(revisions) = self.revisions.lock().unwrap_or_else(|e| e.into_inner()).namespaces.get(ns) {
-            out.basis = revisions.iter().map(|(key, rev)| (key.clone(), rev.clock())).collect();
+            let prefix = prefix.map(|p| format!("{p}/"));
+            out.basis = revisions.iter().filter(|(key, _)| prefix.as_ref().is_none_or(|p| key.starts_with(p)))
+                .map(|(key, rev)| (key.clone(), rev.clock())).collect();
+        }
+        Ok(out)
+    }
+
+    pub fn dump_keys(&self, ns: &str, keys: &[String]) -> Result<Dump, String> {
+        let _mutation = self.mutation_guard();
+        self.data_key()?;
+        let mut out = Dump::default();
+        let revisions = self.revisions.lock().unwrap_or_else(|e| e.into_inner());
+        for key in keys {
+            if let Some(value) = self.get_json(ns, key)? {
+                out.json.insert(key.clone(), value);
+            } else if let Some(stat) = self.stat(ns, key)?.filter(|s| s.kind == "blob") {
+                out.blobs.insert(key.clone(), serde_json::json!({ "type": stat.mime.unwrap_or_default(), "size": stat.size }));
+            }
+            if let Some(revision) = revisions.namespaces.get(ns).and_then(|map| map.get(key)) {
+                out.basis.insert(key.clone(), revision.clock());
+            }
         }
         Ok(out)
     }
@@ -658,6 +690,24 @@ mod tests {
         s.remove("repetition", "localStorage/Tb-Meta").unwrap();
         assert!(s.dump("repetition").unwrap().json.is_empty());
         assert!(!s.root().join("repetition").join("localstorage").exists());
+    }
+
+    #[test]
+    fn partial_dump_contains_values_metadata_and_deleted_basis() {
+        let (_d, s) = store();
+        s.set_json("app", "records/null", &Value::Null).unwrap();
+        s.set_json("app", "records/removed", &json!(1)).unwrap();
+        s.remove("app", "records/removed").unwrap();
+        s.set_blob("app", "records/blob", "text/plain", b"hi").unwrap();
+        s.set_json("app", "other", &json!(2)).unwrap();
+        let keys = ["records/null", "records/blob", "records/removed", "missing"].map(str::to_owned);
+        let dump = s.dump_keys("app", &keys).unwrap();
+        assert_eq!(dump.json.len(), 1);
+        assert_eq!(dump.json.get("records/null"), Some(&Value::Null));
+        assert_eq!(dump.blobs["records/blob"], json!({"type":"text/plain", "size":2}));
+        assert!(dump.basis.contains_key("records/removed"));
+        assert!(!dump.basis.contains_key("missing"));
+        assert_eq!(s.dump_prefix("app", "records").unwrap().basis, dump.basis);
     }
 
     #[test]

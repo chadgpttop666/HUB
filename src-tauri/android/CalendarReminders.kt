@@ -185,8 +185,8 @@ object CalendarSchedule {
         val quiet = entry.kind == "silent"
         val notification = NotificationCompat.Builder(context, if (quiet) "hub-calendar-quiet" else "hub-calendar-normal")
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("Календарь Хаба")
-            .setContentText("Время события")
+            .setContentTitle(if (entry.id.startsWith("app:")) "Напоминание Хаба" else "Календарь Хаба")
+            .setContentText(if (entry.id.startsWith("app:")) "Сработало напоминание приложения" else "Время события")
             .setContentIntent(openHub(context))
             .setAutoCancel(true)
             .apply { if (quiet) setSilent(true) else setDefaults(Notification.DEFAULT_ALL) }
@@ -199,7 +199,7 @@ object CalendarSchedule {
         return NotificationCompat.Builder(context, "hub-calendar-alarm")
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle("Будильник Хаба")
-            .setContentText("Время события в календаре")
+            .setContentText(if (id.startsWith("app:")) "Сработало напоминание приложения" else "Время события в календаре")
             .setContentIntent(openHub(context))
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setPriority(NotificationCompat.PRIORITY_HIGH)

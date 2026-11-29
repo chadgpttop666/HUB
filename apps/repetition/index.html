@@ -605,6 +605,7 @@ function fixRecord(r) {
     schools: r.schools || [], disciplines: r.disciplines || [], topics: r.topics || [],
     links: Object.assign({ response: "", conflicts: "", confuse: "" }, r.links || {}),
     body: r.body || "", retention: r.retention || null,
+    ...(Array.isArray(r.attachments) && r.attachments.length ? { attachments: r.attachments } : {}),
     questions: (r.questions || []).map(fixQuestion),
     created: r.created || todayISO(), updated: r.updated || r.created || todayISO(), snooze: r.snooze || null,
     inbox: !!r.inbox,   // материал из прежней версии, отложенный «на потом»
@@ -2707,6 +2708,7 @@ function recordHTML(r) {
       ${kr ? `<div class="lead">${mdInline(kr, { hints: r.id })}</div>` : ""}
       ${hasNotes(body) ? `<div class="md" style="margin-top:8px">${mdRender(body, { hints: r.id })}</div>`
         : (kr ? "" : `<div class="meta" style="margin-top:14px">Конспекта пока нет. Нажми «Править», чтобы его написать.</div>`)}
+      ${r.attachments?.length ? `<div class="section-title">Вложения</div>${r.attachments.map((file, index) => `<button class="btn btn-outline btn-sm" data-record-file="${index}">${esc(file.name)}</button>`).join(" ")}` : ""}
       ${relationsHTML(r)}
     </div>
     ${r.questions.length ? `<div class="section-title">Вопросы <span class="hint" style="font-size:13px">${r.questions.length}</span></div>
@@ -4442,15 +4444,47 @@ if (window.hub) {
     render();
   });
 
+  hub.apps?.onOpen(a => {
+    if (a.open !== "record" || !rec(a.id)) return;
+    clearSearch(); session = null; editor = null;
+    activeTab = "base";
+    openRecord(a.id);
+  });
+
+  document.addEventListener("click", async e => {
+    const button = e.target.closest("[data-record-file]");
+    const current = navTop();
+    const file = button && current.kind === "rec" && rec(current.id)?.attachments?.[Number(button.dataset.recordFile)];
+    if (!file) return;
+    try {
+      const blob = await hub.data.get(file.key);
+      if (!(blob instanceof Blob)) throw Error("Вложение ещё не синхронизировано");
+      downloadBlob(blob, file.name);
+    } catch (error) { toast(error.message); }
+  });
+
   // элемент корзины → заготовка на стадии «услышал»: первая строка — название, остальное — конспект
-  hub.inbox.onItem(item => {
+  hub.inbox.onItem(async item => {
+    const id = "inbox-" + item.id;
+    if (rec(id)) return;
     const lines = String(item.text || "").trim().split(/\r?\n/);
-    let title = lines.shift().replace(/(^|\s)#[\p{L}\p{N}_-]+/gu, " ").replace(/\s+/g, " ").trim() || "Без названия";
+    let title = lines.shift().replace(/(^|\s)#[\p{L}\p{N}_-]+/gu, " ").replace(/\s+/g, " ").trim() || item.files?.[0]?.name || "Без названия";
     let body = lines.join("\n").trim();
     if (title.length > 120) { body = (title + (body ? "\n\n" + body : "")); title = title.slice(0, 80).replace(/\s+\S*$/, "") + "…"; }
     const t = todayISO();
-    db.records.push(fixRecord({ title: cap(title), body, created: t, updated: t }));
-    if (!saveDB()) return false;
+    const attachments = [];
+    for (const [i, file] of (item.files || []).entries()) {
+      const key = `attachments/${id}/${i}`;
+      await hub.data.set(key, file);
+      attachments.push({ key, name: file.name });
+    }
+    const record = fixRecord({ id, title: cap(title), body, attachments, created: t, updated: t });
+    const key = recordKey(id);
+    const stored = { record };
+    await hub.data.set("localstorage/" + encodeURIComponent(key), stored);
+    savedRecords.set(key, JSON.stringify(stored));
+    db.records.push(record);
+    dbVersion++;
     render();
     toast(`Из корзины: «${cap(title)}» — заготовка в «Базе».`);
   });

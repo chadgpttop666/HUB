@@ -46,6 +46,7 @@ pub struct Preview {
     pub description: String,
     pub icon: String,
     pub accepts: Vec<String>,
+    pub capabilities: Vec<String>,
     pub network: Vec<String>,
     pub card: bool,
     pub files: usize,
@@ -194,6 +195,7 @@ pub fn check(pkg: &Package, store: &Store) -> Preview {
         errors.push("в манифесте нет поля «name»".to_string());
     }
     let mut accepts = Vec::new();
+    let mut capabilities = Vec::new();
     let mut network = Vec::new();
     let mut card = false;
     let installed;
@@ -210,7 +212,12 @@ pub fn check(pkg: &Package, store: &Store) -> Preview {
                             if s(x, "type").is_empty() {
                                 errors.push("в «accepts» у элемента нет «type»".to_string());
                             } else {
-                                accepts.push(if s(x, "label").is_empty() { s(x, "type") } else { s(x, "label") });
+                                let label = if s(x, "label").is_empty() { s(x, "type") } else { s(x, "label") };
+                                match x.get("files") {
+                                    Some(Value::Bool(true)) => accepts.push(format!("{label} · с вложениями")),
+                                    None | Some(Value::Bool(false)) => accepts.push(label),
+                                    _ => errors.push("«accepts.files» должен быть true или false".into()),
+                                }
                             }
                         }
                     }
@@ -225,6 +232,39 @@ pub fn check(pkg: &Package, store: &Store) -> Preview {
                     } else {
                         network.push(h);
                     }
+                }
+            }
+            for (field, label) in [
+                ("calendar", "Создание и обновление своих событий в календаре"),
+                ("reminders", "Напоминания и будильники с подтверждением"),
+                ("files", "Выбор файлов по запросу и отправка вложений в корзину"),
+            ] {
+                match m.get("permissions").and_then(|p| p.get(field)) {
+                    Some(Value::Bool(true)) => capabilities.push(label.into()),
+                    None | Some(Value::Bool(false)) => {}
+                    _ => errors.push(format!("«permissions.{field}» должен быть true или false")),
+                }
+            }
+            if let Some(open) = m.pointer("/permissions/openApps") {
+                if let Some(list) = open.as_array().filter(|list| list.len() <= 64) {
+                    for app in list {
+                        if let Some(id) = app.as_str().filter(|id| *id != "hub" && valid_ns(id)) {
+                            capabilities.push(format!("Открытие приложения «{id}»"));
+                        } else {
+                            errors.push("«permissions.openApps» должен содержать идентификаторы приложений".into());
+                        }
+                    }
+                } else {
+                    errors.push("«permissions.openApps» должен быть списком до 64 приложений".into());
+                }
+            }
+            if let Some(actions) = m.get("actions") {
+                let valid = actions.as_array().is_some_and(|list| list.len() <= 64 && list.iter().all(|a| {
+                    a.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 48
+                        && s.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_'))
+                }));
+                if !valid {
+                    errors.push("«actions» — до 64 имён экранов из строчных латинских букв, цифр, дефисов и подчёркиваний (до 48 знаков)".into());
                 }
             }
             card = m.get("card").and_then(Value::as_bool).unwrap_or(false);
@@ -258,6 +298,7 @@ pub fn check(pkg: &Package, store: &Store) -> Preview {
         description: s(m, "description"),
         icon: s(m, "icon"),
         accepts,
+        capabilities,
         network,
         card,
         files: pkg.files.len(),

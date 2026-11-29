@@ -11,6 +11,7 @@ const fullDate = new Intl.DateTimeFormat("ru", { weekday: "long", day: "numeric"
 const shortDate = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short" });
 const narrow = matchMedia("(max-width: 740px)");
 let selected = today(), preference = "", editId = "";
+let editSnapshot;
 let lastImport = null, preview = [], importing = false, permission = null, importedReminder = "";
 
 async function save(event) {
@@ -168,6 +169,7 @@ async function refreshPermission() { permission = await reminderPermission(); up
 function edit(e) {
   const fields = $("event-form").elements;
   editId = e?.id || "";
+  editSnapshot = e;
   $("event-title").textContent = e ? "Событие" : "Новое событие";
   $("event-error").textContent = "";
   $("event-delete").hidden = !e;
@@ -179,11 +181,27 @@ function edit(e) {
   fields.note.value = e?.note || "";
   fields.reminder.value = e?.reminder?.kind || "";
   fields.minutes.value = e?.reminder?.minutes ?? 0;
+  const attachments = $("event-attachments");
+  attachments.hidden = !e?.attachments?.length;
+  attachments.innerHTML = (e?.attachments || []).map((file, index) => `<li><button class="hub-btn hub-btn--sm" type="button" data-event-file="${index}">${escape(file.name)}</button></li>`).join("");
   updatePermission();
   $("event-dialog").showModal();
   fields.title.focus();
   refreshPermission();
 }
+$("event-attachments").onclick = async event => {
+  const button = event.target.closest("[data-event-file]");
+  const file = button && editSnapshot?.attachments?.[Number(button.dataset.eventFile)];
+  if (!file) return;
+  try {
+    const blob = await hub.data.get(file.key);
+    if (!(blob instanceof Blob)) throw Error("Вложение ещё не синхронизировано");
+    const link = document.createElement("a");
+    link.download = file.name; link.href = URL.createObjectURL(blob);
+    document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  } catch (error) { $("event-error").textContent = error.message; }
+};
 $("add-btn").onclick = () => edit();
 $("event-form").elements.reminder.onchange = updatePermission;
 async function askPermission() {
@@ -202,6 +220,7 @@ $("event-form").onsubmit = async e => {
   button.disabled = true;
   const fields = Object.fromEntries(new FormData(e.target));
   try {
+    if (editId && editSnapshot !== events.get(editId)) throw Error("Пришла новая версия. Откройте событие снова");
     const raw = { ...fields, reminder: fields.reminder ? { kind: fields.reminder, minutes: Number(fields.minutes) } : null };
     const event = { ...events.get(editId), ...normalize(raw), id: editId || uid(), created: events.get(editId)?.created || Date.now(), revised: uid() };
     if (!raw.reminder) delete event.reminder;
@@ -217,6 +236,7 @@ $("event-delete").onclick = async () => {
   const event = events.get(editId);
   if (!event) return;
   try {
+    if (editSnapshot !== event) throw Error("Пришла новая версия. Откройте событие снова");
     await remove(event);
     $("event-dialog").close(); render();
     H.toast("Событие удалено", { icon: "trash-2", action: "Отменить", onAction: async () => {
@@ -280,7 +300,7 @@ const picked = () => [...$("import-results").querySelectorAll("input:checked:not
 function updateImportApply() { $("import-apply").disabled = importing || !picked().length; }
 function importBusy(busy) {
   importing = busy;
-  for (const id of ["import-preview", "import-undo", "import-file", "copy-prompt"]) $(id).disabled = busy;
+  for (const id of ["import-preview", "import-undo", "import-file", "import-pick", "copy-prompt"]) $(id).disabled = busy;
   $("import-text").readOnly = busy;
   updateImportApply();
 }
@@ -301,15 +321,23 @@ $("import-preview").onclick = showPreview;
 $("import-results").onchange = updateImportApply;
 $("import-text").oninput = invalidatePreview;
 $("import-context-list").onchange = invalidatePreview;
-$("import-file").onchange = async e => {
-  const file = e.target.files[0];
+async function loadImportFile(file) {
   if (!file) return;
   try {
     if (file.size > 1024 * 1024) throw Error("Файл больше 1 МБ");
     $("import-text").value = await file.text();
     showPreview();
   } catch (err) { $("import-status").textContent = String(err.message || err); }
-  finally { e.target.value = ""; }
+};
+$("import-file").onchange = async e => { await loadImportFile(e.target.files[0]); e.target.value = ""; };
+// Окно импорта уже является модальным в песочнице. Диалог Хаба даёт выбрать
+// файл из оболочки на Windows и Android, затем возвращает File сюда.
+$("import-pick").onclick = async () => {
+  try {
+    if (!hub.files) { $("import-file").click(); return; }
+    const [file] = await hub.files.pick({ accept: ".json,.txt,application/json,text/plain" });
+    await loadImportFile(file);
+  } catch (error) { $("import-status").textContent = error.message; }
 };
 $("import-apply").onclick = async () => {
   const selectedRows = picked();
@@ -381,12 +409,33 @@ const ready = (async () => {
   lastImport = await hub.data.get("device/calendar-import");
   render();
 })();
+hub.data.watch?.("events/", async (changes, { source }) => {
+  if (source === "local") return;
+  await ready;
+  for (const change of changes) {
+    if (change.deleted) events.delete(change.key.slice(7));
+    else if (change.value?.id) events.set(change.value.id, change.value);
+  }
+  render();
+});
+hub.apps?.onOpen(async action => {
+  await ready;
+  const event = action.open === "event" && events.get(action.id);
+  if (event) { choose(event.date || selected); if (!$("event-dialog").open) edit(event); }
+});
 hub.inbox.onItem(async item => {
   await ready;
   const id = "inbox-" + item.id;
   if (events.has(id)) return;
-  const p = parseText(item.text);
-  await save({ id, title: p.title, date: p.date, time: validTime(p.time) ? p.time : "", note: "", category: "personal", inboxId: item.id, created: Date.now() });
+  const p = parseText(item.text || item.files?.[0]?.name || "Событие");
+  const attachments = [];
+  for (const [i, file] of (item.files || []).entries()) {
+    const key = `attachments/${id}/${i}`;
+    await hub.data.set(key, file);
+    attachments.push({ key, name: file.name });
+  }
+  await save({ id, title: p.title, date: p.date, time: validTime(p.time) ? p.time : "", note: "", category: "personal", inboxId: item.id, created: Date.now(),
+    ...(attachments.length ? { attachments } : {}) });
   choose(p.date || selected);
   H.toast(p.date ? `${dateLabel(p.date)} · ${p.title}` : `Без даты · ${p.title}`, { icon: "calendar" });
 });

@@ -1104,6 +1104,107 @@ await test("сочетания переназначаются в Хабе и в 
 
 await test("без ошибок в консоли", async () => { eq(errors, [], "ошибки страницы"); });
 
+await test("Hub API 2: права, устойчивые ID, обновления без перезагрузки и открытие события", async () => {
+  const api = await browser.newPage();
+  try {
+    await api.addInitScript(password => { if (window === window.top) localStorage.setItem("hubdev-keys", password); }, PASSWORD);
+    await api.route("**/hubapp/api-*/index.html", route => route.fulfill({
+      contentType: "text/html",
+      body: '<!doctype html><html><head></head><body><input id="draft"><button id="open">Событие</button><button id="files">Вложения</button></body></html>',
+    }));
+    await api.goto(URL0);
+    await api.getByText("Нажмите любую клавишу").waitFor();
+    await api.keyboard.press("Space");
+    await api.fill(".hub-lock__form input", PASSWORD);
+    await api.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("calendar"));
+    await api.evaluate(() => {
+      const shell = window.__hubShell;
+      const manifest = { name: "Проверка API", permissions: { calendar: true, reminders: true, files: true, openApps: ["calendar"] } };
+      shell.host.setApps([{ id: "api-source", manifest }, { id: "api-another", manifest }, { id: "api-denied", manifest: { name: "Без разрешений" } }]);
+      shell.openApp("api-source");
+    });
+    const selector = id => api.locator(`iframe[data-app="${id}"]`);
+    const frame = async id => {
+      await selector(id).waitFor();
+      const target = await (await selector(id).elementHandle()).contentFrame();
+      await target.waitForFunction(() => window.hub?.version === 2);
+      return target;
+    };
+    const source = await frame("api-source");
+    await source.waitForSelector("#open");
+    const event = await source.evaluate(async () => {
+      const first = await hub.calendar.upsert("lesson", { title: "Урок API", date: "2027-02-15", time: "16:00" });
+      const revised = await hub.calendar.upsert("lesson", { note: "Аудитория 203" });
+      const saved = await hub.calendar.get("lesson");
+      document.querySelector("#open").onclick = () => hub.apps.open("calendar", { open: "event", id: revised.id });
+      return { first: first.id, saved };
+    });
+    eq(event.saved.id, event.first, "идентификатор события при обновлении");
+    eq(event.saved.note, "Аудитория 203");
+    await api.evaluate(() => window.__hubShell.openApp("api-another"));
+    const other = await frame("api-another");
+    eq(await other.evaluate(async () => [await hub.calendar.get("lesson"), await hub.calendar.remove("lesson")]), [undefined, false], "другое приложение не видит запись");
+    await api.evaluate(() => window.__hubShell.openApp("api-denied"));
+    const denied = await frame("api-denied");
+    assert((await denied.evaluate(() => hub.calendar.get("lesson").catch(e => e.message))).includes("разрешение calendar"));
+    await api.evaluate(() => window.__hubShell.openApp("api-source"));
+    await source.fill("#draft", "Черновик");
+    await source.evaluate(async () => {
+      window.changes = [];
+      window.stop = hub.data.watch("notes/", (changes, { source }) => window.changes.push([source, ...changes]));
+      await hub.data.set("notes/local", null);
+    });
+    await api.evaluate(async () => {
+      const { core, host } = window.__hubShell;
+      await core.set("api-source", "notes/remote", { number: 42 });
+      await core.set("api-source", "notes/blob", new Blob(["hi"], { type: "text/plain" }));
+      await core.remove("api-source", "notes/local");
+      await host.refreshData("api-source", ["notes/remote", "notes/blob", "notes/local"]);
+    });
+    await source.waitForFunction(() => window.changes.length === 2);
+    eq(await source.evaluate(() => [
+      document.querySelector("#draft").value, hub.data.peek("notes/remote"), ...window.changes[0], ...window.changes[1],
+    ]), ["Черновик", { number: 42 }, "local", { key: "notes/local", value: null }, "external",
+      { key: "notes/remote", value: { number: 42 } }, { key: "notes/blob", blob: { type: "text/plain", size: 2 } }, { key: "notes/local", deleted: true }]);
+    await source.evaluate(() => window.stop());
+    const reminder = await source.evaluate(async () => {
+      await hub.reminders.schedule("once", { at: Date.now() + 120_000, kind: "silent" });
+      return [await hub.reminders.cancel("once"), await hub.reminders.cancel("once")];
+    });
+    eq(reminder, [true, false]);
+    await source.evaluate(() => { window.alarm = hub.reminders.schedule("sound", { at: Date.now() + 120_000, kind: "alarm" }).catch(e => e.message); });
+    const dialog = api.locator("dialog[open]").filter({ hasText: "Поставить будильник?" });
+    await dialog.getByRole("button", { name: "Отмена" }).click();
+    assert((await source.evaluate(() => window.alarm)).includes("отменён"));
+    eq(await source.evaluate(() => hub.reminders.cancel("sound")), false);
+    await source.click("#open");
+    const calendar = await frame("calendar");
+    await calendar.waitForSelector("#event-dialog[open]");
+    eq(await calendar.locator('#event-form input[name="title"]').inputValue(), "Урок API");
+    await api.evaluate(() => window.__hubShell.openApp("api-source"));
+    await source.evaluate(() => {
+      document.querySelector("#files").onclick = async () => {
+        const files = await hub.files.pick({ accept: ".txt", multiple: true });
+        window.fileResult = files.length ? await hub.inbox.add("", { files }) : null;
+      };
+    });
+    await source.click("#files");
+    await api.locator("dialog[open] input[type=file]").setInputFiles({
+      name: "конспект.txt", mimeType: "text/plain", buffer: Buffer.from("текст вложения"),
+    });
+    await source.waitForFunction(() => window.fileResult?.id);
+    const itemId = await source.evaluate(() => window.fileResult.id);
+    await api.evaluate(() => window.__hubShell.go("triage"));
+    await api.locator("#triage-item").getByText("конспект.txt").waitFor();
+    await api.locator("[data-target]").filter({ hasText: "Календарь" }).click();
+    await calendar.waitForFunction(id => hub.data.peek(`events/inbox-${id}`)?.attachments?.[0], itemId, { polling: 100 });
+    eq(await calendar.evaluate(async id => {
+      const event = hub.data.peek(`events/inbox-${id}`);
+      return [event.attachments[0].name, await (await hub.data.get(event.attachments[0].key)).text()];
+    }, itemId), ["конспект.txt", "текст вложения"]);
+  } finally { await api.close(); }
+});
+
 await browser.close();
 server.kill();
 console.log(`\n${passed} прошло, ${failed} упало`);

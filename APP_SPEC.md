@@ -44,8 +44,13 @@ notes/
 | `icon` | нет | имя значка из списка ниже (`list-checks`, `calendar`…) |
 | `entry` | нет | страница приложения, по умолчанию `index.html` |
 | `card` | нет | `true` — у приложения есть карточка на «Сегодня»; хаб запускает его в фоне при старте |
-| `accepts` | нет | что приложение принимает из корзины: `[{ "type": "text", "label": "Заметка в список" }]`. Каждый элемент — плитка «Куда перенести» с надписью `label` |
+| `accepts` | нет | что приложение принимает из корзины: `[{ "type": "text", "label": "Заметка в список", "files": true }]`. Указывай `files: true`, если обработчик сохраняет вложения |
 | `permissions.network` | нет | адреса `https://…`, куда приложению можно ходить (`fetch`). Без этого интернета нет вовсе |
+| `permissions.calendar` | нет | `true` разрешает менять свои события в общем календаре |
+| `permissions.reminders` | нет | `true` разрешает планировать напоминания и запрашивать будильники |
+| `permissions.files` | нет | `true` разрешает открыть выбор файлов и добавить вложения в Корзину |
+| `permissions.openApps` | нет | список других приложений, которые можно открыть, например `["calendar"]` |
+| `actions` | нет | список экранов, доступных для открытия другим приложением, например `["details"]` |
 
 ## Hub API (`window.hub`)
 
@@ -70,19 +75,63 @@ const settings = hub.data.peek("settings");        // синхронно, тол
 - **Храни записи отдельными ключами** (`notes/<id>`, `events/<id>`), а не одним большим списком: правки с двух устройств тогда сливаются. Одним ключом — останется только более поздняя правка.
 - `localStorage`, `sessionStorage` и `indexedDB` тоже работают (хаб их подменяет), но для нового приложения используй `hub.data`.
 
+В Hub API 2 подпишись на изменения в своём хранилище, чтобы Хаб обновлял данные без перезагрузки страницы.
+
+```js
+const stop = hub.data.watch("notes/", (changes, { source }) => {
+  for (const change of changes) updateNote(change.key, change.deleted ? undefined : change.value);
+});
+// stop() снимает подписку. source — "local" или "external".
+```
+
+Изменение файла содержит `blob: { type, size }`. Получи содержимое через `await hub.data.get(key)`. Для удаления приходит `deleted: true`, для JSON — `value`. Пустой префикс подписывает на всё пространство. Начальное состояние читай через `keys`, `get` или `peek`.
+
 ### Корзина: `hub.inbox`
 
 ```js
 await hub.inbox.add("Купить книгу #чтение");       // положить мысль в корзину (#слово — метка)
 
 hub.inbox.onItem(async (item, { type, label }) => {
-  // item: { id, text, created (ISO-время), device, tags: ["чтение"] }
-  await hub.data.set(`notes/${myId()}`, { text: item.text });
+  const attachments = [];
+  for (const [i, file] of (item.files || []).entries()) {
+    const key = `attachments/${item.id}/${i}`;
+    await hub.data.set(key, file);
+    attachments.push({ key, name: file.name });
+  }
+  await hub.data.set(`notes/${item.id}`, { text: item.text, attachments });
   // вернуть false или бросить ошибку — элемент вернётся в корзину
 });
 ```
 
-`onItem` вызывай сразу при запуске: элементы, перенесённые при разборе корзины, ждут, пока приложение их примет (даже если оно было закрыто).
+Регистрируй `onItem` при запуске. Запись содержит `id`, `text`, `created` в ISO-формате, `device`, `tags` и, если есть вложения, `files` с объектами `File`. Используй устойчивый ключ из `item.id`, чтобы повторная доставка на другом устройстве обновляла ту же запись.
+
+### Календарь, напоминания, файлы и переходы
+
+```js
+const event = await hub.calendar.upsert("seminar-1", {
+  title: "Семинар", date: "2027-02-15", time: "15:00", endTime: "16:30",
+  category: "study", reminder: { kind: "normal", minutes: 15 },
+});
+await hub.calendar.upsert("seminar-1", { note: "Аудитория 203" });
+const saved = await hub.calendar.get("seminar-1");
+await hub.calendar.upsert("seminar-1", { reminder: null });
+// await hub.calendar.remove("seminar-1");
+
+await hub.reminders.schedule("stretch", { at: Date.now() + 30 * 60_000, kind: "silent" });
+await hub.reminders.cancel("stretch");
+
+// Вызывай из видимого приложения. При отмене выбора вернётся [].
+const files = await hub.files.pick({ multiple: true, accept: ".pdf,image/*" });
+if (files.length) await hub.inbox.add("Материалы к семинару", { files });
+
+// Привяжи к нажатию кнопки. ID экрана берётся из манифеста приложения-получателя.
+openButton.onclick = () => hub.apps.open("calendar", { open: "event", id: event.id });
+hub.apps.onOpen(({ open, id, sourceApp }) => showScreen(open, id));
+```
+
+Календарь и напоминания требуют устойчивого ID длиной до 32 знаков из `a-z`, цифр, дефиса и подчёркивания. Приложение управляет только собственными записями. Уровни — `silent`, `normal`, `alarm`. Хаб запрашивает подтверждение для каждого нового времени будильника. Приложение получает ошибку, если пользователь отказался. Выбор файлов и отправка поддерживают до 8 файлов общим размером до 24 МиБ.
+
+См. [дополнительные детали Hub API](https://github.com/chadgpttop666/HUB/blob/claude/jolly-cannon-rqlv03/docs/hub-api.md).
 
 ### Карточка на «Сегодня»: `hub.today`
 

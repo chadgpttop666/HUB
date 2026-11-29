@@ -225,6 +225,7 @@ pub struct Report {
     pub conflicts: usize,
     /// пространства, которые поменялись из-за чужих правок — их надо перечитать
     pub changed: BTreeSet<String>,
+    pub changed_keys: BTreeMap<String, BTreeSet<String>>,
 }
 
 fn crypt(path: &str) -> String {
@@ -508,6 +509,7 @@ fn apply(store: &Store, r: &Rclone, st: &mut State, op: Op, rep: &mut Report) ->
     let _lock = lock;
     let was_branched = st.branches.contains_key(&id);
     if update_conflict(store, &id, &heads, was_branched).map_err(SyncError::msg)? {
+        rep.changed_keys.entry("hub".into()).or_default().insert(conflict_key(&id));
         rep.changed.insert("hub".into());
         if heads.iter().any(|head| !head.same_value(winner)) { rep.conflicts += 1; }
     }
@@ -521,6 +523,7 @@ fn apply(store: &Store, r: &Rclone, st: &mut State, op: Op, rep: &mut Report) ->
             st.blobs.insert(sha.clone());
         }
         rep.applied += 1;
+        rep.changed_keys.entry(ns.clone()).or_default().insert(key);
         rep.changed.insert(ns);
     }
     save_heads(store, st, &id, heads);

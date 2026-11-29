@@ -146,3 +146,5 @@ function previewImport(text, events, allowedUpdates) {
     } catch (err) { return { title, error: err.message }; }
   });
 }
+
+window.HubCalendar = Object.freeze({ normalize });

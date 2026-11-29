@@ -9,6 +9,7 @@ export const inTauri = !!(T && T.core);
 const tauriCore = {
   async apps() { return T.core.invoke("apps_list"); },
   async dump(ns) { return T.core.invoke("data_dump", { ns }); },
+  async dumpKeys(ns, keys) { return T.core.invoke("data_dump_keys", { ns, keys }); },
   async get(ns, key) {
     const st = await T.core.invoke("data_stat", { ns, key });
     if (!st) return undefined;
@@ -142,6 +143,15 @@ const devCore = {
       if (k.startsWith(pre)) json[k.slice(pre.length)] = JSON.parse(localStorage.getItem(k));
     }
     for (const [k, b] of blobs) if (k.startsWith(pre)) blobMeta[k.slice(pre.length)] = { type: b.type, size: b.size };
+    return { json, blobs: blobMeta };
+  },
+  async dumpKeys(ns, keys) {
+    const json = Object.create(null), blobMeta = Object.create(null);
+    for (const key of keys) {
+      const value = await this.get(ns, key);
+      if (value instanceof Blob) blobMeta[key] = { type: value.type, size: value.size };
+      else if (value !== undefined) json[key] = value;
+    }
     return { json, blobs: blobMeta };
   },
   async get(ns, key) {

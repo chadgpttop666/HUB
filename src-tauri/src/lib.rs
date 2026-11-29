@@ -40,6 +40,12 @@ async fn data_dump(store: State<'_, Store>, ns: String) -> Result<Dump, String> 
 }
 
 #[tauri::command]
+async fn data_dump_keys(store: State<'_, Store>, ns: String, keys: Vec<String>) -> Result<Dump, String> {
+    if keys.len() > 256 { return Err("Слишком много ключей в одном запросе".into()); }
+    store.dump_keys(&ns, &keys)
+}
+
+#[tauri::command]
 async fn data_get(store: State<'_, Store>, ns: String, key: String) -> Result<Option<Value>, String> {
     store.get_json(&ns, &key)
 }
@@ -57,14 +63,14 @@ async fn data_preview(store: State<'_, Store>, ns: String, key: String) -> Resul
 #[tauri::command]
 async fn data_set(store: State<'_, Store>, reminders: State<'_, reminders::Reminders>, ns: String, key: String, value: Value, basis: Option<Clock>) -> Result<Option<Clock>, String> {
     let revision = store.set_json_from(&ns, &key, &value, basis)?;
-    if ns == "calendar" && key.starts_with("events/") { reminders.changed(); }
+    if crate::reminders::is_reminder_key(&ns, &key) { reminders.changed(); }
     Ok(revision)
 }
 
 #[tauri::command]
 async fn data_remove(store: State<'_, Store>, reminders: State<'_, reminders::Reminders>, ns: String, key: String, basis: Option<Clock>) -> Result<Option<Clock>, String> {
     let revision = store.remove_from(&ns, &key, basis)?;
-    if ns == "calendar" && key.starts_with("events/") { reminders.changed(); }
+    if crate::reminders::is_reminder_key(&ns, &key) { reminders.changed(); }
     Ok(revision)
 }
 
@@ -492,6 +498,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             data_dump,
+            data_dump_keys,
             data_get,
             data_stat,
             data_preview,

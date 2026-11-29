@@ -1,5 +1,11 @@
 //! Напоминания вытаскивают из зашифрованного календаря только время и уровень сигнала.
 use crate::store::Store;
+
+const APP_PREFIX: &str = "app-reminders/";
+
+pub fn is_reminder_key(ns: &str, key: &str) -> bool {
+    (ns == "calendar" && key.starts_with("events/")) || (ns == "hub" && key.starts_with(APP_PREFIX))
+}
 #[cfg(any(windows, target_os = "android"))]
 use crate::store::now_ms;
 use serde::{Deserialize, Serialize};
@@ -48,17 +54,24 @@ struct Reminder {
 
 #[cfg(any(windows, target_os = "android", test))]
 fn schedule(store: &Store, now: u64) -> Result<Vec<Scheduled>, String> {
-    let mut entries = store.dump("calendar")?.json.into_iter().filter_map(|(key, event)| {
-        let id = key.strip_prefix("events/")?;
+    let calendar = store.dump_prefix("calendar", "events")?.json;
+    let apps = store.dump_prefix("hub", APP_PREFIX.trim_end_matches('/'))?.json;
+    let mut entries = calendar.into_iter().chain(apps).filter_map(|(key, event)| {
+        let (id, raw, app) = if let Some(id) = key.strip_prefix("events/") {
+            (id, event.get("reminder")?, false)
+        } else {
+            (key.strip_prefix(APP_PREFIX)?, &event, true)
+        };
         if id.is_empty() || id.len() > 128 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
             return None;
         }
-        let reminder = Reminder::deserialize(event.get("reminder")?).ok()?;
+        let reminder = Reminder::deserialize(raw).ok()?;
         // Сохраняем оригинал ненадолго для повтора после «Отложить».
         if reminder.at < now.saturating_sub(3_600_000) || reminder.at > 32_503_680_000_000 {
             return None;
         }
-        Some(Scheduled { id: id.to_owned(), at: reminder.at, kind: reminder.kind })
+        let id = if app { format!("app:{id}") } else { id.to_owned() };
+        Some(Scheduled { id, at: reminder.at, kind: reminder.kind })
     }).collect::<Vec<_>>();
     entries.sort_by(|a, b| a.at.cmp(&b.at).then(a.id.cmp(&b.id)));
     entries.truncate(MAX_REMINDERS);
@@ -231,7 +244,7 @@ mod windows {
                     crate::desktop::bring_to_front(app);
                     let choice = Arc::new(Mutex::new(None));
                     let response = Arc::clone(&choice);
-                    app.dialog().message("Время события в календаре Хаба")
+                    app.dialog().message(if entry.id.starts_with("app:") { "Сработало напоминание приложения" } else { "Время события в календаре Хаба" })
                         .title("Будильник Хаба")
                         .buttons(MessageDialogButtons::OkCancelCustom("Выключить".into(), "Отложить на 5 минут".into()))
                         .show_with_result(move |result| {
@@ -240,7 +253,10 @@ mod windows {
                         });
                     self.active = Some((entry.clone(), now, choice));
                 } else {
-                    let notification = app.notification().builder().title("Календарь Хаба").body("Время события");
+                    let notification = app.notification().builder();
+                    let notification = if entry.id.starts_with("app:") {
+                        notification.title("Напоминание Хаба").body("Сработало напоминание приложения")
+                    } else { notification.title("Календарь Хаба").body("Время события") };
                     // На Windows отсутствие звука у этой обвязки создаёт тихий toast.
                     let notification = if entry.kind == Kind::Normal { notification.sound("Default") } else { notification };
                     let _ = notification.show();
@@ -256,15 +272,22 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn schedule_only_valid_event_reminders_without_titles() {
+    fn schedule_valid_calendar_and_app_reminders_without_titles() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().into());
         store.set_key(Some(crate::crypto::DataKey::random()));
         store.set_json("calendar", "events/one", &json!({ "title": "Личный текст", "reminder": { "at": 12345, "kind": "alarm" } })).unwrap();
         store.set_json("calendar", "events/bad", &json!({ "reminder": { "at": 12345, "kind": "wrong" } })).unwrap();
         store.set_json("calendar", "device/calendar-import", &json!({ "reminder": { "at": 12345, "kind": "normal" } })).unwrap();
+        store.set_json("hub", "app-reminders/one", &json!({ "title": "Личный текст", "at": 23456, "kind": "normal" })).unwrap();
+        store.set_json("hub", "app-reminders/bad/nested", &json!({ "at": 23456, "kind": "normal" })).unwrap();
         let items = schedule(&store, 10_000).unwrap();
-        assert_eq!(items, vec![Scheduled { id: "one".into(), at: 12345, kind: Kind::Alarm }]);
+        assert_eq!(items, vec![
+            Scheduled { id: "one".into(), at: 12345, kind: Kind::Alarm },
+            Scheduled { id: "app:one".into(), at: 23456, kind: Kind::Normal },
+        ]);
         assert!(!serde_json::to_string(&items).unwrap().contains("Личный"));
+        store.remove("hub", "app-reminders/one").unwrap();
+        assert_eq!(schedule(&store, 10_000).unwrap(), vec![items[0].clone()]);
     }
 }
