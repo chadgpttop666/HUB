@@ -32,6 +32,9 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--focus); o
 [data-category="work"] { --event-mark: color-mix(in srgb, var(--danger) 55%, var(--success)); }
 [data-category="personal"] { --event-mark: var(--success); }
 [data-level="alarm"] { --event-mark: var(--accent); }
+[data-kind="fact"] { --event-mark: var(--success); }
+.event-button[data-kind="fact"] { border-inline-start: 3px solid var(--event-mark); }
+#activity-error { margin: 0; }
 .timeline .event-button { padding: var(--space-3); display: grid; gap: var(--space-1); }
 .timeline .event-button[data-level="alarm"] { border-inline-start: 4px solid var(--accent); }
 .timeline .hub-row__title { overflow-wrap: anywhere; }

@@ -1,0 +1,11 @@
+{
+  "id": "chronos",
+  "name": "Хронос",
+  "version": "1.0.0",
+  "description": "Таймер занятий, журнал фактического времени и статистика",
+  "icon": "timer",
+  "entry": "index.html",
+  "card": true,
+  "actions": ["record"],
+  "permissions": { "files": true }
+}

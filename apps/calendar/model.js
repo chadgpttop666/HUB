@@ -76,9 +76,44 @@ function normalize(raw) {
 }
 
 function interval(e) {
+  if (e.displayInterval) return e.displayInterval;
   if (!validTime(e.time)) return null;
   const start = mins(e.time);
   return [start, validTime(e.endTime) ? mins(e.endTime) : Math.min(1440, start + 30)];
+}
+
+function combinedPlan(event, date, now) {
+  const day = iso(now);
+  if (date < day) return null;
+  const slot = interval(event);
+  if (date > day || !slot) return event;
+  const minute = mins(hm(now)) + now.getSeconds() / 60;
+  if (slot[1] <= minute) return null;
+  return slot[0] < minute ? { ...event, displayInterval: [minute, slot[1]] } : event;
+}
+
+function activityForDay(entries, date, now) {
+  const day = parseIso(date);
+  day.setHours(0, 0, 0, 0);
+  const dayStart = +day;
+  day.setDate(day.getDate() + 1);
+  day.setHours(0, 0, 0, 0);
+  const dayEnd = +day;
+  const minute = time => {
+    const d = new Date(time);
+    return d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60;
+  };
+  return entries.flatMap(entry => {
+    const start = Math.max(entry.startedAt, dayStart), end = Math.min(entry.endedAt ?? now, dayEnd, now);
+    if (end <= start) return [];
+    const first = minute(start), last = end === dayEnd ? 1440 : minute(end);
+    return [{
+      factId: entry.id, title: entry.name, category: "personal", date,
+      time: hm(new Date(start)), endTime: end === dayEnd ? "24:00" : hm(new Date(end)),
+      live: entry.endedAt === null && end < dayEnd,
+      displayInterval: [first, Math.min(1440, Math.max(first + 1 / 60, last))],
+    }];
+  });
 }
 
 function layoutIntervals(events) {

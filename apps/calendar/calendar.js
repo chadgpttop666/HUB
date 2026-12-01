@@ -11,6 +11,7 @@ const fullDate = new Intl.DateTimeFormat("ru", { weekday: "long", day: "numeric"
 const shortDate = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short" });
 const narrow = matchMedia("(max-width: 740px)");
 let selected = today(), preference = "", editId = "";
+let layer = "both", activities = [], activityDirty = true, activityLoading = false;
 let editSnapshot;
 let lastImport = null, preview = [], importing = false, permission = null, importedReminder = "";
 
@@ -24,10 +25,17 @@ async function remove(event) {
 }
 
 const byDay = date => [...events.values()].filter(e => e.date === date).sort((a, b) => (a.time || "99").localeCompare(b.time || "99"));
+function visibleOn(date, now) {
+  const plan = layer === "fact" ? [] : byDay(date);
+  if (layer === "plan") return plan;
+  const fact = activityForDay(activities, date, +now);
+  const future = layer === "both" ? plan.map(e => combinedPlan(e, date, now)).filter(Boolean) : [];
+  return [...future, ...fact].sort((a, b) => (interval(a)?.[0] ?? 1440) - (interval(b)?.[0] ?? 1440));
+}
 const weekDates = () => Array.from({ length: 7 }, (_, i) => addDays(monday(parseIso(selected)), i));
 const view = () => preference || (narrow.matches || hub.platform === "phone" ? "day" : "week");
 const dateLabel = date => cap(fullDate.format(parseIso(date)));
-const eventTimes = e => e.time ? e.time + (e.endTime ? "–" + e.endTime : "") : "Без времени";
+const eventTimes = e => e.time ? e.time + (e.live ? "–сейчас" : e.endTime ? "–" + e.endTime : "") : "Без времени";
 const reminderIcon = e => e.reminder?.kind === "alarm" ? "alarm-clock" : "bell";
 
 function dayButtons(days, compact) {
@@ -37,21 +45,22 @@ function dayButtons(days, compact) {
   }).join("");
 }
 function eventAttrs(e) {
+  if (e.factId) return `type="button" class="event-button" data-activity="${escape(e.factId)}" data-kind="fact"`;
   return `type="button" class="event-button" data-event="${escape(e.id)}" data-category="${escape(e.category || "personal")}" data-level="${escape(e.reminder?.kind || "")}"`;
 }
 function row(e, past = false) {
-  return `<li class="${past ? "past" : ""}" data-category="${escape(e.category || "personal")}" data-level="${escape(e.reminder?.kind || "")}">
+  return `<li class="${past && !e.factId ? "past" : ""}" data-kind="${e.factId ? "fact" : "plan"}" data-category="${escape(e.category || "personal")}" data-level="${escape(e.reminder?.kind || "")}">
     <time>${escape(e.time || "—")}</time><span class="timeline-track" aria-hidden="true"></span>
     <button ${eventAttrs(e)}><span class="hub-row__title">${escape(e.title)}</span>
-      <span class="event-meta">${e.time ? escape(eventTimes(e)) : ""}${e.reminder ? `<span class="event-reminder"><i data-icon="${reminderIcon(e)}"></i>${escape(levels[e.reminder.kind])}</span>` : ""}</span>
+      <span class="event-meta">${e.time ? escape(eventTimes(e)) : ""}${e.factId ? "<span>Факт · Хронос</span>" : ""}${e.reminder ? `<span class="event-reminder"><i data-icon="${reminderIcon(e)}"></i>${escape(levels[e.reminder.kind])}</span>` : ""}</span>
       ${e.note ? `<span class="hub-row__meta">${escape(e.note)}</span>` : ""}
     </button></li>`;
 }
 
-function renderDay(days) {
+function renderDay(days, date) {
   $("day-picker").innerHTML = dayButtons(days, false);
   $("day-title").textContent = dateLabel(selected);
-  const list = byDay(selected), now = hm(new Date());
+  const list = visibleOn(selected, date), now = hm(date);
   let marker = selected === today() && list.some(e => validTime(e.time));
   const line = `<li class="now"><time>${now}</time><span class="now-line"></span></li>`;
   $("day-list").innerHTML = list.map(e => {
@@ -62,10 +71,11 @@ function renderDay(days) {
     return (show ? line : "") + row(e, past);
   }).join("") + (marker ? line : "");
   $("day-empty").hidden = list.length > 0;
+  $("day-empty").textContent = layer === "fact" || layer === "both" && selected < today() ? "Нет записей Хроноса." : "Событий нет.";
 }
 
-function renderWeek(days) {
-  const lists = days.map(d => byDay(iso(d)));
+function renderWeek(days, date) {
+  const lists = days.map(d => visibleOn(iso(d), date));
   const blocks = lists.map(list => layoutIntervals(list.filter(e => validTime(e.time))));
   const timed = blocks.flat();
   const first = Math.min(8, ...timed.map(b => Math.floor(b.start / 60)));
@@ -85,7 +95,7 @@ function renderWeek(days) {
           const span = 100 / lanes;
           return `<button ${eventAttrs(e).replace('class="event-button"', `class="event-button week-event${end - start < 45 ? " short" : ""}"`)}
             style="top:calc(var(--hour) * ${(start - first * 60) / 60});height:calc(var(--hour) * ${(end - start) / 60});left:calc(${lane * span}% + 2px);width:calc(${span}% - 4px)"
-            title="${escape(eventTimes(e) + " · " + e.title)}" aria-label="${escape(e.title + " · " + eventTimes(e))}">
+            title="${escape(eventTimes(e) + " · " + e.title)}" aria-label="${escape(e.title + " · " + eventTimes(e) + (e.factId ? " · Факт, Хронос" : ""))}">
             <span class="event-time">${escape(eventTimes(e))}</span>
             <span class="event-name">${e.reminder ? `<i data-icon="${reminderIcon(e)}"></i>` : ""}${escape(e.title)}</span>
           </button>`;
@@ -95,14 +105,15 @@ function renderWeek(days) {
 }
 
 function render() {
-  const days = weekDates(), mode = view();
+  const days = weekDates(), mode = view(), now = new Date();
   $("week-title").textContent = shortDate.format(days[0]) + " — " + shortDate.format(days[6]);
   $("day-view").hidden = mode !== "day";
   $("week-view").hidden = mode !== "week";
   document.querySelectorAll("[data-view]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.view === mode)));
-  renderDay(days);
-  if (mode === "week") renderWeek(days);
-  const undated = [...events.values()].filter(e => !e.date);
+  document.querySelectorAll("[data-layer]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.layer === layer)));
+  renderDay(days, now);
+  if (mode === "week") renderWeek(days, now);
+  const undated = layer === "fact" ? [] : [...events.values()].filter(e => !e.date);
   $("undated").innerHTML = undated.map(e => row(e)).join("");
   $("undated-box").hidden = !undated.length;
   H.icons(document.body);
@@ -127,17 +138,42 @@ $("prev").onclick = () => choose(iso(addDays(parseIso(selected), -7)));
 $("next").onclick = () => choose(iso(addDays(parseIso(selected), 7)));
 narrow.addEventListener("change", render);
 hub.today.onAction(() => choose(today()));
-hub.on("app.visibility", visible => { if (visible) render(); });
+async function refreshActivity() {
+  if (!hub.visible || layer === "plan" || !activityDirty || activityLoading) return;
+  activityLoading = true;
+  activityDirty = false;
+  try {
+    activities = await hub.calendar.activity();
+    $("activity-error").hidden = true;
+    render();
+  } catch {
+    activityDirty = true;
+    $("activity-error").textContent = "Не удалось показать записи Хроноса. Откройте календарь снова.";
+    $("activity-error").hidden = false;
+    return;
+  } finally { activityLoading = false; }
+  if (activityDirty) void refreshActivity();
+}
+hub.on("calendar.activity-changed", () => { activityDirty = true; void refreshActivity(); });
+hub.on("app.visibility", visible => { if (visible) { render(); void refreshActivity(); } });
 document.addEventListener("click", e => {
   const button = e.target.closest("button");
   if (!button) return;
   if (button.dataset.view) { preference = button.dataset.view; render(); }
+  if (button.dataset.layer) {
+    layer = button.dataset.layer;
+    $("activity-error").hidden = true;
+    render();
+    void refreshActivity();
+  }
   if (button.dataset.date) {
     choose(button.dataset.date);
     const picker = view() === "day" ? $("day-picker") : $("week-view");
     picker.querySelector(`[data-date="${button.dataset.date}"]`)?.focus();
   }
   if (button.dataset.event) edit(events.get(button.dataset.event));
+  if (button.dataset.activity) hub.apps.open("chronos", { open: "record", id: button.dataset.activity })
+    .catch(error => H.toast(error.message, { tone: "danger" }));
   if (button.hasAttribute("data-close")) button.closest("dialog")?.close();
 });
 

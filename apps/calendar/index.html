@@ -27,6 +27,14 @@
       <button type="button" data-view="week">Неделя</button>
     </div>
   </div>
+  <div class="calendar-toolbar">
+    <div class="hub-segmented" aria-label="Что показать в календаре">
+      <button type="button" data-layer="plan">План</button>
+      <button type="button" data-layer="fact">Факт</button>
+      <button type="button" data-layer="both" aria-pressed="true">Вместе</button>
+    </div>
+    <p id="activity-error" class="hub-hint hub-hint--error" role="status" hidden></p>
+  </div>
   <section id="day-view" hidden>
     <div id="day-picker" class="day-picker" aria-label="Дни недели"></div>
     <h2 class="day-heading" id="day-title"></h2>

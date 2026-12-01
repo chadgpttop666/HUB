@@ -869,6 +869,40 @@ mod tests {
     }
 
     #[test]
+    fn chronos_syncs_timer_and_updates_the_same_record() {
+        let drive = tempfile::tempdir().unwrap();
+        let key = DataKey::random();
+        let Some(r) = rc(drive.path(), &key) else { eprintln!("HUB_RCLONE не задан — пропуск"); return };
+        let mut pc = dev("pc", &key);
+        let mut phone = dev("phone", &key);
+        let record_key = "records/r-reading";
+        let live = json!({"id": "reading", "name": "Чтение", "startedAt": 1_798_000_000_000u64, "endedAt": null});
+        pc.store.set_json("chronos", record_key, &live).unwrap();
+        bootstrap(&pc.store, &mut pc.st).unwrap();
+        sync_hub(&pc.store, &r, &mut pc.st).unwrap();
+        phone.st.bootstrapped = true;
+        let received = sync_hub(&phone.store, &r, &mut phone.st).unwrap();
+        assert_eq!(received.changed_keys["chronos"], BTreeSet::from([record_key.to_owned()]));
+        assert_eq!(phone.store.get_json("chronos", record_key).unwrap(), Some(live.clone()));
+
+        let mut closed = live;
+        closed["endedAt"] = json!(1_798_000_060_000u64);
+        phone.store.set_json("chronos", record_key, &closed).unwrap();
+        sync_hub(&phone.store, &r, &mut phone.st).unwrap();
+        let received = sync_hub(&pc.store, &r, &mut pc.st).unwrap();
+        assert_eq!(received.changed_keys["chronos"], BTreeSet::from([record_key.to_owned()]));
+        let journal = pc.store.dump("chronos").unwrap();
+        assert_eq!(journal.json.len(), 1);
+        assert_eq!(journal.json[record_key], closed);
+
+        pc.store.remove("chronos", record_key).unwrap();
+        sync_hub(&pc.store, &r, &mut pc.st).unwrap();
+        let received = sync_hub(&phone.store, &r, &mut phone.st).unwrap();
+        assert_eq!(received.changed_keys["chronos"], BTreeSet::from([record_key.to_owned()]));
+        assert!(phone.store.dump("chronos").unwrap().json.is_empty());
+    }
+
+    #[test]
     fn two_devices_merge_and_conflicts() {
         let drive = tempfile::tempdir().unwrap();
         let key = DataKey::random();

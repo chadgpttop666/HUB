@@ -203,6 +203,11 @@ export class AppHost {
   broadcastTheme() { const t = this.getTheme(); for (const id of this.frames.keys()) this.post(id, "theme", t); }
   broadcastShortcuts() { const keys = this.getShortcuts(); for (const id of this.frames.keys()) this.post(id, "app.shortcuts", keys); }
 
+  activityChanged(keys) {
+    if (this.apps.get("calendar")?.source !== "builtin") return;
+    if (!keys?.length || keys.some(key => key.startsWith("records/r-"))) this.post("calendar", "calendar.activity-changed");
+  }
+
   enqueue(frame, operation) {
     const job = frame.queue.then(operation);
     frame.queue = job.catch(() => {});
@@ -337,6 +342,7 @@ export class AppHost {
             const saved = m.method === "data.set" ? await core.set(id, key, p.value, basis) : await core.remove(id, key, basis);
             if (saved && typeof saved === "object") revisions.set(key, saved);
             if (m.method === "data.set") f.keys.add(key); else f.keys.delete(key);
+            if (id === "chronos" && this.apps.get(id)?.source === "builtin") this.activityChanged([key]);
           });
           try { await job; reply(true); }
           catch (err) {
@@ -369,6 +375,24 @@ export class AppHost {
           if (id !== "calendar" || this.apps.get(id)?.source !== "builtin") throw new Error("Доступно встроенному календарю");
           const request = this.active === id && ["notifications", "exact"].includes(p.request) ? p.request : "";
           reply(await core.calendarPermissions(request));
+          break;
+        }
+        case "calendar.activity": {
+          if (id !== "calendar" || this.apps.get(id)?.source !== "builtin") throw new Error("Доступно встроенному календарю");
+          if (this.apps.get("chronos")?.source !== "builtin") { reply([]); break; }
+          const { json } = await core.dump("chronos");
+          current();
+          const entries = [];
+          for (const [key, record] of Object.entries(json)) {
+            if (!key.startsWith("records/r-") || !record) continue;
+            const { id, name, startedAt, endedAt } = record;
+            if (typeof id !== "string" || !/^[a-zA-Z0-9._-]{1,90}$/.test(id) || key !== `records/r-${id}`
+              || typeof name !== "string" || !name.trim() || name.length > 180
+              || !Number.isSafeInteger(startedAt) || startedAt <= 0
+              || (endedAt !== null && (!Number.isSafeInteger(endedAt) || endedAt <= startedAt))) continue;
+            entries.push({ id, name, startedAt, endedAt });
+          }
+          reply(entries);
           break;
         }
         case "calendar.upsert":

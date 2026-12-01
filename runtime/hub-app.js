@@ -221,6 +221,7 @@
     platform: boot.platform || "pc",
     calendar: {
       permissions: function (request) { return call("calendar.permissions", { request: request || "" }); },
+      activity: function () { return call("calendar.activity", {}); },
       upsert: function (id, event) { return call("calendar.upsert", { id: id, event: event }); },
       get: function (id) { return call("calendar.get", { id: id }); },
       remove: function (id) { return call("calendar.remove", { id: id }); }

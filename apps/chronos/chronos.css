@@ -1,0 +1,38 @@
+body { padding: clamp(14px, 3vw, 36px); }
+[hidden] { display: none !important; }
+.chronos { width: min(100%, 56rem); margin-inline: auto; display: grid; gap: var(--space-4); }
+.chronos-header, .chronos-actions, .journal-heading, .timer-heading, .timer-form {
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2);
+}
+.chronos-header, .journal-heading, .timer-heading { justify-content: space-between; }
+.chronos-tabs { justify-self: start; }
+.timer-panel { display: grid; gap: var(--space-3); padding: clamp(16px, 3vw, 28px); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-strong); }
+.timer-heading h2 { font: 500 clamp(1.35rem, 3.2vw, 2rem)/1.15 var(--font-heading); margin: 0; overflow-wrap: anywhere; min-width: 0; }
+#timer { font-size: clamp(1.6rem, 5vw, 2.45rem); font-variant-numeric: tabular-nums; color: var(--accent); line-height: 1.15; }
+.timer-form input { flex: 1 1 13rem; min-width: 0; }
+#recents .hub-btn { max-width: 14rem; display: inline-block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#journal, #stats { display: grid; gap: var(--space-3); }
+.journal-heading { margin-top: var(--space-3); }
+.journal-heading .hub-section-title { margin: 0; }
+.chronos-empty { margin: 0; padding: var(--space-5); text-align: center; border: 1px dashed var(--line); border-radius: var(--radius); }
+.chronos-log, .stats-groups { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--space-2); }
+.log-row { width: 100%; padding: var(--space-3); display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); align-items: center; font: inherit; color: var(--text); text-align: start; cursor: pointer; border: 1px solid var(--line-soft); border-radius: var(--radius); background: var(--surface); }
+.log-row:hover { border-color: var(--accent); }
+.log-row strong, .stat-line span { overflow-wrap: anywhere; }
+.log-row small { display: block; color: var(--text-muted); margin-top: 3px; }
+.log-row .duration { font-variant-numeric: tabular-nums; color: var(--accent); }
+.stats-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); margin: 0; }
+.stats-summary div, .stats-groups li { padding: var(--space-3); background: var(--surface); border-radius: var(--radius); border: 1px solid var(--line-soft); }
+.stats-summary dt { color: var(--text-muted); }
+.stats-summary dd { margin: 0; font-size: clamp(1.25rem, 4vw, 1.7rem); font-variant-numeric: tabular-nums; }
+.stat-line { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-1); }
+.stat-line b { white-space: nowrap; font-size: var(--font-size-sm); }
+.stats-groups progress { width: 100%; height: 7px; accent-color: var(--accent); }
+.chronos-dialog { width: min(30rem, calc(100% - 24px)); max-height: calc(100% - 24px); overflow: auto; }
+.chronos-dialog form { display: grid; gap: var(--space-3); }
+.chronos-dialog input { width: 100%; min-width: 0; }
+@media (max-width: 480px) {
+  .chronos-header h1 { font-size: 1.45rem; }
+  .timer-form input { flex-basis: 100%; }
+  .timer-form .hub-btn { flex: 1; }
+}

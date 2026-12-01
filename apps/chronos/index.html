@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Хронос</title>
+  <link rel="stylesheet" href="chronos.css">
+</head>
+<body>
+<main class="chronos">
+  <header class="chronos-header">
+    <h1 class="hub-page-title">Хронос</h1>
+    <div class="chronos-actions">
+      <button class="hub-btn hub-btn--sm" id="import" type="button"><i data-icon="download"></i>Импорт</button>
+      <button class="hub-btn hub-btn--sm" id="export" type="button"><i data-icon="upload"></i>Экспорт</button>
+    </div>
+  </header>
+  <nav class="hub-segmented chronos-tabs" aria-label="Разделы Хроноса">
+    <button type="button" data-tab="journal" aria-pressed="true">Журнал</button>
+    <button type="button" data-tab="stats" aria-pressed="false">Статистика</button>
+  </nav>
+  <p id="status" class="hub-hint" role="status" hidden></p>
+  <section id="journal">
+    <section class="timer-panel" aria-labelledby="activity-title">
+      <div class="timer-heading">
+        <h2 id="activity-title">Чем сейчас занят?</h2>
+        <output id="timer" hidden aria-live="off" aria-label="Время с начала занятия"></output>
+      </div>
+      <form id="timer-form" class="timer-form">
+        <input id="activity" class="hub-input" aria-label="Название занятия" placeholder="Например, чтение книги" maxlength="180" required>
+        <button id="start" class="hub-btn hub-btn--primary" type="submit">Старт</button>
+        <button id="stop" class="hub-btn" type="button" hidden>Стоп</button>
+      </form>
+      <div id="running-info" class="chronos-actions" hidden>
+        <span id="started" class="hub-muted"></span>
+        <button id="correct" class="hub-btn hub-btn--sm hub-btn--quiet" type="button">Указать время окончания</button>
+      </div>
+      <div id="recents" class="chronos-actions" aria-label="Недавние занятия" hidden></div>
+      <p class="hub-hint hub-hint--error" id="timer-error" role="alert" hidden></p>
+    </section>
+    <div class="journal-heading">
+      <h2 class="hub-section-title" id="selected-title">Сегодня</h2>
+      <div class="chronos-actions">
+        <button type="button" id="previous-day" class="hub-btn hub-btn--quiet hub-btn--icon hub-btn--sm" aria-label="Предыдущий день"><i data-icon="chevron-left"></i></button>
+        <input id="journal-date" class="hub-input" type="date" aria-label="Дата журнала">
+        <button type="button" id="next-day" class="hub-btn hub-btn--quiet hub-btn--icon hub-btn--sm" aria-label="Следующий день"><i data-icon="chevron-right"></i></button>
+        <button type="button" id="add" class="hub-btn hub-btn--sm"><i data-icon="plus"></i>Запись</button>
+      </div>
+    </div>
+    <p id="journal-empty" class="chronos-empty hub-muted" hidden>В этот день пока нет записей.</p>
+    <ul class="chronos-log" id="log"></ul>
+  </section>
+  <section id="stats" hidden>
+    <div class="journal-heading">
+      <h2 class="hub-section-title">Распределение времени</h2>
+      <div class="hub-segmented" aria-label="Период статистики">
+        <button type="button" data-period="day">День</button>
+        <button type="button" data-period="week" aria-pressed="true">Неделя</button>
+        <button type="button" data-period="month">Месяц</button>
+      </div>
+    </div>
+    <div class="chronos-actions">
+      <button id="stats-prev" type="button" class="hub-btn hub-btn--sm hub-btn--icon hub-btn--quiet" aria-label="Предыдущий период"><i data-icon="chevron-left"></i></button>
+      <span class="hub-muted" id="period-label"></span>
+      <button id="stats-next" type="button" class="hub-btn hub-btn--sm hub-btn--icon hub-btn--quiet" aria-label="Следующий период"><i data-icon="chevron-right"></i></button>
+    </div>
+    <dl class="stats-summary">
+      <div><dt>Всего записано</dt><dd id="stats-total">0 мин</dd></div>
+      <div><dt>Занятий</dt><dd id="stats-count">0</dd></div>
+    </dl>
+    <p id="stats-empty" class="chronos-empty hub-muted" hidden>В этом периоде пока нет записей.</p>
+    <ul id="stats-groups" class="stats-groups"></ul>
+  </section>
+</main>
+<dialog class="hub-dialog chronos-dialog" id="record-dialog" aria-labelledby="record-title">
+  <form id="record-form">
+    <h2 class="hub-dialog__title" id="record-title">Запись</h2>
+    <label class="hub-field"><span class="hub-label">Занятие</span><input class="hub-input" name="name" maxlength="180" required></label>
+    <label class="hub-field"><span class="hub-label">Начало</span><input class="hub-input" name="startedAt" type="datetime-local" step="1" required></label>
+    <label class="hub-field"><span class="hub-label">Окончание</span><input class="hub-input" name="endedAt" type="datetime-local" step="1" required></label>
+    <p id="record-error" class="hub-hint hub-hint--error" role="alert" hidden></p>
+    <div class="hub-dialog__actions">
+      <button id="delete" class="hub-btn hub-btn--danger" type="button">Удалить</button>
+      <button class="hub-btn hub-btn--quiet" type="button" data-close>Отмена</button>
+      <button class="hub-btn hub-btn--primary" type="submit">Сохранить</button>
+    </div>
+  </form>
+</dialog>
+<dialog class="hub-dialog chronos-dialog" id="import-dialog" aria-labelledby="import-title">
+  <h2 class="hub-dialog__title" id="import-title">Импорт истории</h2>
+  <p class="hub-dialog__body" id="import-summary"></p>
+  <p id="import-error" class="hub-hint hub-hint--error" role="alert" hidden></p>
+  <div class="hub-dialog__actions">
+    <button class="hub-btn hub-btn--quiet" type="button" data-close>Отмена</button>
+    <button id="apply-import" class="hub-btn hub-btn--primary" type="button">Добавить записи</button>
+  </div>
+</dialog>
+<script src="chronos.js"></script>
+</body>
+</html>

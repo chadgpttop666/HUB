@@ -1000,6 +1000,7 @@ async function reloadApps(updatedId) {
   });
   host.apps.clear();
   host.setApps(list);
+  if (changed.some(app => app.id === "chronos")) host.activityChanged();
   for (const a of changed) host.reload(a.id);
   for (const a of host.list()) if (a.manifest.card || (a.manifest.accepts || []).length) host.ensure(a.id);
   host.flushAll();
@@ -1109,6 +1110,7 @@ if (inTauri) {
 }
 core.onDataChanged(async ({ namespaces = [], keys = {} } = {}) => {
   if (!unlocked) return;
+  if (namespaces.includes("chronos")) host.activityChanged(keys.chronos);
   if (namespaces.includes("hub") && (!keys.hub?.length || keys.hub.some(key => !key.startsWith("app-reminders/")))) {
     await state.load();
     await loadCustomPhotos();

@@ -361,6 +361,7 @@ await test("календарь (написан по APP_SPEC.md): разбор �
 await test("расписание: предпросмотр ответа ИИ, шкала времени, мобильная лента и отмена импорта", async () => {
   await page.evaluate(() => window.__hubShell.openApp("calendar"));
   const cal = page.frameLocator("iframe[data-app=calendar]");
+  await cal.getByRole("button", { name: "План", exact: true }).click();
   const date = await cal.locator("#day-picker button[aria-pressed=true]").getAttribute("data-date");
   await cal.getByRole("button", { name: "Импорт", exact: true }).click();
   await cal.locator("#import-context summary").click();
@@ -1203,6 +1204,98 @@ await test("Hub API 2: права, устойчивые ID, обновления
       return [event.attachments[0].name, await (await hub.data.get(event.attachments[0].key)).text()];
     }, itemId), ["конспект.txt", "текст вложения"]);
   } finally { await api.close(); }
+});
+
+await test("Хронос: импорт без дублей, таймер, статистика и план/факт в календаре", async () => {
+  const c = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: "Asia/Yekaterinburg", locale: "ru-RU" });
+  const chronos = await c.newPage();
+  chronos.setDefaultTimeout(10_000);
+  try {
+    await chronos.clock.setFixedTime(new Date("2026-12-01T07:00:00Z"));
+    await chronos.addInitScript(password => { if (window === window.top) localStorage.setItem("hubdev-keys", password); }, PASSWORD);
+    await chronos.goto(URL0);
+    await chronos.getByText("Нажмите любую клавишу").waitFor();
+    await chronos.keyboard.press("Space");
+    await chronos.fill(".hub-lock__form input", PASSWORD);
+    await chronos.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("chronos"));
+    await chronos.evaluate(() => window.__hubShell.openApp("chronos"));
+    const app = chronos.frameLocator("iframe[data-app=chronos]");
+    await app.getByRole("heading", { name: "Чем сейчас занят?" }).waitFor();
+
+    const payload = {
+      version: 2,
+      entries: [
+        { id: "history", name: "Ночное чтение", startedAt: Date.parse("2026-11-30T23:30:00+05:00"), endedAt: Date.parse("2026-12-01T00:30:00+05:00") },
+      ],
+      current: { name: "Разбор конспекта", startedAt: Date.parse("2026-12-01T11:40:00+05:00") },
+    };
+    const pickHistory = async () => {
+      await app.getByRole("button", { name: "Импорт", exact: true }).click();
+      await chronos.locator("dialog[open] input[type=file]").setInputFiles({
+        name: "chronos.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(payload)),
+      });
+    };
+    await pickHistory();
+    await app.getByText("Добавится 2. Уже есть 0. Пропущено 0.").waitFor();
+    await app.getByRole("button", { name: "Добавить записи" }).click();
+    await app.getByRole("heading", { name: "Разбор конспекта" }).waitFor();
+    await pickHistory();
+    await app.getByText("Добавится 0. Уже есть 2. Пропущено 0.").waitFor();
+    await app.getByRole("button", { name: "Отмена" }).click();
+    await app.getByRole("textbox", { name: "Название занятия" }).fill("Пишу доклад");
+    await app.getByRole("button", { name: "Следующее", exact: true }).click();
+    await app.getByRole("heading", { name: "Пишу доклад" }).waitFor();
+    await chronos.clock.setFixedTime(new Date("2026-12-01T07:25:00Z"));
+    await app.getByRole("button", { name: "Стоп", exact: true }).click();
+    await app.getByRole("heading", { name: "Чем сейчас занят?" }).waitFor();
+    await app.getByRole("button", { name: "Статистика" }).click();
+    eq(await app.locator("#stats-total").innerText(), "1 ч 45 мин", "статистика недели включает обе половины ночной записи");
+    await app.getByRole("button", { name: "День", exact: true }).click();
+    eq(await app.locator("#stats-total").innerText(), "1 ч 15 мин", "сутки учитывают только свою часть ночной записи");
+    await chronos.evaluate(async () => {
+      const { core, host, openApp } = window.__hubShell;
+      const plans = [
+        { id: "early", date: "2026-12-01", title: "Утренний план", time: "09:00", endTime: "10:00" },
+        { id: "late", date: "2026-12-01", title: "Вечерний план", time: "18:00", endTime: "19:00" },
+      ];
+      for (const plan of plans) await core.set("calendar", `events/${plan.id}`, plan);
+      await host.refreshData("calendar", plans.map(e => `events/${e.id}`));
+      openApp("calendar");
+    });
+    const cal = chronos.frameLocator("iframe[data-app=calendar]");
+    await cal.locator("#day-list").getByText("Вечерний план").waitFor();
+    await cal.locator("#day-list").getByText("Пишу доклад").waitFor();
+    assert(!(await cal.locator("#day-list").innerText()).includes("Утренний план"), "смешанный вид показывает факт до текущего времени");
+    await cal.getByRole("button", { name: "План", exact: true }).click();
+    await cal.locator("#day-list").getByText("Утренний план").waitFor();
+    eq(await cal.locator("#day-list [data-activity]").count(), 0, "факт скрыт в планах");
+    await cal.getByRole("button", { name: "Факт", exact: true }).click();
+    assert(!(await cal.locator("#day-list").innerText()).includes("Вечерний план"));
+    await cal.locator("#day-picker [data-date='2026-11-30']").click();
+    assert((await cal.locator("#day-list").innerText()).includes("23:30–24:00"), "ночная запись делится по полуночи");
+    await cal.locator("#day-picker [data-date='2026-12-01']").click();
+    assert((await cal.locator("#day-list").innerText()).includes("00:00–00:30"));
+    await chronos.evaluate(async () => {
+      const { core, host } = window.__hubShell;
+      await core.set("chronos", "records/r-history", {
+        id: "history", name: "Исправлено с телефона",
+        startedAt: Date.parse("2026-11-30T23:30:00+05:00"), endedAt: Date.parse("2026-12-01T00:30:00+05:00"),
+      });
+      await host.refreshData("chronos", ["records/r-history"]);
+      host.activityChanged(["records/r-history"]);
+    });
+    await cal.locator("#day-list").getByText("Исправлено с телефона").waitFor();
+    await cal.locator("#day-list [data-activity=history]").click();
+    await app.locator("#record-dialog[open]").waitFor();
+    eq(await app.locator('[name="name"]').inputValue(), "Исправлено с телефона");
+    await chronos.screenshot({ path: join(out, "19-chronos-mobile.png"), animations: "disabled" });
+    await app.locator('[name="name"]').fill("Чтение вечером");
+    await app.getByRole("button", { name: "Сохранить", exact: true }).click();
+    await app.locator("#record-dialog").waitFor({ state: "hidden" });
+    await chronos.evaluate(() => window.__hubShell.openApp("calendar"));
+    await cal.locator("#day-list").getByText("Чтение вечером").waitFor();
+    eq(await chronos.evaluate(async () => Object.keys((await window.__hubShell.core.dump("chronos")).json).length), 3);
+  } finally { await c.close(); }
 });
 
 await browser.close();
