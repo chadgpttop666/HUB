@@ -868,9 +868,11 @@ async function saveShortcut(id, value) {
 
 let chronosPending = false;
 function openChronosQuick() {
-  if (!unlocked || !host?.apps.has("chronos")) { chronosPending = true; return; }
+  if (!unlocked) { chronosPending = true; return; }
   chronosPending = false;
-  if (!$("dialog[open]")) openApp("chronos", { open: "quick" }, "app.open");
+  if (inTauri && platform !== "phone") {
+    void core.openChronosPopup().catch(error => toast(error.message || String(error), { tone: "danger" }));
+  } else if (host?.apps.has("chronos") && !$("dialog[open]")) openApp("chronos", { open: "quick" }, "app.open");
 }
 function handleHotkey(k) {
   if ($("dialog[aria-labelledby=shortcut-title][open]")) return;
@@ -1152,6 +1154,7 @@ let platform = "pc", wired = false;
 async function start() {
   watchSecrets();
   core.onHotkey(handleHotkey);
+  core.onChronosActivity?.(touch);
   await loadThemes();
   applyTheme();
   const st = await core.status();

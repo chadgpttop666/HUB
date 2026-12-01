@@ -46,6 +46,14 @@ function device(name, port) {
     },
     js(fn, ...args) { return wd("POST", `/session/${sid}/execute/async`, { script: `const done = arguments[arguments.length - 1]; (${fn})(...Array.from(arguments).slice(0, -1)).then(v => done({ ok: v }), e => done({ err: String(e && e.message || e) }));`, args })
       .then(r => { if (r && r.err) throw new Error(r.err); return r && r.ok; }); },
+    windows() { return wd("GET", `/session/${sid}/window/handles`); },
+    currentWindow() { return wd("GET", `/session/${sid}/window`); },
+    switchWindow(handle) { return wd("POST", `/session/${sid}/window`, { handle }); },
+    async enterFrame(selector) {
+      const element = await wd("POST", `/session/${sid}/element`, { using: "css selector", value: selector });
+      await wd("POST", `/session/${sid}/frame`, { id: element });
+    },
+    rootFrame() { return wd("POST", `/session/${sid}/frame`, { id: null }); },
     async until(fn, ms = 20000, what = "условие", ...args) {
       const t0 = Date.now();
       for (;;) { try { if (await this.js(fn, ...args)) return; } catch { /* ещё нет */ } if (Date.now() - t0 > ms) throw new Error(`${this.name}: не дождались — ${what}`); await sleep(400); }
@@ -64,6 +72,7 @@ const PW = "лес на рассвете у реки";
 mkdirSync(join(root, "tests", "out"), { recursive: true });
 console.log("Хаб в окне Tauri — два устройства");
 const pc = device("pc", 4444), phone = device("phone", 4454);
+let chronosWindow;
 try {
   await pc.start();
 
@@ -158,9 +167,53 @@ try {
     }, 40000, "ПК получил автоматически", t1);
   });
 
+  await test("ПК: отдельное окно Хроноса запускает занятие и обновляет главное окно", async () => {
+    const main = await pc.currentWindow();
+    const before = await pc.windows();
+    await pc.js(async () => { window.__hubShell.go("settings"); await window.__hubShell.core.openChronosPopup(); return true; });
+    for (let i = 0; i < 30 && !chronosWindow; i++) {
+      chronosWindow = (await pc.windows()).find(handle => !before.includes(handle));
+      if (!chronosWindow) await sleep(250);
+    }
+    assert(chronosWindow, "появилось новое нативное окно");
+    try {
+      await pc.switchWindow(chronosWindow);
+      assert(await pc.js(async () => location.pathname.endsWith("/chronos-popup.html")), "окно открывает быстрые занятия");
+      await pc.until(has, 10000, "фрейм Хроноса", 'iframe[data-app="chronos"]');
+      await pc.enterFrame('iframe[data-app="chronos"]');
+      await pc.until(async () => window.hub?.popup && typeof document.querySelector("#quick-form")?.onsubmit === "function", 10000, "форма готова");
+      await pc.js(async () => {
+        document.querySelector("#quick-input").value = "Занятие из отдельного окна";
+        document.querySelector("#quick-form").requestSubmit(document.querySelector("#quick-start"));
+        return true;
+      });
+      await pc.until(async () => document.querySelector("#quick-name")?.textContent === "Занятие из отдельного окна" &&
+        !document.querySelector("#quick-pause").hidden, 5000, "таймер запустился");
+      await pc.rootFrame();
+      await pc.shot("t5-chronos-popup.png");
+    } finally { await pc.switchWindow(main); }
+    await pc.until(async () => window.__hubShell.state.cards.chronos?.main === "Занятие из отдельного окна",
+      12000, "главное окно получило запись");
+    assert(await pc.js(async () => document.documentElement.dataset.view === "settings"), "экран главного окна сохранился");
+    await pc.js(async () => {
+      await window.__hubShell.core.set("chronos", "settings/pinned", ["Закреплено в главном окне"]);
+      await window.__hubShell.core.openChronosPopup();
+      return true;
+    });
+    assert((await pc.windows()).length === before.length + 1, "повторное открытие использует то же окно");
+    try {
+      await pc.switchWindow(chronosWindow);
+      await pc.enterFrame('iframe[data-app="chronos"]');
+      await pc.until(async () => document.querySelector("#pinned")?.textContent.includes("Закреплено в главном окне"),
+        5000, "закрепления обновляются и в отдельном окне");
+      await pc.rootFrame();
+    } finally { await pc.switchWindow(main); }
+  });
+
   await test("ПК: замок и вход", async () => {
     await pc.js(async () => { window.__hubShell.lockNow(); return true; });
     await pc.until(has, 5000, "экран входа", ".hub-lock");
+    if (chronosWindow) assert(!(await pc.windows()).includes(chronosWindow), "при блокировке окно Хроноса закрывается");
     await pc.shot("t3-pc-lock.png");
     // мини-окно при запертом хабе: мысль запечатана ключом устройства и ждёт входа
     const r = await pc.js(async () => window.__TAURI__.core.invoke("quick_capture", { text: "секрет из мини-окна #тайна" }));

@@ -61,16 +61,20 @@ async fn data_preview(store: State<'_, Store>, ns: String, key: String) -> Resul
 }
 
 #[tauri::command]
-async fn data_set(store: State<'_, Store>, reminders: State<'_, reminders::Reminders>, ns: String, key: String, value: Value, basis: Option<Clock>) -> Result<Option<Clock>, String> {
+async fn data_set(_window: WebviewWindow, store: State<'_, Store>, reminders: State<'_, reminders::Reminders>, ns: String, key: String, value: Value, basis: Option<Clock>) -> Result<Option<Clock>, String> {
     let revision = store.set_json_from(&ns, &key, &value, basis)?;
     if crate::reminders::is_reminder_key(&ns, &key) { reminders.changed(); }
+    #[cfg(desktop)]
+    if ns == "chronos" { desktop::chronos_data_changed(&_window, &key); }
     Ok(revision)
 }
 
 #[tauri::command]
-async fn data_remove(store: State<'_, Store>, reminders: State<'_, reminders::Reminders>, ns: String, key: String, basis: Option<Clock>) -> Result<Option<Clock>, String> {
+async fn data_remove(_window: WebviewWindow, store: State<'_, Store>, reminders: State<'_, reminders::Reminders>, ns: String, key: String, basis: Option<Clock>) -> Result<Option<Clock>, String> {
     let revision = store.remove_from(&ns, &key, basis)?;
     if crate::reminders::is_reminder_key(&ns, &key) { reminders.changed(); }
+    #[cfg(desktop)]
+    if ns == "chronos" { desktop::chronos_data_changed(&_window, &key); }
     Ok(revision)
 }
 
@@ -559,6 +563,8 @@ pub fn run() {
             desktop::desktop_capture_shortcut,
             #[cfg(desktop)]
             desktop::desktop_chronos_shortcut,
+            #[cfg(desktop)]
+            desktop::desktop_chronos_popup,
             #[cfg(desktop)]
             desktop::desktop_set
         ])

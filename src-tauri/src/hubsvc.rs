@@ -573,7 +573,7 @@ pub async fn change_password(hub: State<'_, Hub>, store: State<'_, Store>, old_p
 }
 
 #[tauri::command]
-pub fn lock(hub: State<'_, Hub>, store: State<'_, Store>) -> Result<(), String> {
+pub fn lock(_app: AppHandle, hub: State<'_, Hub>, store: State<'_, Store>) -> Result<(), String> {
     {
         let mut rt = hub.rt();
         if store.is_open() {
@@ -582,6 +582,8 @@ pub fn lock(hub: State<'_, Hub>, store: State<'_, Store>) -> Result<(), String> 
         *rt = Runtime { generation: rt.generation + 1, ..Runtime::default() };
     }
     store.set_key(None);
+    #[cfg(desktop)]
+    crate::desktop::close_chronos_popup(&_app);
     Ok(())
 }
 

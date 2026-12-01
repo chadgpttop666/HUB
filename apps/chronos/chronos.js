@@ -37,6 +37,12 @@ function lastActivity() {
 let selected = today(), pinned = [];
 let editing = null, importBatch = [], busy = false, importBusy = false, loaded = false;
 let displayedTimer, precedingTime = 0;
+const quick = $("quick-dialog");
+if (hub.popup) {
+  document.documentElement.dataset.chronosPopup = "";
+  document.querySelector("main").hidden = true;
+  quick.open = true;
+}
 
 function shiftDay(day, offset) {
   const d = new Date(day + "T12:00");
@@ -99,13 +105,11 @@ function earlierTime(record) {
 function tick() {
   if (!displayedTimer) return;
   const time = elapsed(precedingTime + Date.now() - displayedTimer.startedAt);
-  $("timer").textContent = time;
-  if ($("quick-dialog").open) $("quick-elapsed").textContent = time;
+  if (!hub.popup) $("timer").textContent = time;
+  if (quick.open) $("quick-elapsed").textContent = time;
 }
 
 function renderTimer(current, latest) {
-  displayedTimer = current;
-  precedingTime = earlierTime(current);
   $("activity-title").textContent = current?.name || "Чем сейчас занят?";
   $("timer").hidden = !current;
   if (current) tick(); else $("timer").textContent = "";
@@ -140,10 +144,14 @@ function card(current) {
 }
 function render() {
   const current = active(), latest = lastActivity();
-  renderTimer(current, latest);
-  renderJournal();
-  if ($("quick-dialog").open) renderQuick(current, latest);
-  card(current);
+  displayedTimer = current;
+  precedingTime = earlierTime(current);
+  if (!hub.popup) {
+    renderTimer(current, latest);
+    renderJournal();
+    card(current);
+  }
+  if (quick.open) renderQuick(current, latest);
 }
 
 async function finish(record, now = Date.now()) {
@@ -171,12 +179,16 @@ function resume(errorId, close = false) {
     const previous = lastActivity();
     if (active() || !previous) return;
     await begin(previous.name, previous);
-    if (close) $("quick-dialog").close();
+    if (close && !hub.popup) quick.close();
   }, errorId);
 }
 $("continue").onclick = () => resume("timer-error");
 $("quick-continue").onclick = () => resume("quick-error", true);
 $("quick-pause").onclick = () => void run(() => finish(active()), "quick-error");
+$("quick-stop").onclick = () => void run(async () => {
+  await finish(active());
+  if (!hub.popup) quick.close();
+}, "quick-error");
 
 function readPins(value) {
   return Array.isArray(value) ? value.filter(name => typeof name === "string" && name.trim() && name.length <= 180) : [];
@@ -191,7 +203,9 @@ function renderQuick(current, latest) {
   $("quick-name").textContent = shown?.name || "Таймер свободен";
   $("quick-elapsed").textContent = shown ? elapsed(earlierTime(shown) + (shown.endedAt ?? Date.now()) - shown.startedAt) : "";
   $("quick-pause").hidden = !current;
+  $("quick-stop").hidden = !current;
   $("quick-continue").hidden = !!current || !latest;
+  $("quick-start").textContent = current ? "Следующее" : "Старт";
   $("pins-empty").hidden = !!pinned.length;
   const list = $("pinned");
   list.innerHTML = pinned.map((name, index) => {
@@ -205,19 +219,25 @@ function openQuick() {
   if (document.querySelector("dialog[open]")) return;
   const current = active(), latest = lastActivity();
   const suggestion = current?.name || latest?.name;
-  $("pin-name").value = suggestion && !pinned.some(name => sameName(name, suggestion)) ? suggestion : "";
+  $("quick-input").value = suggestion && !pinned.some(name => sameName(name, suggestion)) ? suggestion : "";
   showMessage("quick-error", "");
   renderQuick(current, latest);
-  $("quick-dialog").showModal();
-  ($("pinned").querySelector("button") || $("quick-dialog").querySelector("button:not([hidden])"))?.focus();
+  quick.showModal();
+  ($("pinned").querySelector("button") || $("quick-input")).focus();
 }
 $("quick").onclick = openQuick;
-$("pin-form").onsubmit = event => {
+$("quick-form").onsubmit = event => {
   event.preventDefault();
+  const action = event.submitter?.value;
   void run(async () => {
-    const input = $("pin-name"), name = input.value.trim();
-    if (!name || pinned.some(existing => sameName(existing, name))) throw Error("Это занятие уже закреплено или название пустое");
-    await savePins([...pinned, name]);
+    const input = $("quick-input"), name = input.value.trim();
+    if (action === "pin") {
+      if (!name || pinned.some(existing => sameName(existing, name))) throw Error("Это занятие уже закреплено или название пустое");
+      await savePins([...pinned, name]);
+    } else {
+      await begin(name);
+      if (!hub.popup) quick.close();
+    }
     input.value = "";
   }, "quick-error");
 };
@@ -234,12 +254,17 @@ $("pinned").onclick = event => {
       const previous = lastActivity();
       const resume = !active() && sameName(name, previous?.name) ? previous : undefined;
       await begin(name, resume);
-      $("quick-dialog").close();
+      if (!hub.popup) quick.close();
     }, "quick-error");
   }
 };
-$("quick-dialog").addEventListener("keydown", event => {
-  if (!["ArrowDown", "ArrowUp"].includes(event.key) || event.target === $("pin-name")) return;
+quick.addEventListener("keydown", event => {
+  if (hub.popup && event.key === "Escape" && !busy) {
+    event.preventDefault();
+    hub.apps.closePopup();
+    return;
+  }
+  if (!["ArrowDown", "ArrowUp"].includes(event.key) || event.target === $("quick-input")) return;
   const choices = [...$("pinned").querySelectorAll(".quick-choice")];
   if (!choices.length) return;
   event.preventDefault();
@@ -352,7 +377,7 @@ $("apply-import").onclick = async () => {
 };
 $("import-dialog").addEventListener("cancel", e => { if (importBusy) e.preventDefault(); });
 $("record-dialog").addEventListener("cancel", e => { if (busy) e.preventDefault(); });
-$("quick-dialog").addEventListener("cancel", e => { if (busy) e.preventDefault(); });
+quick.addEventListener("cancel", e => { if (busy) e.preventDefault(); });
 $("export").onclick = () => {
   const entries = recent().filter(r => r.endedAt !== null);
   const current = active() || null;
@@ -377,6 +402,7 @@ const ready = (async () => {
   loaded = true;
   H.icons(document.body);
   render();
+  if (hub.popup) $("quick-input").focus();
 })();
 hub.data.watch(prefix, async (changes, { source }) => {
   if (source !== "external") return;
@@ -391,7 +417,7 @@ hub.data.watch(pinsKey, async (_, { source }) => {
   if (source !== "external") return;
   await ready;
   pinned = readPins(hub.data.peek(pinsKey));
-  if ($("quick-dialog").open) renderQuick(active(), lastActivity());
+  if (quick.open) renderQuick(active(), lastActivity());
 });
 hub.today.onAction(() => { selected = today(); render(); });
 hub.apps.onOpen(async action => {
@@ -404,4 +430,4 @@ hub.on("app.visibility", visible => { if (visible && loaded) render(); });
 setInterval(() => {
   if (hub.visible) tick();
 }, 1000);
-setInterval(() => { if (loaded) card(active()); }, 60000);
+if (!hub.popup) setInterval(() => { if (loaded) card(active()); }, 60000);

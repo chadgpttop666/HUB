@@ -1,6 +1,6 @@
 [package]
 name = "hub"
-version = "0.1.17"
+version = "0.1.18"
 description = "Личный хаб: оболочка, корзина, приложения в песочницах"
 edition = "2021"
 publish = false

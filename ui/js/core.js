@@ -105,6 +105,8 @@ const tauriCore = {
   desktopSet: (prefs) => T.core.invoke("desktop_set", prefs),
   desktopCaptureShortcut: shortcut => T.core.invoke("desktop_capture_shortcut", { shortcut }),
   desktopChronosShortcut: shortcut => T.core.invoke("desktop_chronos_shortcut", { shortcut }),
+  openChronosPopup: () => T.core.invoke("desktop_chronos_popup"),
+  onChronosActivity(cb) { T.event.listen("hub://chronos-popup-activity", () => cb()); },
   onLockRequest(cb) { T.event.listen("hub://lock-request", () => cb()); },
   /* своё окно без системной рамки: свернуть, развернуть, закрыть */
   get nativeWindow() { return !!(T.window && !/Android/i.test(navigator.userAgent)); },

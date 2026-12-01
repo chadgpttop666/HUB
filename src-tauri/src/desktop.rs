@@ -18,8 +18,11 @@ use crate::hubsvc::Hub;
 use crate::store::Store;
 
 pub const MINI: &str = "mini";
+pub const CHRONOS_POPUP: &str = "chronos-popup";
 const MINI_W: f64 = 600.0;
 const MINI_H: f64 = 132.0;
+const CHRONOS_W: f64 = 460.0;
+const CHRONOS_H: f64 = 560.0;
 const DEFAULT_CAPTURE: &str = "Ctrl+Alt+Space";
 const DEFAULT_CHRONOS: &str = "Ctrl+Alt+KeyJ";
 
@@ -44,13 +47,14 @@ pub struct Desktop {
     file: PathBuf,
     prefs: Mutex<Prefs>,
     shortcut_change: Mutex<()>,
+    chronos_popup_open: Mutex<()>,
 }
 
 impl Desktop {
     pub fn new(base: PathBuf) -> Self {
         let file = base.join("prefs.json");
         let prefs = fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Desktop { file, prefs: Mutex::new(prefs), shortcut_change: Mutex::new(()) }
+        Desktop { file, prefs: Mutex::new(prefs), shortcut_change: Mutex::new(()), chronos_popup_open: Mutex::new(()) }
     }
     fn get(&self) -> Prefs {
         self.prefs.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -128,10 +132,7 @@ fn register_hotkey(app: &AppHandle, key: Shortcut, action: DesktopShortcut) -> R
         if event.state() != ShortcutState::Pressed { return; }
         match action {
             DesktopShortcut::Capture => capture_hotkey(app),
-            DesktopShortcut::Chronos => {
-                bring_to_front(app);
-                let _ = app.emit_to("main", "hub://chronos-quick", ());
-            }
+            DesktopShortcut::Chronos => open_chronos_in_background(app),
         }
     }).map_err(|e| format!("Система не приняла сочетание. Оно может быть занято другой программой. {e}"))
 }
@@ -168,21 +169,86 @@ pub fn show_mini(app: &AppHandle) {
             }
         },
     };
-    // по центру сверху того экрана, где сейчас мышь
+    position_popup(app, &w, MINI_W, MINI_H);
+    let _ = w.show();
+    let _ = w.set_focus();
+    let _ = app.emit_to(MINI, "mini://shown", ());
+}
+
+fn position_popup(app: &AppHandle, window: &tauri::WebviewWindow, width: f64, height: f64) {
+    // По центру текущего экрана, с запасом снизу для небольших дисплеев.
     let monitor = app
         .cursor_position()
         .ok()
         .and_then(|p| app.monitor_from_point(p.x, p.y).ok().flatten())
-        .or_else(|| w.primary_monitor().ok().flatten());
+        .or_else(|| window.primary_monitor().ok().flatten());
     if let Some(m) = monitor {
         let (pos, size, scale) = (m.position(), m.size(), m.scale_factor());
-        let x = pos.x + ((size.width as f64 - MINI_W * scale) / 2.0) as i32;
-        let y = pos.y + (size.height as f64 * 0.16) as i32;
-        let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+        let x = pos.x + ((size.width as f64 - width * scale) / 2.0).max(0.0) as i32;
+        let y = pos.y + (size.height as f64 * 0.16).min((size.height as f64 - height * scale).max(0.0)) as i32;
+        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
     }
-    let _ = w.show();
-    let _ = w.set_focus();
-    let _ = app.emit_to(MINI, "mini://shown", ());
+}
+
+fn open_chronos_in_background(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = show_chronos_popup(&app) { eprintln!("[хаб] окно Хроноса не открылось: {e}"); }
+    });
+}
+
+fn show_chronos_popup(app: &AppHandle) -> Result<(), String> {
+    let desktop = app.state::<Desktop>();
+    let _opening = desktop.chronos_popup_open.lock().unwrap_or_else(|error| error.into_inner());
+    if !app.state::<Store>().is_open() {
+        bring_to_front(app);
+        let _ = app.emit_to("main", "hub://chronos-quick", ());
+        return Ok(());
+    }
+    let window = if let Some(window) = app.get_webview_window(CHRONOS_POPUP) {
+        window
+    } else {
+        let window = WebviewWindowBuilder::new(app, CHRONOS_POPUP, WebviewUrl::App("chronos-popup.html".into()))
+            .title("Хронос — быстрые занятия")
+            .inner_size(CHRONOS_W, CHRONOS_H)
+            .min_inner_size(340.0, 340.0)
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .visible(false)
+            .build().map_err(|error| error.to_string())?;
+        position_popup(app, &window, CHRONOS_W, CHRONOS_H);
+        window
+    };
+    if !app.state::<Store>().is_open() {
+        close_chronos_popup(app);
+        return Ok(());
+    }
+    let _ = window.unminimize();
+    window.show().map_err(|error| error.to_string())?;
+    let _ = window.set_focus();
+    let _ = app.emit_to("main", "hub://chronos-popup-activity", ());
+    Ok(())
+}
+
+pub fn close_chronos_popup(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(CHRONOS_POPUP) {
+        let _ = window.destroy();
+    }
+}
+
+pub fn chronos_data_changed(window: &tauri::WebviewWindow, key: &str) {
+    let target = if window.label() == CHRONOS_POPUP { "main" } else { CHRONOS_POPUP };
+    let _ = window.emit_to(target, "hub://data-changed", json!({
+        "namespaces": ["chronos"], "keys": { "chronos": [key] }
+    }));
+}
+
+#[tauri::command]
+pub async fn desktop_chronos_popup(app: AppHandle) -> Result<(), String> {
+    show_chronos_popup(&app)
 }
 
 pub fn hide_mini(app: &AppHandle) {
@@ -203,6 +269,7 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
                 if let Some(m) = app.get_webview_window(MINI) {
                     let _ = m.destroy();
                 }
+                close_chronos_popup(app);
                 return;
             }
             api.prevent_close();
@@ -234,9 +301,10 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
 pub fn tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Открыть хаб", true, None::<&str>)?;
     let capture = MenuItem::with_id(app, "capture", "Мысль в корзину", true, None::<&str>)?;
+    let chronos = MenuItem::with_id(app, "chronos", "Быстрые занятия Хроноса", true, None::<&str>)?;
     let lock = MenuItem::with_id(app, "lock", "Заблокировать", true, None::<&str>)?;
     let exit = MenuItem::with_id(app, "quit", "Выйти", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &capture, &lock, &PredefinedMenuItem::separator(app)?, &exit])?;
+    let menu = Menu::with_items(app, &[&open, &capture, &chronos, &lock, &PredefinedMenuItem::separator(app)?, &exit])?;
     let mut b = TrayIconBuilder::with_id("hub").tooltip("Хаб").menu(&menu).show_menu_on_left_click(false);
     if let Some(icon) = app.default_window_icon() {
         b = b.icon(icon.clone());
@@ -244,6 +312,7 @@ pub fn tray(app: &AppHandle) -> tauri::Result<()> {
     b.on_menu_event(|app, e| match e.id().as_ref() {
         "open" => bring_to_front(app),
         "capture" => show_mini(app),
+        "chronos" => open_chronos_in_background(app),
         "lock" => {
             // запирает оболочка: она закрывает приложения и сама вызывает lock
             let _ = app.emit_to("main", "hub://lock-request", ());

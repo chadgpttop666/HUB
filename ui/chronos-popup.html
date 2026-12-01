@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Хронос — быстрые занятия</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="hub/tokens.css">
+  <link rel="stylesheet" href="hub/hub.css">
+  <link rel="stylesheet" href="chronos-popup.css">
+  <script src="hub/hub-ui.js"></script>
+  <script type="module" src="js/chronos-popup.js"></script>
+</head>
+<body>
+  <main class="popup" aria-labelledby="popup-title">
+    <header class="popup-bar" data-tauri-drag-region>
+      <h1 id="popup-title" data-tauri-drag-region><i data-icon="timer"></i>Хронос</h1>
+      <button id="pin-window" class="hub-btn hub-btn--icon hub-btn--sm hub-btn--quiet" type="button" title="Поверх других окон" aria-label="Поверх других окон" aria-pressed="true"><i data-icon="layers"></i></button>
+      <button id="close-window" class="hub-btn hub-btn--icon hub-btn--sm hub-btn--quiet" type="button" title="Закрыть окно" aria-label="Закрыть окно"><i data-icon="x"></i></button>
+    </header>
+    <p id="status" class="hub-hint" role="status">Открываю таймер…</p>
+    <div id="frames"></div>
+  </main>
+</body>
+</html>

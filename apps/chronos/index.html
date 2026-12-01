@@ -67,16 +67,18 @@
     </div>
     <button type="button" id="quick-continue" class="hub-btn hub-btn--primary hub-btn--sm" aria-describedby="quick-name" hidden><i data-icon="play"></i>Продолжить</button>
     <button type="button" id="quick-pause" class="hub-btn hub-btn--sm" hidden><i data-icon="pause"></i>Пауза</button>
+    <button type="button" id="quick-stop" class="hub-btn hub-btn--sm" hidden>Стоп</button>
   </div>
+  <form id="quick-form" class="quick-form" autocomplete="off">
+    <input class="hub-input" id="quick-input" aria-label="Название занятия" placeholder="Название занятия" maxlength="180" required>
+    <button id="quick-start" class="hub-btn hub-btn--primary hub-btn--sm" type="submit" value="start">Старт</button>
+    <button class="hub-btn hub-btn--sm" type="submit" value="pin"><i data-icon="plus"></i>Закрепить</button>
+  </form>
   <section class="quick-pins" aria-labelledby="pins-title">
     <h3 class="hub-section-title" id="pins-title">Закреплённые занятия</h3>
     <ul class="quick-list" id="pinned"></ul>
     <p class="hub-muted" id="pins-empty">Закрепите занятие, чтобы запускать его одним нажатием.</p>
   </section>
-  <form id="pin-form" class="pin-form" autocomplete="off">
-    <input class="hub-input" id="pin-name" aria-label="Название закреплённого занятия" placeholder="Название занятия" maxlength="180" required>
-    <button id="pin-add" class="hub-btn hub-btn--sm" type="submit"><i data-icon="plus"></i>Закрепить</button>
-  </form>
   <p id="quick-error" class="hub-hint hub-hint--error" role="alert" hidden></p>
 </dialog>
 <dialog class="hub-dialog chronos-dialog" id="record-dialog" aria-labelledby="record-title">

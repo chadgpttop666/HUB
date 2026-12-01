@@ -219,6 +219,7 @@
     __ready: true,
     appId: appId,
     platform: boot.platform || "pc",
+    popup: !!boot.popup,
     calendar: {
       permissions: function (request) { return call("calendar.permissions", { request: request || "" }); },
       activity: function () { return call("calendar.activity", {}); },
@@ -235,6 +236,7 @@
     files: { pick: function (options) { return call("files.pick", options || {}); } },
     apps: {
       open: function (id, action) { return call("apps.open", { appId: id, action: action }); },
+      closePopup: function () { if (boot.popup) send("app.closePopup", {}); },
       onOpen: function (fn) { return on("app.open", fn); }
     },
     get visible() { return visible; },

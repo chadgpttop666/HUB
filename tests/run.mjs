@@ -1033,6 +1033,7 @@ await test("сочетания переназначаются в Хабе и в 
     await pc.addInitScript(() => {
       window.__captureAttempts = [];
       window.__chronosAttempts = [];
+      window.__popupOpens = 0;
       window.__hotkeyListeners = {};
       const prefs = { closeToTray: true, captureShortcut: "Ctrl+Alt+Space", captureAvailable: true, chronosShortcut: "Ctrl+Alt+KeyJ", chronosAvailable: true };
       window.__TAURI__ = { event: { listen: async (name, callback) => { window.__hotkeyListeners[name] = callback; } }, core: {
@@ -1052,6 +1053,7 @@ await test("сочетания переназначаются в Хабе и в 
             window.__chronosAttempts.push(args.shortcut);
             prefs.chronosShortcut = args.shortcut;
           }
+          if (cmd === "desktop_chronos_popup") window.__popupOpens++;
         },
       } };
     });
@@ -1103,10 +1105,8 @@ await test("сочетания переназначаются в Хабе и в 
     await dialog.waitFor({ state: "detached" });
     eq(await pc.evaluate(() => window.__chronosAttempts), ["Ctrl+Alt+Shift+KeyJ"], "системная клавиша Хроноса передана отдельно");
     await pc.evaluate(() => window.__hotkeyListeners["hub://chronos-quick"]());
-    const quick = pc.frameLocator('iframe[data-app="chronos"]').locator("#quick-dialog");
-    await quick.waitFor();
-    await quick.getByRole("button", { name: "Закрыть" }).click();
-    await pc.evaluate(() => window.__hubShell.go("settings"));
+    eq(await pc.evaluate(() => window.__popupOpens), 1, "после входа запрашивается отдельное окно");
+    eq(await pc.locator("html").getAttribute("data-view"), "settings", "основное окно сохраняет экран");
 
     await settings.getByText("Ввод и навигация", { exact: true }).click();
     await settings.locator('[data-shortcut="submit"]').click();
@@ -1321,7 +1321,7 @@ await test("Хронос: импорт без дублей, таймер, ста
     await cal.getByRole("button", { name: "Факт", exact: true }).press("Control+Alt+j");
     const quick = app.locator("#quick-dialog[open]");
     await quick.waitFor();
-    const pinName = quick.getByRole("textbox", { name: "Название закреплённого занятия" });
+    const pinName = quick.getByRole("textbox", { name: "Название занятия" });
     for (const name of ["Разрабатываю Хронос", "Учусь"]) {
       await pinName.fill(name);
       await quick.getByRole("button", { name: "Закрепить", exact: true }).click();
