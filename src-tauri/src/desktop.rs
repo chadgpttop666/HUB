@@ -21,6 +21,7 @@ pub const MINI: &str = "mini";
 const MINI_W: f64 = 600.0;
 const MINI_H: f64 = 132.0;
 const DEFAULT_CAPTURE: &str = "Ctrl+Alt+Space";
+const DEFAULT_CHRONOS: &str = "Ctrl+Alt+KeyJ";
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase", default)]
@@ -28,13 +29,14 @@ pub struct Prefs {
     /// Крестик прячет хаб в трей. Системная клавиша продолжает работать.
     pub close_to_tray: bool,
     pub capture_shortcut: String,
+    pub chronos_shortcut: String,
     /// Подсказку «хаб в трее» уже показывали
     pub tray_hint_shown: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { close_to_tray: true, tray_hint_shown: false, capture_shortcut: DEFAULT_CAPTURE.into() }
+        Prefs { close_to_tray: true, tray_hint_shown: false, capture_shortcut: DEFAULT_CAPTURE.into(), chronos_shortcut: DEFAULT_CHRONOS.into() }
     }
 }
 
@@ -81,7 +83,7 @@ fn main_in_front(app: &AppHandle) -> bool {
 }
 
 /// Хаб впереди — курсор в его строку ввода; иначе — мини-окно поверх других программ.
-fn hotkey(app: &AppHandle) {
+fn capture_hotkey(app: &AppHandle) {
     if app.state::<Store>().is_open() && main_in_front(app) {
         let _ = app.emit_to("main", "hub://capture", ());
     } else {
@@ -99,7 +101,7 @@ pub fn maximize_after_unlock(app: &AppHandle) {
     }
 }
 
-fn capture_shortcut(text: &str) -> Result<Shortcut, String> {
+fn parse_shortcut(text: &str) -> Result<Shortcut, String> {
     let shortcut = text.replace("Meta+", "Super+").parse::<Shortcut>()
         .map_err(|_| "Это сочетание не поддерживается системой".to_owned())?;
     if !shortcut.mods.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER) {
@@ -108,14 +110,40 @@ fn capture_shortcut(text: &str) -> Result<Shortcut, String> {
     Ok(shortcut)
 }
 
-fn register_capture(app: &AppHandle, key: Shortcut) -> Result<(), String> {
-    app.global_shortcut().on_shortcut(key, |app, _, event| {
-        if event.state() == ShortcutState::Pressed { hotkey(app); }
+#[derive(Clone, Copy)]
+enum DesktopShortcut { Capture, Chronos }
+
+impl DesktopShortcut {
+    fn binding(self, prefs: &mut Prefs) -> &mut String {
+        match self { Self::Capture => &mut prefs.capture_shortcut, Self::Chronos => &mut prefs.chronos_shortcut }
+    }
+
+    fn other(self) -> Self {
+        match self { Self::Capture => Self::Chronos, Self::Chronos => Self::Capture }
+    }
+}
+
+fn register_hotkey(app: &AppHandle, key: Shortcut, action: DesktopShortcut) -> Result<(), String> {
+    app.global_shortcut().on_shortcut(key, move |app, _, event| {
+        if event.state() != ShortcutState::Pressed { return; }
+        match action {
+            DesktopShortcut::Capture => capture_hotkey(app),
+            DesktopShortcut::Chronos => {
+                bring_to_front(app);
+                let _ = app.emit_to("main", "hub://chronos-quick", ());
+            }
+        }
     }).map_err(|e| format!("Система не приняла сочетание. Оно может быть занято другой программой. {e}"))
 }
 
-pub fn register_saved_capture(app: &AppHandle) -> Result<(), String> {
-    register_capture(app, capture_shortcut(&app.state::<Desktop>().get().capture_shortcut)?)
+pub fn register_saved_shortcuts(app: &AppHandle) {
+    let mut prefs = app.state::<Desktop>().get();
+    for action in [DesktopShortcut::Capture, DesktopShortcut::Chronos] {
+        let binding = action.binding(&mut prefs);
+        if let Err(e) = parse_shortcut(binding).and_then(|key| register_hotkey(app, key, action)) {
+            eprintln!("[хаб] системное сочетание {binding} не зарегистрировано: {e}");
+        }
+    }
 }
 
 pub fn show_mini(app: &AppHandle) {
@@ -278,38 +306,57 @@ pub struct DesktopPrefs {
     pending: usize,
     capture_shortcut: String,
     capture_available: bool,
+    chronos_shortcut: String,
+    chronos_available: bool,
 }
 
 #[tauri::command]
 pub fn desktop_prefs(app: AppHandle, d: State<'_, Desktop>, hub: State<'_, Hub>) -> DesktopPrefs {
     let p = d.get();
+    let capture = parse_shortcut(&p.capture_shortcut).ok();
+    let chronos = parse_shortcut(&p.chronos_shortcut).ok();
+    let manager = app.global_shortcut();
     DesktopPrefs {
         close_to_tray: p.close_to_tray,
         autostart: app.autolaunch().is_enabled().unwrap_or(false),
         pending: hub.quick().pending_count(),
-        capture_available: capture_shortcut(&p.capture_shortcut).is_ok_and(|key| app.global_shortcut().is_registered(key)),
+        capture_available: capture.is_some_and(|key| manager.is_registered(key)),
         capture_shortcut: p.capture_shortcut,
+        chronos_available: chronos != capture && chronos.is_some_and(|key| manager.is_registered(key)),
+        chronos_shortcut: p.chronos_shortcut,
     }
 }
 
 #[tauri::command]
 pub async fn desktop_capture_shortcut(app: AppHandle, d: State<'_, Desktop>, shortcut: String) -> Result<(), String> {
-    let next = capture_shortcut(&shortcut)?;
+    change_shortcut(&app, &d, DesktopShortcut::Capture, shortcut)
+}
+
+#[tauri::command]
+pub async fn desktop_chronos_shortcut(app: AppHandle, d: State<'_, Desktop>, shortcut: String) -> Result<(), String> {
+    change_shortcut(&app, &d, DesktopShortcut::Chronos, shortcut)
+}
+
+fn change_shortcut(app: &AppHandle, d: &Desktop, action: DesktopShortcut, shortcut: String) -> Result<(), String> {
+    let next = parse_shortcut(&shortcut)?;
     let _change = d.shortcut_change.lock().unwrap_or_else(|e| e.into_inner());
     let manager = app.global_shortcut();
-    let old = capture_shortcut(&d.get().capture_shortcut).ok();
+    let mut prefs = d.get();
+    let old = parse_shortcut(action.binding(&mut prefs)).ok();
+    let other = parse_shortcut(action.other().binding(&mut prefs)).ok();
+    if Some(next) == other { return Err("Это сочетание уже назначено другой команде Хаба".into()); }
     if old == Some(next) && manager.is_registered(next) { return Ok(()); }
-    register_capture(&app, next)?;
-    let registered_old = old.filter(|key| *key != next && manager.is_registered(*key));
+    register_hotkey(app, next, action)?;
+    let registered_old = old.filter(|key| *key != next && Some(*key) != other && manager.is_registered(*key));
     if let Some(key) = registered_old {
         if let Err(e) = manager.unregister(key) {
             let _ = manager.unregister(next);
             return Err(format!("Не удалось заменить системное сочетание. {e}"));
         }
     }
-    if let Err(e) = d.update(|p| p.capture_shortcut = shortcut) {
+    if let Err(e) = d.update(|p| *action.binding(p) = shortcut) {
         let _ = manager.unregister(next);
-        if let Some(key) = registered_old { let _ = register_capture(&app, key); }
+        if let Some(key) = registered_old { let _ = register_hotkey(app, key, action); }
         return Err(e);
     }
     Ok(())
@@ -345,8 +392,10 @@ mod tests {
         let prefs: Prefs = serde_json::from_str(r#"{"closeToTray":false}"#).unwrap();
         assert!(!prefs.close_to_tray);
         assert_eq!(prefs.capture_shortcut, DEFAULT_CAPTURE);
-        assert!(capture_shortcut("Ctrl+Shift+KeyJ").is_ok());
-        assert!(capture_shortcut("Meta+Digit3").is_ok());
-        assert!(capture_shortcut("Shift+KeyJ").is_err());
+        assert_eq!(prefs.chronos_shortcut, DEFAULT_CHRONOS);
+        assert_ne!(parse_shortcut(DEFAULT_CAPTURE).unwrap(), parse_shortcut(DEFAULT_CHRONOS).unwrap());
+        assert!(parse_shortcut("Ctrl+Shift+KeyJ").is_ok());
+        assert!(parse_shortcut("Meta+Digit3").is_ok());
+        assert!(parse_shortcut("Shift+KeyJ").is_err());
     }
 }

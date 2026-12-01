@@ -763,7 +763,7 @@ function renderSettings() {
       <p class="hub-muted">Для замера задержек откройте DevTools, выберите Performance, включите Screenshots и запишите переключение экранов.</p>
       <div class="hub-btn-row"><button class="hub-btn" type="button" data-act="devtools">Открыть DevTools</button></div>
     </section>` : ""}
-    ${platform !== "phone" ? renderShortcuts(desktopKeys?.captureAvailable) : ""}`;
+    ${platform !== "phone" ? renderShortcuts(desktopKeys) : ""}`;
   renderBrand($("#settings-brand"), toast, platform);
   el.querySelectorAll(".shell-shortcut-group").forEach((group, i) => { group.open = !!openGroups[i]; });
   $("#settings-shortcuts")?.addEventListener("click", event => {
@@ -822,14 +822,20 @@ function syncCtx() {
     appName: ns => (ns === "hub" ? "Хаб" : host && host.apps.has(ns) ? host.name(ns) : ns),
     refresh: async () => { setSyncStatus(await core.syncStatus().catch(() => null)); await state.load(); if (view.name === "settings") renderSettings(); renderSyncPills(); },
     lockNow,
-    afterRestore: c => { if (c && c.ns !== "hub" && host) host.reload(c.ns); state.load().then(() => { if (view.name === "settings") renderSettings(); }); },
+    afterRestore: c => {
+      if (c && c.ns !== "hub" && host) {
+        host.reload(c.ns);
+        if (c.ns === "chronos") host.activityChanged([c.key]);
+      }
+      state.load().then(() => { if (view.name === "settings") renderSettings(); });
+    },
   };
 }
 
 /* ───────── клавиши ───────── */
 function refreshShortcuts() {
-  loadShortcuts(state.local?.shortcuts, desktopKeys?.captureShortcut ?? state.local?.shortcuts?.globalCapture);
-  activeShellKeys = shellShortcuts();
+  loadShortcuts(state.local?.shortcuts, desktopKeys);
+  activeShellKeys = shellShortcuts(platform !== "phone" && (!inTauri || desktopKeys?.chronosAvailable !== true));
   host?.broadcastShortcuts();
   for (const b of document.querySelectorAll('button[data-go="lock"]')) b.title = `Заблокировать · ${shortcutLabel(getShortcut("lock"))}`;
   const top = document.querySelector('button[data-panel="top"]');
@@ -846,6 +852,9 @@ async function saveShortcut(id, value) {
   if (id === "globalCapture" && inTauri) {
     await core.desktopCaptureShortcut(value);
     desktopKeys = { ...desktopKeys, captureShortcut: value, captureAvailable: true };
+  } else if (id === "globalChronos" && inTauri) {
+    await core.desktopChronosShortcut(value);
+    desktopKeys = { ...desktopKeys, chronosShortcut: value, chronosAvailable: true };
   } else {
     const shortcuts = { ...state.local.shortcuts, [id]: value };
     await state.save("settings-local", { ...state.local, shortcuts });
@@ -857,8 +866,16 @@ async function saveShortcut(id, value) {
   toast("Сочетание сохранено", { icon: "check" });
 }
 
+let chronosPending = false;
+function openChronosQuick() {
+  if (!unlocked || !host?.apps.has("chronos")) { chronosPending = true; return; }
+  chronosPending = false;
+  if (!$("dialog[open]")) openApp("chronos", { open: "quick" }, "app.open");
+}
 function handleHotkey(k) {
-  if (!unlocked || $("dialog[aria-labelledby=shortcut-title][open]")) return;
+  if ($("dialog[aria-labelledby=shortcut-title][open]")) return;
+  if (k === "globalChronos") { openChronosQuick(); return; }
+  if (!unlocked) return;
   if (k === "capture") focusCapture();
   else if (k === "lock") lockNow();
   else if (k.startsWith("app:")) { const a = appsInOrder()[Number(k.slice(4)) - 1]; if (a) openApp(a.id); }
@@ -1134,6 +1151,7 @@ core.onDataChanged(async ({ namespaces = [], keys = {} } = {}) => {
 let platform = "pc", wired = false;
 async function start() {
   watchSecrets();
+  core.onHotkey(handleHotkey);
   await loadThemes();
   applyTheme();
   const st = await core.status();
@@ -1187,7 +1205,6 @@ async function enterHub() {
     wired = true;
     setupCapture($("#capture-main"));
     setupCapture($("#capture-compact"));
-    core.onHotkey(k => handleHotkey(k));
     core.onLockRequest(() => lockNow());
     watchDrops(installCtx());
     history.replaceState({ v: "today", app: null }, "");
@@ -1195,6 +1212,7 @@ async function enterHub() {
   phoneCapture();
   document.querySelector(".hub-backdrop").setAttribute("data-scene", "open");
   go("today");
+  if (chronosPending) openChronosQuick();
 }
 start().catch(e => {
   console.error(e);

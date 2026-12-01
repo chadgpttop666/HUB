@@ -204,8 +204,10 @@ export class AppHost {
   broadcastShortcuts() { const keys = this.getShortcuts(); for (const id of this.frames.keys()) this.post(id, "app.shortcuts", keys); }
 
   activityChanged(keys) {
-    if (this.apps.get("calendar")?.source !== "builtin") return;
-    if (!keys?.length || keys.some(key => key.startsWith("records/r-"))) this.post("calendar", "calendar.activity-changed");
+    if (keys?.length && !keys.some(key => key.startsWith("records/r-"))) return;
+    for (const [id, event] of [["calendar", "calendar.activity-changed"], ["statistics", "stats.activity-changed"]]) {
+      if (this.apps.get(id)?.source === "builtin") this.post(id, event);
+    }
   }
 
   enqueue(frame, operation) {
@@ -377,8 +379,10 @@ export class AppHost {
           reply(await core.calendarPermissions(request));
           break;
         }
-        case "calendar.activity": {
-          if (id !== "calendar" || this.apps.get(id)?.source !== "builtin") throw new Error("Доступно встроенному календарю");
+        case "calendar.activity":
+        case "stats.activity": {
+          const reader = m.method === "calendar.activity" ? "calendar" : "statistics";
+          if (id !== reader || this.apps.get(id)?.source !== "builtin") throw new Error("Журнал доступен встроенному приложению");
           if (this.apps.get("chronos")?.source !== "builtin") { reply([]); break; }
           const { json } = await core.dump("chronos");
           current();

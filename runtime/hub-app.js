@@ -226,6 +226,7 @@
       get: function (id) { return call("calendar.get", { id: id }); },
       remove: function (id) { return call("calendar.remove", { id: id }); }
     },
+    stats: { activity: function () { return call("stats.activity", {}); } },
     reminders: {
       schedule: function (id, reminder) { return call("reminders.schedule", { id: id, reminder: reminder }); },
       cancel: function (id) { return call("reminders.cancel", { id: id }); },

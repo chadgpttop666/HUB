@@ -1032,12 +1032,14 @@ await test("сочетания переназначаются в Хабе и в 
   try {
     await pc.addInitScript(() => {
       window.__captureAttempts = [];
-      const prefs = { closeToTray: true, captureShortcut: "Ctrl+Alt+Space", captureAvailable: true };
-      window.__TAURI__ = { event: { listen: async () => {} }, core: {
+      window.__chronosAttempts = [];
+      window.__hotkeyListeners = {};
+      const prefs = { closeToTray: true, captureShortcut: "Ctrl+Alt+Space", captureAvailable: true, chronosShortcut: "Ctrl+Alt+KeyJ", chronosAvailable: true };
+      window.__TAURI__ = { event: { listen: async (name, callback) => { window.__hotkeyListeners[name] = callback; } }, core: {
         convertFileSrc: () => location.origin + "/hubapp/",
         invoke: async (cmd, args) => {
           if (cmd === "hub_status") return { setupDone: true, unlocked: true, platform: "pc" };
-          if (cmd === "apps_list") return [{ id: "repetition", manifest: { name: "Повторение", card: true } }];
+          if (cmd === "apps_list") return [{ id: "repetition", manifest: { name: "Повторение", card: true } }, { id: "chronos", source: "builtin", manifest: { name: "Хронос", card: true } }];
           if (cmd === "desktop_prefs") return prefs;
           if (cmd === "data_dump") return { json: args.ns === "hub" ? { "settings-local": JSON.parse(localStorage.getItem("test:local")) || {} } : {}, blobs: {} };
           if (cmd === "data_set" && args.key === "settings-local") localStorage.setItem("test:local", JSON.stringify(args.value));
@@ -1045,6 +1047,10 @@ await test("сочетания переназначаются в Хабе и в 
             window.__captureAttempts.push(args.shortcut);
             if (window.__captureAttempts.length === 1) throw "Это сочетание занято";
             prefs.captureShortcut = args.shortcut;
+          }
+          if (cmd === "desktop_chronos_shortcut") {
+            window.__chronosAttempts.push(args.shortcut);
+            prefs.chronosShortcut = args.shortcut;
           }
         },
       } };
@@ -1087,6 +1093,20 @@ await test("сочетания переназначаются в Хабе и в 
     await dialog.waitFor({ state: "detached" });
     eq(await global.locator("kbd").allTextContents(), ["Ctrl", "Alt", "Shift", "Пробел"], "системная клавиша обновилась");
     eq(await pc.evaluate(() => window.__captureAttempts), ["Alt+Shift+Space", "Ctrl+Alt+Shift+Space"], "в ядро переданы обе попытки");
+
+    const chronoKey = settings.locator('[data-shortcut="globalChronos"]');
+    await chronoKey.click();
+    await recorder.press("Control+Alt+Shift+Space");
+    await dialog.getByText("Это сочетание уже назначено", { exact: false }).waitFor();
+    await recorder.press("Control+Alt+Shift+j");
+    await save.click();
+    await dialog.waitFor({ state: "detached" });
+    eq(await pc.evaluate(() => window.__chronosAttempts), ["Ctrl+Alt+Shift+KeyJ"], "системная клавиша Хроноса передана отдельно");
+    await pc.evaluate(() => window.__hotkeyListeners["hub://chronos-quick"]());
+    const quick = pc.frameLocator('iframe[data-app="chronos"]').locator("#quick-dialog");
+    await quick.waitFor();
+    await quick.getByRole("button", { name: "Закрыть" }).click();
+    await pc.evaluate(() => window.__hubShell.go("settings"));
 
     await settings.getByText("Ввод и навигация", { exact: true }).click();
     await settings.locator('[data-shortcut="submit"]').click();
@@ -1248,10 +1268,12 @@ await test("Хронос: импорт без дублей, таймер, ста
     await chronos.clock.setFixedTime(new Date("2026-12-01T07:25:00Z"));
     await app.getByRole("button", { name: "Стоп", exact: true }).click();
     await app.getByRole("heading", { name: "Чем сейчас занят?" }).waitFor();
-    await app.getByRole("button", { name: "Статистика" }).click();
-    eq(await app.locator("#stats-total").innerText(), "1 ч 45 мин", "статистика недели включает обе половины ночной записи");
-    await app.getByRole("button", { name: "День", exact: true }).click();
-    eq(await app.locator("#stats-total").innerText(), "1 ч 15 мин", "сутки учитывают только свою часть ночной записи");
+    eq(await app.getByRole("button", { name: "Статистика", exact: true }).count(), 0, "статистика открывается отдельным приложением");
+    await chronos.evaluate(() => window.__hubShell.openApp("statistics"));
+    const stats = chronos.frameLocator("iframe[data-app=statistics]");
+    await stats.getByText("1 ч 45 мин", { exact: true }).waitFor();
+    await stats.getByRole("button", { name: "День", exact: true }).click();
+    eq(await stats.locator("#stats-total").innerText(), "1 ч 15 мин", "сутки учитывают только свою часть ночной записи");
     await chronos.evaluate(async () => {
       const { core, host, openApp } = window.__hubShell;
       const plans = [
@@ -1295,6 +1317,44 @@ await test("Хронос: импорт без дублей, таймер, ста
     await chronos.evaluate(() => window.__hubShell.openApp("calendar"));
     await cal.locator("#day-list").getByText("Чтение вечером").waitFor();
     eq(await chronos.evaluate(async () => Object.keys((await window.__hubShell.core.dump("chronos")).json).length), 3);
+
+    await cal.getByRole("button", { name: "Факт", exact: true }).press("Control+Alt+j");
+    const quick = app.locator("#quick-dialog[open]");
+    await quick.waitFor();
+    const pinName = quick.getByRole("textbox", { name: "Название закреплённого занятия" });
+    for (const name of ["Разрабатываю Хронос", "Учусь"]) {
+      await pinName.fill(name);
+      await quick.getByRole("button", { name: "Закрепить", exact: true }).click();
+      await quick.getByRole("button", { name, exact: true }).waitFor();
+    }
+    await chronos.screenshot({ path: join(out, "20-chronos-quick.png"), animations: "disabled" });
+    const launch = quick.getByRole("button", { name: "Разрабатываю Хронос", exact: true });
+    await launch.press("ArrowDown");
+    assert(await quick.getByRole("button", { name: "Учусь", exact: true }).evaluate(button => document.activeElement === button), "стрелки перебирают занятия");
+    await launch.click();
+    await app.getByRole("heading", { name: "Разрабатываю Хронос" }).waitFor();
+    await chronos.clock.setFixedTime(new Date("2026-12-01T07:35:00Z"));
+    await app.getByRole("button", { name: "Быстрые занятия" }).click();
+    await quick.getByRole("button", { name: "Пауза" }).click();
+    await quick.getByRole("button", { name: "Продолжить" }).waitFor();
+    await chronos.clock.setFixedTime(new Date("2026-12-01T07:50:00Z"));
+    await quick.getByRole("button", { name: "Продолжить" }).click();
+    await app.locator('#timer:text-is("00:10:00")').waitFor();
+    await chronos.clock.setFixedTime(new Date("2026-12-01T07:55:00Z"));
+    await app.getByRole("button", { name: "Стоп", exact: true }).click();
+    await app.getByRole("button", { name: "Продолжить", exact: true }).waitFor();
+    const [prev, dateBox, next] = await Promise.all(["#previous-day", "#journal-date", "#next-day"].map(sel => app.locator(sel).boundingBox()));
+    assert(prev.x < dateBox.x && dateBox.x < next.x && Math.abs(prev.y + prev.height / 2 - next.y - next.height / 2) < 2, "стрелки с двух сторон даты на одной строке");
+    assert(await app.locator(".timer-panel").evaluate(el => parseFloat(getComputedStyle(el).borderTopLeftRadius) >= 20), "панель таймера скруглена");
+    await chronos.evaluate(() => window.__hubShell.openApp("statistics"));
+    await stats.locator("#stats-groups li").filter({ hasText: "Разрабатываю Хронос" }).getByText(/15 мин/).waitFor();
+    await chronos.evaluate(async () => {
+      const { host, openApp } = window.__hubShell;
+      openApp("chronos");
+      await host.reload("chronos");
+    });
+    await app.getByRole("button", { name: "Быстрые занятия" }).click();
+    await quick.getByRole("button", { name: "Разрабатываю Хронос", exact: true }).waitFor();
   } finally { await c.close(); }
 });
 

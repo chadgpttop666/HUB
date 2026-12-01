@@ -4,6 +4,7 @@ const K = window.HubKeys;
 const groups = [
   ["Основные", [
     ["globalCapture", "Мысль из любой программы", "Ctrl+Alt+Space"],
+    ["globalChronos", "Быстрое меню Хроноса", "Ctrl+Alt+KeyJ"],
     ["capture", "К строке ввода", "Ctrl+Space"],
     ["command", "Командная строка", "Ctrl+KeyK"],
     ["lock", "Заблокировать Хаб", "Ctrl+KeyL"],
@@ -26,6 +27,7 @@ const groups = [
 const entries = groups.flatMap(([, rows], scope) => rows.map(([id, label, value]) => ({ id, label, value, scope })));
 const byId = new Map(entries.map(entry => [entry.id, entry]));
 const pass = id => byId.get(id).scope === 0 || byId.get(id).scope === 2;
+const isGlobal = id => id === "globalCapture" || id === "globalChronos";
 const presets = Object.fromEntries(entries.map(({ id, value }) => [id, value]));
 const caption = { Space: "Пробел", Escape: "Esc", Delete: "Del", Backspace: "Backspace", Slash: "/", Backslash: "\\", Meta: "Win",
   ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Period: ".", Comma: ",", Semicolon: ";",
@@ -38,14 +40,16 @@ export const shortcutLabel = combo => translations(combo).join("+");
 
 let bindings = { ...presets };
 export const getShortcut = id => bindings[id];
-export function loadShortcuts(local, global) {
+export function loadShortcuts(local, desktop) {
   bindings = { ...presets };
   for (const { id } of entries) {
-    const value = id === "globalCapture" ? global : local?.[id];
+    const native = id === "globalCapture" ? desktop?.captureShortcut : id === "globalChronos" ? desktop?.chronosShortcut : undefined;
+    const value = native ?? local?.[id];
     if (typeof value === "string" && value) bindings[id] = value;
   }
 }
-export const shellShortcuts = () => Object.fromEntries(entries.filter(({ id }) => pass(id) && id !== "globalCapture").map(({ id }) => [id, bindings[id]]));
+export const shellShortcuts = (chronosFallback = false) => Object.fromEntries(entries
+  .filter(({ id }) => pass(id) && (!isGlobal(id) || id === "globalChronos" && chronosFallback)).map(({ id }) => [id, bindings[id]]));
 export const matchShellKey = (event, keys) => K.match(event, keys);
 export const matchesKey = (event, id) => K.chord(event) === bindings[id];
 export function triageShortcut(event) {
@@ -54,12 +58,13 @@ export function triageShortcut(event) {
   return keys.find(([id]) => bindings[id] === chord)?.[0];
 }
 
-export function renderShortcuts(available) {
+export function renderShortcuts(desktop) {
   const rows = items => `<ul class="hub-list hub-list--divided shell-shortcut-list">${items.map(([id, label]) => `<li>
     <span>${esc(label)}</span><button type="button" class="hub-btn hub-btn--sm" data-shortcut="${id}" aria-label="Изменить сочетание для команды «${esc(label)}»">${shortcutKbd(getShortcut(id))}</button></li>`).join("")}</ul>`;
   return `<section class="shell-section" id="settings-shortcuts"><h2 class="hub-section-title">Горячие клавиши</h2>
     <p class="hub-muted">Нажмите на сочетание и задайте своё. Настройки действуют на этом компьютере.</p>
-    ${available === false ? '<p class="hub-hint hub-hint--warning">Системное сочетание недоступно. Попробуйте назначить другое.</p>' : ""}
+    ${desktop?.captureAvailable === false ? '<p class="hub-hint hub-hint--warning">Системное сочетание для записи мысли недоступно. Попробуйте назначить другое.</p>' : ""}
+    ${desktop?.chronosAvailable === false ? '<p class="hub-hint hub-hint--warning">Сочетание Хроноса сейчас работает внутри Хаба. Чтобы вызвать меню из любой программы, назначьте свободное сочетание.</p>' : ""}
     ${rows(groups[0][1])}
     ${groups.slice(1).map(([title, items]) => `<details class="shell-details shell-shortcut-group"><summary>${title}</summary>${rows(items)}</details>`).join("")}
   </section>`;
@@ -93,7 +98,7 @@ export function editShortcut(id, save) {
         || (["submit", "undo"].includes(id) && ["submit", "undo"].includes(other.id))));
     const hasModifier = /(?:^|\+)(Ctrl|Alt|Meta)\+/.test(value);
     const error = value.endsWith("F12") ? "F12 открывает инструменты разработчика."
-      : id === "globalCapture" && !hasModifier ? "Для системной клавиши добавьте Ctrl, Alt или Win."
+      : isGlobal(id) && !hasModifier ? "Для системной клавиши добавьте Ctrl, Alt или Win."
       : pass(id) && !hasModifier && !/^(?:Shift\+)?F\d+$/.test(value) ? "Добавьте Ctrl, Alt или Win, либо выберите функциональную клавишу."
       : duplicate ? `Это сочетание уже назначено команде «${duplicate.label}».` : "";
     message.textContent = error;

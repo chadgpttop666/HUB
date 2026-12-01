@@ -11,14 +11,11 @@
   <header class="chronos-header">
     <h1 class="hub-page-title">Хронос</h1>
     <div class="chronos-actions">
+      <button class="hub-btn hub-btn--sm hub-btn--primary" id="quick" type="button" aria-haspopup="dialog"><i data-icon="list-checks"></i>Быстрые занятия</button>
       <button class="hub-btn hub-btn--sm" id="import" type="button"><i data-icon="download"></i>Импорт</button>
       <button class="hub-btn hub-btn--sm" id="export" type="button"><i data-icon="upload"></i>Экспорт</button>
     </div>
   </header>
-  <nav class="hub-segmented chronos-tabs" aria-label="Разделы Хроноса">
-    <button type="button" data-tab="journal" aria-pressed="true">Журнал</button>
-    <button type="button" data-tab="stats" aria-pressed="false">Статистика</button>
-  </nav>
   <p id="status" class="hub-hint" role="status" hidden></p>
   <section id="journal">
     <section class="timer-panel" aria-labelledby="activity-title">
@@ -35,43 +32,53 @@
         <span id="started" class="hub-muted"></span>
         <button id="correct" class="hub-btn hub-btn--sm hub-btn--quiet" type="button">Указать время окончания</button>
       </div>
+      <div id="continue-row" class="continue-row" hidden>
+        <button id="continue" class="hub-btn hub-btn--sm" type="button" aria-describedby="continue-name"><i data-icon="play"></i>Продолжить</button>
+        <span id="continue-name" class="hub-muted"></span>
+      </div>
       <div id="recents" class="chronos-actions" aria-label="Недавние занятия" hidden></div>
       <p class="hub-hint hub-hint--error" id="timer-error" role="alert" hidden></p>
     </section>
     <div class="journal-heading">
       <h2 class="hub-section-title" id="selected-title">Сегодня</h2>
-      <div class="chronos-actions">
-        <button type="button" id="previous-day" class="hub-btn hub-btn--quiet hub-btn--icon hub-btn--sm" aria-label="Предыдущий день"><i data-icon="chevron-left"></i></button>
-        <input id="journal-date" class="hub-input" type="date" aria-label="Дата журнала">
-        <button type="button" id="next-day" class="hub-btn hub-btn--quiet hub-btn--icon hub-btn--sm" aria-label="Следующий день"><i data-icon="chevron-right"></i></button>
+      <div class="journal-controls">
+        <div class="day-nav">
+          <button type="button" id="previous-day" class="hub-btn hub-btn--icon hub-btn--sm" aria-label="Предыдущий день" title="Предыдущий день"><i data-icon="chevron-left"></i></button>
+          <input id="journal-date" class="hub-input" type="date" aria-label="Дата журнала">
+          <button type="button" id="next-day" class="hub-btn hub-btn--icon hub-btn--sm" aria-label="Следующий день" title="Следующий день"><i data-icon="chevron-right"></i></button>
+        </div>
         <button type="button" id="add" class="hub-btn hub-btn--sm"><i data-icon="plus"></i>Запись</button>
       </div>
     </div>
     <p id="journal-empty" class="chronos-empty hub-muted" hidden>В этот день пока нет записей.</p>
     <ul class="chronos-log" id="log"></ul>
   </section>
-  <section id="stats" hidden>
-    <div class="journal-heading">
-      <h2 class="hub-section-title">Распределение времени</h2>
-      <div class="hub-segmented" aria-label="Период статистики">
-        <button type="button" data-period="day">День</button>
-        <button type="button" data-period="week" aria-pressed="true">Неделя</button>
-        <button type="button" data-period="month">Месяц</button>
-      </div>
-    </div>
-    <div class="chronos-actions">
-      <button id="stats-prev" type="button" class="hub-btn hub-btn--sm hub-btn--icon hub-btn--quiet" aria-label="Предыдущий период"><i data-icon="chevron-left"></i></button>
-      <span class="hub-muted" id="period-label"></span>
-      <button id="stats-next" type="button" class="hub-btn hub-btn--sm hub-btn--icon hub-btn--quiet" aria-label="Следующий период"><i data-icon="chevron-right"></i></button>
-    </div>
-    <dl class="stats-summary">
-      <div><dt>Всего записано</dt><dd id="stats-total">0 мин</dd></div>
-      <div><dt>Занятий</dt><dd id="stats-count">0</dd></div>
-    </dl>
-    <p id="stats-empty" class="chronos-empty hub-muted" hidden>В этом периоде пока нет записей.</p>
-    <ul id="stats-groups" class="stats-groups"></ul>
-  </section>
 </main>
+<dialog class="hub-dialog chronos-dialog quick-dialog" id="quick-dialog" aria-labelledby="quick-title">
+  <div class="quick-header">
+    <h2 class="hub-dialog__title" id="quick-title"><i data-icon="timer"></i>Быстрые занятия</h2>
+    <button type="button" class="hub-btn hub-btn--quiet hub-btn--icon hub-btn--sm" aria-label="Закрыть" data-close><i data-icon="x"></i></button>
+  </div>
+  <div class="quick-timer">
+    <div class="quick-clock"><i data-icon="clock"></i></div>
+    <div class="quick-current">
+      <b id="quick-name"></b>
+      <output id="quick-elapsed" aria-live="off"></output>
+    </div>
+    <button type="button" id="quick-continue" class="hub-btn hub-btn--primary hub-btn--sm" aria-describedby="quick-name" hidden><i data-icon="play"></i>Продолжить</button>
+    <button type="button" id="quick-pause" class="hub-btn hub-btn--sm" hidden><i data-icon="pause"></i>Пауза</button>
+  </div>
+  <section class="quick-pins" aria-labelledby="pins-title">
+    <h3 class="hub-section-title" id="pins-title">Закреплённые занятия</h3>
+    <ul class="quick-list" id="pinned"></ul>
+    <p class="hub-muted" id="pins-empty">Закрепите занятие, чтобы запускать его одним нажатием.</p>
+  </section>
+  <form id="pin-form" class="pin-form" autocomplete="off">
+    <input class="hub-input" id="pin-name" aria-label="Название закреплённого занятия" placeholder="Название занятия" maxlength="180" required>
+    <button id="pin-add" class="hub-btn hub-btn--sm" type="submit"><i data-icon="plus"></i>Закрепить</button>
+  </form>
+  <p id="quick-error" class="hub-hint hub-hint--error" role="alert" hidden></p>
+</dialog>
 <dialog class="hub-dialog chronos-dialog" id="record-dialog" aria-labelledby="record-title">
   <form id="record-form">
     <h2 class="hub-dialog__title" id="record-title">Запись</h2>

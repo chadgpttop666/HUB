@@ -41,7 +41,10 @@ const tauriCore = {
   updateCheck: () => T.core.invoke("update_check"),
   updateInstall: () => T.core.invoke("update_install"),
   async openDataDir() { return T.core.invoke("open_data_dir"); },
-  onHotkey(cb) { T.event.listen("hub://capture", () => cb("capture")); },
+  onHotkey(cb) {
+    T.event.listen("hub://capture", () => cb("capture"));
+    T.event.listen("hub://chronos-quick", () => cb("globalChronos"));
+  },
   async windowFocused() { try { return await T.core.invoke("window_focused"); } catch { return true; } },
 
   /* пароль и замок */
@@ -101,6 +104,7 @@ const tauriCore = {
   desktopPrefs: () => T.core.invoke("desktop_prefs"),
   desktopSet: (prefs) => T.core.invoke("desktop_set", prefs),
   desktopCaptureShortcut: shortcut => T.core.invoke("desktop_capture_shortcut", { shortcut }),
+  desktopChronosShortcut: shortcut => T.core.invoke("desktop_chronos_shortcut", { shortcut }),
   onLockRequest(cb) { T.event.listen("hub://lock-request", () => cb()); },
   /* своё окно без системной рамки: свернуть, развернуть, закрыть */
   get nativeWindow() { return !!(T.window && !/Android/i.test(navigator.userAgent)); },

@@ -3,10 +3,10 @@
 const $ = id => document.getElementById(id);
 const H = window.HubUI;
 const prefix = "records/";
+const pinsKey = "settings/pinned";
 const records = new Map();
 const idPattern = /^[a-zA-Z0-9._-]{1,90}$/;
 const dateFormat = new Intl.DateTimeFormat("ru", { day: "numeric", month: "long", year: "numeric" });
-const shortDate = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short" });
 const clock = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" });
 const esc = value => String(value).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const pad = n => String(n).padStart(2, "0");
@@ -27,9 +27,16 @@ function active() {
   }
   return latest;
 }
-let selected = today(), statsDate = selected, tab = "journal", period = "week";
+function lastActivity() {
+  let latest;
+  for (const record of records.values()) {
+    if (record.endedAt !== null && (!latest || record.endedAt > latest.endedAt || record.endedAt === latest.endedAt && record.id < latest.id)) latest = record;
+  }
+  return latest;
+}
+let selected = today(), pinned = [];
 let editing = null, importBatch = [], busy = false, importBusy = false, loaded = false;
-let displayedTimer;
+let displayedTimer, precedingTime = 0;
 
 function shiftDay(day, offset) {
   const d = new Date(day + "T12:00");
@@ -43,13 +50,13 @@ function showMessage(id, message) {
 }
 function normalize(raw, now = Date.now()) {
   const name = typeof raw?.name === "string" ? raw.name.trim() : "";
-  const { id, startedAt, endedAt } = raw || {};
+  const { id, startedAt, endedAt, seriesId } = raw || {};
   if (typeof id !== "string" || !idPattern.test(id) || !name || name.length > 180) throw Error("Проверьте название занятия");
   if (!Number.isSafeInteger(startedAt) || startedAt <= 0 || startedAt > now) throw Error("Укажите время начала в прошлом");
   if (endedAt !== null && (!Number.isSafeInteger(endedAt) || endedAt <= startedAt || endedAt > now)) {
     throw Error("Время окончания должно быть позже начала и уже наступить");
   }
-  return { id, name, startedAt, endedAt };
+  return { id, name, startedAt, endedAt, ...(typeof seriesId === "string" && idPattern.test(seriesId) ? { seriesId } : {}) };
 }
 
 async function save(record) {
@@ -78,16 +85,37 @@ function inRange(record, start, end, now) {
   return Math.max(0, Math.min(record.endedAt ?? now, end) - Math.max(record.startedAt, start));
 }
 
-function renderTimer(current) {
+function earlierTime(record) {
+  if (!record?.seriesId) return 0;
+  let ms = 0;
+  for (const part of records.values()) {
+    if (part.id !== record.id && part.endedAt !== null && (part.id === record.seriesId || part.seriesId === record.seriesId)) {
+      ms += part.endedAt - part.startedAt;
+    }
+  }
+  return ms;
+}
+
+function tick() {
+  if (!displayedTimer) return;
+  const time = elapsed(precedingTime + Date.now() - displayedTimer.startedAt);
+  $("timer").textContent = time;
+  if ($("quick-dialog").open) $("quick-elapsed").textContent = time;
+}
+
+function renderTimer(current, latest) {
   displayedTimer = current;
+  precedingTime = earlierTime(current);
   $("activity-title").textContent = current?.name || "Чем сейчас занят?";
   $("timer").hidden = !current;
-  $("timer").textContent = current ? elapsed(Date.now() - current.startedAt) : "";
-  $("started").textContent = current ? `С ${clock.format(current.startedAt)}` : "";
+  if (current) tick(); else $("timer").textContent = "";
+  $("started").textContent = current ? `${current.seriesId ? "Этот отрезок с" : "С"} ${clock.format(current.startedAt)}` : "";
   $("running-info").hidden = !current;
   $("start").textContent = current ? "Следующее" : "Старт";
   $("activity").placeholder = current ? "Следующее занятие" : "Например, чтение книги";
   $("stop").hidden = !current;
+  $("continue-row").hidden = !!current || !latest;
+  $("continue-name").textContent = latest?.name || "";
   const names = [...new Set(recent().filter(r => r.endedAt !== null && r.name !== current?.name).map(r => r.name))].slice(0, 5);
   $("recents").innerHTML = names.map(name => `<button class="hub-btn hub-btn--sm hub-btn--quiet" type="button" data-recent="${esc(name)}" title="${esc(name)}">${esc(name)}</button>`).join("");
   $("recents").hidden = !names.length;
@@ -104,67 +132,121 @@ function renderJournal() {
     return `<li><button class="log-row" type="button" data-record="${esc(r.id)}"><span><strong>${esc(r.name)}</strong><small>${from} — ${until}</small></span><span class="duration">${esc(duration(inRange(r, start, end, now)))}</span></button></li>`;
   }).join("");
 }
-function range() {
-  const d = startOfDay(statsDate);
-  if (period === "month") d.setDate(1);
-  if (period === "week") d.setDate(d.getDate() - (d.getDay() + 6) % 7);
-  d.setHours(0, 0, 0, 0);
-  const end = new Date(d);
-  if (period === "month") end.setMonth(end.getMonth() + 1);
-  else end.setDate(end.getDate() + (period === "week" ? 7 : 1));
-  end.setHours(0, 0, 0, 0);
-  return [d, end];
-}
-function renderStats() {
-  const [start, end] = range(), now = Date.now(), groups = new Map();
-  let count = 0, total = 0;
-  for (const record of records.values()) {
-    const ms = inRange(record, +start, +end, now);
-    if (!ms) continue;
-    total += ms;
-    count++;
-    groups.set(record.name, (groups.get(record.name) || 0) + ms);
-  }
-  $("period-label").textContent = period === "day" ? dateFormat.format(start) : `${shortDate.format(start)} — ${dateFormat.format(new Date(+end - 1))}`;
-  $("stats-total").textContent = duration(total);
-  $("stats-count").textContent = count;
-  $("stats-empty").hidden = !!count;
-  $("stats-groups").innerHTML = [...groups].sort((a, b) => b[1] - a[1]).map(([name, ms]) => `<li><div class="stat-line"><span>${esc(name)}</span><b>${esc(duration(ms))} · ${Math.round(100 * ms / total)}%</b></div><progress value="${ms}" max="${total}" aria-label="${esc(name)}"></progress></li>`).join("");
-}
 function card(current) {
   const start = +startOfDay(today()), end = +startOfDay(shiftDay(today(), 1)), now = Date.now();
   const tracked = [...records.values()].reduce((ms, r) => ms + inRange(r, start, end, now), 0);
-  void hub.today.set({ main: current?.name || (tracked ? `Сегодня: ${duration(tracked)}` : "Таймер свободен"), note: current ? `Идёт ${duration(now - current.startedAt)} · с ${clock.format(current.startedAt)}` : "", action: { label: "Открыть", open: "journal" } }).catch(console.error);
+  const note = current ? `${current.seriesId ? "Всего" : "Идёт"} ${duration(earlierTime(current) + now - current.startedAt)}` : "";
+  void hub.today.set({ main: current?.name || (tracked ? `Сегодня: ${duration(tracked)}` : "Таймер свободен"), note, action: { label: "Открыть", open: "journal" } }).catch(console.error);
 }
 function render() {
-  const current = active();
-  renderTimer(current);
-  if (tab === "journal") renderJournal(); else renderStats();
+  const current = active(), latest = lastActivity();
+  renderTimer(current, latest);
+  renderJournal();
+  if ($("quick-dialog").open) renderQuick(current, latest);
   card(current);
 }
-function chooseTab(value) {
-  tab = value;
-  $("journal").hidden = value !== "journal";
-  $("stats").hidden = value !== "stats";
-  document.querySelectorAll("[data-tab]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.tab === value)));
-  render();
-}
 
+async function finish(record, now = Date.now()) {
+  if (record) await save({ ...record, endedAt: Math.max(now, record.startedAt + 1) });
+}
+async function begin(name, resume) {
+  const now = Date.now(), previous = active();
+  const record = normalize({ id: newId(), name, startedAt: now, endedAt: null, seriesId: resume?.seriesId || resume?.id }, now);
+  if (previous?.name === record.name) return;
+  await finish(previous, now);
+  await save(record);
+  selected = today();
+}
 $("timer-form").onsubmit = event => {
   event.preventDefault();
   void run(async () => {
-    const now = Date.now(), previous = active();
-    const record = normalize({ id: newId(), name: $("activity").value, startedAt: now, endedAt: null }, now);
-    if (previous) await save({ ...previous, endedAt: Math.max(now, previous.startedAt + 1) });
-    await save(record);
+    await begin($("activity").value);
     $("activity").value = "";
-    selected = today();
   }, "timer-error");
 };
-$("stop").onclick = () => void run(async () => {
-  const record = active();
-  if (record) await save({ ...record, endedAt: Math.max(Date.now(), record.startedAt + 1) });
-}, "timer-error");
+$("stop").onclick = () => void run(() => finish(active()), "timer-error");
+
+function resume(errorId, close = false) {
+  void run(async () => {
+    const previous = lastActivity();
+    if (active() || !previous) return;
+    await begin(previous.name, previous);
+    if (close) $("quick-dialog").close();
+  }, errorId);
+}
+$("continue").onclick = () => resume("timer-error");
+$("quick-continue").onclick = () => resume("quick-error", true);
+$("quick-pause").onclick = () => void run(() => finish(active()), "quick-error");
+
+function readPins(value) {
+  return Array.isArray(value) ? value.filter(name => typeof name === "string" && name.trim() && name.length <= 180) : [];
+}
+async function savePins(next) {
+  await hub.data.set(pinsKey, next);
+  pinned = next;
+}
+function sameName(a, b) { return a.toLocaleLowerCase("ru") === b?.toLocaleLowerCase("ru"); }
+function renderQuick(current, latest) {
+  const shown = current || latest;
+  $("quick-name").textContent = shown?.name || "Таймер свободен";
+  $("quick-elapsed").textContent = shown ? elapsed(earlierTime(shown) + (shown.endedAt ?? Date.now()) - shown.startedAt) : "";
+  $("quick-pause").hidden = !current;
+  $("quick-continue").hidden = !!current || !latest;
+  $("pins-empty").hidden = !!pinned.length;
+  const list = $("pinned");
+  list.innerHTML = pinned.map((name, index) => {
+    const running = sameName(name, current?.name);
+    return `<li data-active="${running}"><button type="button" class="quick-choice" data-quick-start="${index}"><i data-icon="${running ? "timer" : "play"}"></i><span>${esc(name)}</span></button>
+      <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" data-quick-remove="${index}" aria-label="Открепить ${esc(name)}" title="Открепить"><i data-icon="x"></i></button></li>`;
+  }).join("");
+  H.icons(list);
+}
+function openQuick() {
+  if (document.querySelector("dialog[open]")) return;
+  const current = active(), latest = lastActivity();
+  const suggestion = current?.name || latest?.name;
+  $("pin-name").value = suggestion && !pinned.some(name => sameName(name, suggestion)) ? suggestion : "";
+  showMessage("quick-error", "");
+  renderQuick(current, latest);
+  $("quick-dialog").showModal();
+  ($("pinned").querySelector("button") || $("quick-dialog").querySelector("button:not([hidden])"))?.focus();
+}
+$("quick").onclick = openQuick;
+$("pin-form").onsubmit = event => {
+  event.preventDefault();
+  void run(async () => {
+    const input = $("pin-name"), name = input.value.trim();
+    if (!name || pinned.some(existing => sameName(existing, name))) throw Error("Это занятие уже закреплено или название пустое");
+    await savePins([...pinned, name]);
+    input.value = "";
+  }, "quick-error");
+};
+$("pinned").onclick = event => {
+  const button = event.target.closest("button");
+  if (!button) return;
+  if (button.hasAttribute("data-quick-remove")) {
+    const index = Number(button.dataset.quickRemove);
+    void run(() => savePins(pinned.filter((_, i) => i !== index)), "quick-error");
+  }
+  if (button.hasAttribute("data-quick-start")) {
+    const name = pinned[Number(button.dataset.quickStart)];
+    void run(async () => {
+      const previous = lastActivity();
+      const resume = !active() && sameName(name, previous?.name) ? previous : undefined;
+      await begin(name, resume);
+      $("quick-dialog").close();
+    }, "quick-error");
+  }
+};
+$("quick-dialog").addEventListener("keydown", event => {
+  if (!["ArrowDown", "ArrowUp"].includes(event.key) || event.target === $("pin-name")) return;
+  const choices = [...$("pinned").querySelectorAll(".quick-choice")];
+  if (!choices.length) return;
+  event.preventDefault();
+  const found = choices.indexOf(document.activeElement);
+  const next = found < 0 ? (event.key === "ArrowDown" ? 0 : choices.length - 1) : (found + (event.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length;
+  choices[next].focus();
+});
 
 function edit(record, correction = false) {
   if ($("record-dialog").open) return;
@@ -190,7 +272,7 @@ $("record-form").onsubmit = event => {
   void run(async () => {
     verifyEditing();
     const f = $("record-form").elements;
-    const record = normalize({ id: editing?.id ?? newId(), name: f.name.value, startedAt: +new Date(f.startedAt.value), endedAt: +new Date(f.endedAt.value) });
+    const record = normalize({ id: editing?.id ?? newId(), name: f.name.value, startedAt: +new Date(f.startedAt.value), endedAt: +new Date(f.endedAt.value), seriesId: editing?.seriesId });
     await save(record);
     selected = dateKey(new Date(record.startedAt));
     $("record-dialog").close();
@@ -208,27 +290,12 @@ $("add").onclick = () => edit();
 $("journal-date").onchange = e => { if (e.target.value) { selected = e.target.value; renderJournal(); } };
 $("previous-day").onclick = () => { selected = shiftDay(selected, -1); renderJournal(); };
 $("next-day").onclick = () => { selected = shiftDay(selected, 1); renderJournal(); };
-function shiftPeriod(offset) {
-  const [start] = range();
-  if (period === "month") start.setMonth(start.getMonth() + offset);
-  else start.setDate(start.getDate() + offset * (period === "week" ? 7 : 1));
-  statsDate = dateKey(start);
-  renderStats();
-}
-$("stats-prev").onclick = () => shiftPeriod(-1);
-$("stats-next").onclick = () => shiftPeriod(1);
 document.addEventListener("click", e => {
   const button = e.target.closest("button");
   if (!button) return;
   const d = button.dataset;
-  if (d.tab) chooseTab(d.tab);
   if (d.record && records.has(d.record)) edit(records.get(d.record));
   if (d.recent) { $("activity").value = d.recent; $("timer-form").requestSubmit(); }
-  if (d.period) {
-    period = d.period;
-    document.querySelectorAll("[data-period]").forEach(el => el.setAttribute("aria-pressed", String(el === button)));
-    renderStats();
-  }
   if (button.hasAttribute("data-close") && !busy && !importBusy) button.closest("dialog").close();
 });
 
@@ -245,7 +312,7 @@ async function prepareImport(file) {
       const startedAt = Number(raw?.startedAt), endedAt = live ? null : Number(raw?.endedAt);
       if (raw?.deletedAt) { skipped++; return; }
       const id = raw?.id || `old-${startedAt}-${endedAt ?? "active"}`;
-      const entry = normalize({ id, name: raw?.name, startedAt, endedAt });
+      const entry = normalize({ id, name: raw?.name, startedAt, endedAt, seriesId: raw?.seriesId });
       if (records.has(id) || accepted.has(id)) { duplicates++; return; }
       accepted.set(id, entry);
     } catch { skipped++; }
@@ -285,6 +352,7 @@ $("apply-import").onclick = async () => {
 };
 $("import-dialog").addEventListener("cancel", e => { if (importBusy) e.preventDefault(); });
 $("record-dialog").addEventListener("cancel", e => { if (busy) e.preventDefault(); });
+$("quick-dialog").addEventListener("cancel", e => { if (busy) e.preventDefault(); });
 $("export").onclick = () => {
   const entries = recent().filter(r => r.endedAt !== null);
   const current = active() || null;
@@ -305,6 +373,7 @@ const ready = (async () => {
   for (const storageKey of await hub.data.keys(prefix)) {
     applyRecord(storageKey, hub.data.peek(storageKey));
   }
+  pinned = readPins(hub.data.peek(pinsKey));
   loaded = true;
   H.icons(document.body);
   render();
@@ -318,14 +387,21 @@ hub.data.watch(prefix, async (changes, { source }) => {
   }
   render();
 });
-hub.today.onAction(() => { selected = today(); chooseTab("journal"); });
+hub.data.watch(pinsKey, async (_, { source }) => {
+  if (source !== "external") return;
+  await ready;
+  pinned = readPins(hub.data.peek(pinsKey));
+  if ($("quick-dialog").open) renderQuick(active(), lastActivity());
+});
+hub.today.onAction(() => { selected = today(); render(); });
 hub.apps.onOpen(async action => {
   await ready;
+  if (action.open === "quick") { openQuick(); return; }
   const record = action.open === "record" && records.get(action.id);
-  if (record) { selected = dateKey(new Date(record.startedAt)); chooseTab("journal"); edit(record); }
+  if (record) { selected = dateKey(new Date(record.startedAt)); render(); edit(record); }
 });
 hub.on("app.visibility", visible => { if (visible && loaded) render(); });
 setInterval(() => {
-  if (hub.visible && displayedTimer) $("timer").textContent = elapsed(Date.now() - displayedTimer.startedAt);
+  if (hub.visible) tick();
 }, 1000);
 setInterval(() => { if (loaded) card(active()); }, 60000);

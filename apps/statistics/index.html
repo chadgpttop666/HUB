@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Статистика</title>
+  <link rel="stylesheet" href="statistics.css">
+</head>
+<body>
+<main class="statistics">
+  <h1 class="hub-page-title">Статистика</h1>
+  <p class="hub-label">Хронос</p>
+  <section id="stats">
+    <div class="journal-heading">
+      <h2 class="hub-section-title">Распределение времени</h2>
+      <div class="hub-segmented" aria-label="Период статистики">
+        <button type="button" data-period="day">День</button>
+        <button type="button" data-period="week" aria-pressed="true">Неделя</button>
+        <button type="button" data-period="month">Месяц</button>
+      </div>
+    </div>
+    <div class="period-nav">
+      <button id="stats-prev" type="button" class="hub-btn hub-btn--sm hub-btn--icon hub-btn--quiet" aria-label="Предыдущий период"><i data-icon="chevron-left"></i></button>
+      <span class="hub-muted" id="period-label"></span>
+      <button id="stats-next" type="button" class="hub-btn hub-btn--sm hub-btn--icon hub-btn--quiet" aria-label="Следующий период"><i data-icon="chevron-right"></i></button>
+    </div>
+    <dl class="stats-summary">
+      <div><dt>Всего записано</dt><dd id="stats-total">0 мин</dd></div>
+      <div><dt>Записей</dt><dd id="stats-count">0</dd></div>
+    </dl>
+    <p id="stats-empty" class="chronos-empty hub-muted" hidden>В этом периоде пока нет записей.</p>
+    <ul id="stats-groups" class="stats-groups"></ul>
+  </section>
+  <p id="stats-error" class="hub-hint hub-hint--error" role="status" hidden></p>
+</main>
+<script src="statistics.js"></script>
+</body>
+</html>

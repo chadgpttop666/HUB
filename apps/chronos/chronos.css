@@ -1,38 +1,57 @@
 body { padding: clamp(14px, 3vw, 36px); }
 [hidden] { display: none !important; }
 .chronos { width: min(100%, 56rem); margin-inline: auto; display: grid; gap: var(--space-4); }
-.chronos-header, .chronos-actions, .journal-heading, .timer-heading, .timer-form {
+.chronos-header, .chronos-actions, .journal-heading, .timer-heading, .timer-form, .journal-controls, .continue-row {
   display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2);
 }
 .chronos-header, .journal-heading, .timer-heading { justify-content: space-between; }
-.chronos-tabs { justify-self: start; }
-.timer-panel { display: grid; gap: var(--space-3); padding: clamp(16px, 3vw, 28px); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-strong); }
+.timer-panel { display: grid; gap: var(--space-3); padding: clamp(16px, 3vw, 28px); border: 1px solid var(--line-soft); border-radius: var(--radius-xl); background: var(--surface-strong); }
 .timer-heading h2 { font: 500 clamp(1.35rem, 3.2vw, 2rem)/1.15 var(--font-heading); margin: 0; overflow-wrap: anywhere; min-width: 0; }
 #timer { font-size: clamp(1.6rem, 5vw, 2.45rem); font-variant-numeric: tabular-nums; color: var(--accent); line-height: 1.15; }
 .timer-form input { flex: 1 1 13rem; min-width: 0; }
 #recents .hub-btn { max-width: 14rem; display: inline-block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-#journal, #stats { display: grid; gap: var(--space-3); }
+#journal { display: grid; gap: var(--space-3); }
 .journal-heading { margin-top: var(--space-3); }
 .journal-heading .hub-section-title { margin: 0; }
+.journal-controls { min-width: 0; }
+.day-nav { display: grid; grid-template-columns: auto minmax(0, 10rem) auto; gap: var(--space-1); align-items: center; min-width: 0; }
+.day-nav .hub-btn { width: var(--control-md); height: var(--control-md); padding: 0; }
+.day-nav .hub-input { min-width: 0; font-variant-numeric: tabular-nums; }
+.continue-row span { overflow-wrap: anywhere; min-width: 0; }
 .chronos-empty { margin: 0; padding: var(--space-5); text-align: center; border: 1px dashed var(--line); border-radius: var(--radius); }
-.chronos-log, .stats-groups { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--space-2); }
+.chronos-log, .quick-list { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--space-2); }
 .log-row { width: 100%; padding: var(--space-3); display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); align-items: center; font: inherit; color: var(--text); text-align: start; cursor: pointer; border: 1px solid var(--line-soft); border-radius: var(--radius); background: var(--surface); }
 .log-row:hover { border-color: var(--accent); }
-.log-row strong, .stat-line span { overflow-wrap: anywhere; }
+.log-row strong { overflow-wrap: anywhere; }
 .log-row small { display: block; color: var(--text-muted); margin-top: 3px; }
 .log-row .duration { font-variant-numeric: tabular-nums; color: var(--accent); }
-.stats-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); margin: 0; }
-.stats-summary div, .stats-groups li { padding: var(--space-3); background: var(--surface); border-radius: var(--radius); border: 1px solid var(--line-soft); }
-.stats-summary dt { color: var(--text-muted); }
-.stats-summary dd { margin: 0; font-size: clamp(1.25rem, 4vw, 1.7rem); font-variant-numeric: tabular-nums; }
-.stat-line { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-1); }
-.stat-line b { white-space: nowrap; font-size: var(--font-size-sm); }
-.stats-groups progress { width: 100%; height: 7px; accent-color: var(--accent); }
 .chronos-dialog { width: min(30rem, calc(100% - 24px)); max-height: calc(100% - 24px); overflow: auto; }
 .chronos-dialog form { display: grid; gap: var(--space-3); }
 .chronos-dialog input { width: 100%; min-width: 0; }
+.quick-dialog[open], .quick-pins { display: grid; gap: var(--space-3); }
+.quick-header, .quick-header h2, .quick-timer { display: flex; gap: var(--space-2); align-items: center; }
+.quick-header { justify-content: space-between; }
+.quick-header h2 { margin: 0; font-size: clamp(1.04rem, 4vw, 1.3rem); }
+.quick-header h2 .hub-icon { color: var(--accent); }
+.quick-timer { padding: var(--space-3); border-radius: var(--radius-xl); border: 1px solid var(--line-soft); background: var(--surface); flex-wrap: wrap; }
+.quick-clock { display: grid; place-items: center; width: var(--control-lg); aspect-ratio: 1; border-radius: 50%; color: var(--accent); background: var(--accent-soft); }
+.quick-current { flex: 1; min-width: 6rem; display: grid; overflow-wrap: anywhere; }
+.quick-current output { color: var(--accent); font-variant-numeric: tabular-nums; font-size: var(--font-size-lg); }
+.quick-pins h3, .quick-pins p, .quick-dialog > p { margin: 0; }
+.quick-list { max-height: min(36vh, 18rem); overflow: auto; }
+.quick-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; gap: var(--space-1); padding: var(--space-1); border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line-soft); }
+.quick-list li[data-active="true"] { border-color: var(--accent); }
+.quick-choice { display: flex; align-items: center; gap: var(--space-3); min-height: var(--control-md); border-radius: var(--radius-md); border: 0; background: transparent; padding: var(--space-1) var(--space-2); color: var(--text); font: inherit; text-align: start; cursor: pointer; min-width: 0; }
+.quick-choice:hover { background: var(--accent-soft); }
+.quick-choice .hub-icon { color: var(--accent); flex: none; }
+.quick-choice span { overflow-wrap: anywhere; }
+.quick-list .hub-btn { align-self: center; }
+.quick-dialog .pin-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); }
 @media (max-width: 480px) {
   .chronos-header h1 { font-size: 1.45rem; }
   .timer-form input { flex-basis: 100%; }
   .timer-form .hub-btn { flex: 1; }
+  .journal-controls { gap: var(--space-1); }
+  .day-nav { grid-template-columns: auto minmax(0, 8rem) auto; }
+  .quick-dialog { padding: var(--space-4); }
 }

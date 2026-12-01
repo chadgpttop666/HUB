@@ -482,9 +482,7 @@ pub fn run() {
             #[cfg(desktop)]
             {
                 app.handle().plugin(tauri_plugin_global_shortcut::Builder::new().build())?;
-                if let Err(e) = desktop::register_saved_capture(app.handle()) {
-                    eprintln!("[хаб] системное сочетание не зарегистрировано: {e}");
-                }
+                desktop::register_saved_shortcuts(app.handle());
                 if let Err(e) = desktop::tray(app.handle()) {
                     eprintln!("[хаб] значок в трее не появился: {e}");
                 }
@@ -559,6 +557,8 @@ pub fn run() {
             desktop::desktop_prefs,
             #[cfg(desktop)]
             desktop::desktop_capture_shortcut,
+            #[cfg(desktop)]
+            desktop::desktop_chronos_shortcut,
             #[cfg(desktop)]
             desktop::desktop_set
         ])
