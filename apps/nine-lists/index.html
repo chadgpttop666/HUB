@@ -14,11 +14,16 @@
     <button class="hub-btn hub-btn--sm lists-trash" id="trash" type="button" aria-pressed="false"><i data-icon="trash-2"></i>Мусор</button>
   </header>
   <nav class="lists-nav" aria-label="Списки" id="tabs"></nav>
+  <div class="lists-search" role="search">
+    <i data-icon="search" aria-hidden="true"></i>
+    <input class="hub-input" id="lists-search" type="search" placeholder="Поиск по спискам" aria-label="Поиск по спискам" aria-controls="records">
+    <button class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" id="search-clear" type="button" aria-label="Очистить поиск" hidden><i data-icon="x"></i></button>
+  </div>
   <section class="lists-section" aria-labelledby="list-title">
     <header class="lists-header">
       <div>
         <h2 class="hub-section-title" id="list-title">Бэклог</h2>
-        <p class="hub-muted" id="list-description"></p>
+        <p class="hub-muted" id="list-description" aria-live="polite"></p>
       </div>
       <button class="hub-btn hub-btn--primary hub-btn--sm" id="add" type="button"><i data-icon="plus"></i>Добавить</button>
     </header>

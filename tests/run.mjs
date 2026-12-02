@@ -1755,6 +1755,16 @@ await test("9 списков: направления разбора, кален�
     await row(texts[2]).waitFor();
     await app.getByRole("button", { name: "Заметки", exact: true }).click();
     await row(texts[4]).getByRole("button", { name: "идея.txt" }).waitFor();
+    const search = app.getByRole("searchbox", { name: "Поиск по спискам" });
+    await search.fill("РАЗМЕРЫ");
+    await row(texts[1]).getByText("Проекты", { exact: true }).waitFor();
+    await search.fill("конспект ИДЕЯ.ТХТ");
+    await app.getByText("Ничего не найдено").waitFor();
+    await search.fill("конспект ИДЕЯ.TXT");
+    await row(texts[4]).getByText("Заметки", { exact: true }).waitFor();
+    eq(await app.locator(".lists-record").count(), 1);
+    await app.getByRole("button", { name: "Очистить поиск" }).click();
+    await app.getByRole("heading", { name: "Заметки", exact: true }).waitFor();
     eq(await phone.evaluate(async () => Object.values((await window.__hubShell.core.dump("calendar")).json).find(event => event.title === "Встреча")?.time), "15:00");
 
     const discarded = await addThought("Черновик #вернуть", "черновик.txt");

@@ -18,6 +18,8 @@ const date = new Intl.DateTimeFormat("ru", { dateStyle: "medium", timeStyle: "sh
 const newId = () => crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
 let selected = "backlog", editing = null, saving = false, receivingTrash = 0, trashLoading = false;
 let trash = [];
+const search = $("lists-search"), clearSearch = $("search-clear");
+const normalizeSearch = value => String(value ?? "").normalize("NFC").toLocaleLowerCase("ru").replaceAll("ё", "е");
 const form = $("edit-form"), fields = form.elements, editor = $("editor"), confirmSave = form.querySelector('[type="submit"]');
 
 $("tabs").innerHTML = Object.entries(lists).map(([id, list]) => `<button class="hub-btn hub-btn--sm" type="button" data-list="${id}" aria-pressed="false"><i data-icon="${list.icon}"></i>${list.title}<span aria-hidden="true"></span></button>`).join("");
@@ -41,13 +43,13 @@ function details(entry) {
   const visible = pairs.filter(([, value]) => value);
   return visible.length ? `<dl class="lists-details">${visible.map(([label, value]) => `<dt>${label}</dt><dd>${esc(value)}</dd>`).join("")}</dl>` : "";
 }
-function recordHTML(entry) {
+function recordHTML(entry, searching) {
   const files = entry.attachments || [];
   const timestamp = localTime(isTrash() ? entry.trashedAt : entry.list === "done" ? entry.completedAt : entry.created);
   const title = entry.text || files[0]?.name || "";
   return `<li class="lists-record" data-id="${esc(entry.id)}">
     <p class="lists-text">${esc(title)}</p>
-    <div class="lists-meta">${timestamp ? `<time>${timestamp}</time>` : ""}${(entry.tags || []).map(tag => `<span class="hub-tag">#${esc(tag)}</span>`).join("")}</div>
+    <div class="lists-meta">${searching && lists[entry.list] ? `<span class="hub-tag lists-source">${lists[entry.list].title}</span>` : ""}${timestamp ? `<time>${timestamp}</time>` : ""}${(entry.tags || []).map(tag => `<span class="hub-tag">#${esc(tag)}</span>`).join("")}</div>
     ${details(entry)}
     ${files.length ? `<ul class="lists-files" aria-label="Вложения">${files.map((file, index) => `<li><button class="hub-btn hub-btn--quiet hub-btn--sm" type="button" data-file="${index}" title="Скачать ${esc(file.name)}">${H.icon("paperclip")}${esc(file.name)}</button></li>`).join("")}</ul>` : ""}
     <div class="lists-actions">${isTrash()
@@ -57,29 +59,41 @@ function recordHTML(entry) {
     </div>
   </li>`;
 }
+function matchesSearch(entry, words) {
+  const values = [entry.text, entry.who, entry.outcome, entry.nextStep, lists[entry.list]?.title,
+    ...(entry.tags || []), ...(entry.attachments || []).map(file => file.name)];
+  const text = normalizeSearch(values.join(" "));
+  return words.every(word => text.includes(word));
+}
+
 function render() {
   const current = isTrash() ? trashList : lists[selected];
-  const counts = {};
-  const rows = [];
+  const words = normalizeSearch(search.value).trim().split(/\s+/).filter(Boolean), searching = words.length > 0;
+  const counts = {}, rows = [];
   for (const entry of records.values()) {
     counts[entry.list] = (counts[entry.list] || 0) + 1;
-    if (entry.list === selected) rows.push(entry);
+    if (!isTrash() && (searching ? matchesSearch(entry, words) : entry.list === selected)) rows.push(entry);
   }
-  if (isTrash()) rows.push(...trash);
-  const orderedBy = isTrash() ? "trashedAt" : selected === "done" ? "completedAt" : "created";
-  rows.sort((a, b) => String(b[orderedBy] || b.created || "").localeCompare(String(a[orderedBy] || a.created || "")));
+  if (isTrash()) rows.push(...(searching ? trash.filter(entry => matchesSearch(entry, words)) : trash));
+  const orderDate = entry => (isTrash() ? entry.trashedAt : entry.list === "done" ? entry.completedAt : entry.created) || entry.created || "";
+  rows.sort((a, b) => String(orderDate(b)).localeCompare(String(orderDate(a))));
   for (const button of $("tabs").querySelectorAll("[data-list]")) {
-    button.setAttribute("aria-pressed", String(button.dataset.list === selected));
+    button.setAttribute("aria-pressed", String(!searching && button.dataset.list === selected));
     button.querySelector("span").textContent = counts[button.dataset.list] || "";
   }
   $("trash").setAttribute("aria-pressed", String(isTrash()));
-  $("list-title").textContent = current.title;
-  $("list-description").textContent = current.description;
-  $("add").hidden = isTrash() || selected === "done";
+  search.placeholder = isTrash() ? "Поиск в мусоре" : "Поиск по спискам";
+  search.setAttribute("aria-label", search.placeholder);
+  clearSearch.hidden = !search.value;
+  $("list-title").textContent = searching ? "Результаты поиска" : current.title;
+  $("list-description").textContent = searching
+    ? `${rows.length} ${H.plural(rows.length, ["совпадение", "совпадения", "совпадений"])}${isTrash() ? " в мусоре" : " по всем спискам"}`
+    : current.description;
+  $("add").hidden = searching || isTrash() || selected === "done";
   $("empty").hidden = !!rows.length || (isTrash() && trashLoading);
-  $("empty-title").textContent = current.empty;
-  $("empty-icon").innerHTML = H.icon(current.icon);
-  $("records").innerHTML = rows.map(recordHTML).join("");
+  $("empty-title").textContent = searching ? "Ничего не найдено" : current.empty;
+  $("empty-icon").innerHTML = H.icon(searching ? "search" : current.icon);
+  $("records").innerHTML = rows.map(entry => recordHTML(entry, searching)).join("");
   H.icons($("records"));
 }
 
@@ -100,6 +114,7 @@ function select(id) {
   if (id !== "trash" && !Object.hasOwn(lists, id)) return;
   if (isTrash() && id !== "trash") { trash = []; receivingTrash++; }
   selected = id;
+  search.value = "";
   message("status");
   if (isTrash()) void refreshTrash();
   render();
@@ -131,6 +146,8 @@ async function save(entry) {
   render();
 }
 
+search.addEventListener("input", render);
+clearSearch.addEventListener("click", () => { search.value = ""; render(); search.focus(); });
 $("tabs").addEventListener("click", event => select(event.target.closest("[data-list]")?.dataset.list));
 $("trash").onclick = () => select("trash");
 $("add").onclick = () => edit(null);
@@ -155,7 +172,7 @@ form.onsubmit = async event => {
     }
     await save(next);
     editor.close();
-    select(next.list);
+    if (!search.value.trim()) select(next.list);
   } catch (error) { message("edit-error", errorText(error)); }
   finally { saving = confirmSave.disabled = false; }
 };
