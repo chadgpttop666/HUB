@@ -189,11 +189,25 @@ try {
     await phone.until(async id => window.__hubShell.state.trashItems.some(item => item.id === id),
       30000, "мусор получен", ids.discarded);
     assert(await phone.js(async id => !window.__hubShell.state.visibleItems().some(item => item.id === id), ids.discarded), "мусор не отображается во входящих");
-    assert(await phone.js(async id => window.__hubShell.state.setTrashed(id, false), ids.discarded), "запись восстановлена");
+    const restoredAt = await phone.js(async id => {
+      const start = Date.now();
+      if (!await window.__hubShell.state.setTrashed(id, false)) throw new Error("Запись не восстановлена");
+      return start;
+    }, ids.discarded);
     await phone.js(async () => window.__hubShell.core.syncNow());
+    await phone.until(async at => {
+      const status = await window.__hubShell.core.syncStatus();
+      return status.lastSent?.at >= at && status.pending === 0;
+    }, 40000, "телефон отправил восстановленную запись", restoredAt);
     await pc.js(async () => window.__hubShell.core.syncNow());
     await pc.until(async id => window.__hubShell.state.visibleItems().some(item => item.id === id && item.text === "Мусор с ПК"),
-      30000, "на ПК вернулась та же запись", ids.discarded);
+      40000, "на ПК вернулась та же запись", ids.discarded).catch(async error => {
+      const status = await pc.js(async id => ({
+        item: await window.__hubShell.core.get("hub", `inbox/${id}`),
+        conflicts: window.__hubShell.state.conflicts.filter(conflict => conflict.key === `inbox/${id}`),
+      }), ids.discarded);
+      throw new Error(`${error.message}: ${JSON.stringify(status)}`);
+    });
   });
 
   await test("ПК: отдельное окно Хроноса запускает занятие и обновляет главное окно", async () => {
