@@ -654,6 +654,35 @@
     });
   }
 
+  /* Локальные формы работают в iframe без allow-forms: обработчики получают событие,
+     а отправка данных по адресу формы остаётся запрещённой. */
+  function submitLocal(form, button) {
+    if (!form.noValidate && !button?.formNoValidate && !form.reportValidity()) return;
+    if (!form.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter: button || null }))) return;
+    if ((button?.getAttribute("formmethod") || form.method) === "dialog") {
+      form.closest("dialog[open]")?.close(button?.value || "");
+    }
+  }
+  HTMLFormElement.prototype.requestSubmit = function (button) { submitLocal(this, button); };
+  document.addEventListener("click", function (event) {
+    if (event.defaultPrevented) return;
+    var button = event.target.closest?.("button, input");
+    if (button?.form && !button.disabled && (button.type === "submit" || button.type === "image")) {
+      event.preventDefault();
+      submitLocal(button.form, button);
+    }
+  });
+  document.addEventListener("keydown", function (event) {
+    var input = event.target;
+    if (event.defaultPrevented || event.isComposing || event.key !== "Enter" ||
+      !(input instanceof HTMLInputElement) || !input.form ||
+      !/^(text|search|email|password|url|tel|number|date|time)$/.test(input.type)) return;
+    var button = Array.from(input.form.elements).find(el => el.type === "submit");
+    event.preventDefault();
+    if (button && !button.disabled) button.click();
+    else if (!button) submitLocal(input.form, null);
+  });
+
   /* ───────── активность — для автозамка хаба ───────── */
   var lastPing = 0;
   function ping() { var t = Date.now(); if (t - lastPing > 20000) { lastPing = t; send("activity", {}); } }
