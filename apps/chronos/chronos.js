@@ -141,10 +141,24 @@ function render() {
   const current = active(), latest = lastActivity();
   displayedTimer = current;
   precedingTime = earlierTime(current);
+  updatePhoneWidget(current, precedingTime);
   renderTimer(current, latest);
   renderJournal();
   card(current);
   if (quick.open) renderQuick(current, latest);
+}
+
+let widgetState = "", widgetWrites = Promise.resolve();
+function updatePhoneWidget(current, precedingMs) {
+  if (!hub.chronos) return;
+  const timer = current ? { startedAt: current.startedAt, precedingMs } : null;
+  const signature = JSON.stringify(timer);
+  if (signature === widgetState) return;
+  widgetState = signature;
+  widgetWrites = widgetWrites.then(() => hub.chronos.widget(timer)).catch(error => {
+    if (widgetState === signature) widgetState = "";
+    console.warn("Не удалось обновить виджет Хроноса", error);
+  });
 }
 
 async function finish(record, now = Date.now()) {

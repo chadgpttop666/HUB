@@ -55,7 +55,7 @@ function toast(text, opts) { return H.toast(text, opts); }
 state.onError = e => toast(`Не сохранилось: ${e.message || e}`, { tone: "danger", icon: "circle-alert", timeout: 8000 });
 
 /* ───────── темы ───────── */
-const THEME_IDS = ["forest", "mist", "solid"];
+const THEME_IDS = ["forest", "forest-evening", "mist", "solid"];
 async function loadThemes() {
   themes = [];
   for (const id of THEME_IDS) {
@@ -66,9 +66,22 @@ async function loadThemes() {
 }
 const cached = k => { try { return localStorage.getItem(k); } catch { return null; } };
 const allThemes = () => (unlocked ? themes.concat(state.themes || []) : themes);
+const manualThemeId = () => unlocked ? state.settings.theme : cached("hub:theme-manual") || cached("hub:theme");
+const validThemeTime = value => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
+function themeSchedule() {
+  if (unlocked) return state.settings.themeSchedules?.[manualThemeId()];
+  try { return JSON.parse(cached("hub:theme-schedule")); } catch { return null; }
+}
 function currentTheme() {
-  const id = unlocked ? state.settings.theme : cached("hub:theme");
-  const t = allThemes().find(x => x.id === id);
+  const all = allThemes(), id = manualThemeId(), schedule = themeSchedule();
+  if (schedule && validThemeTime(schedule.start) && validThemeTime(schedule.end) && schedule.start !== schedule.end) {
+    const now = new Date();
+    const hour = String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
+    const inRange = schedule.start < schedule.end ? hour >= schedule.start && hour < schedule.end : hour >= schedule.start || hour < schedule.end;
+    const alternate = inRange && all.find(theme => theme.id === schedule.theme);
+    if (alternate) return alternate;
+  }
+  const t = all.find(x => x.id === id);
   if (t) return t;
   // своя тема до входа недоступна (её фото зашифровано) — встроенная той же основы
   const base = cached("hub:theme-base");
@@ -86,7 +99,8 @@ async function loadCustomPhotos() {
 // url() внутри переменной разрешается относительно hub.css, где она используется, поэтому адрес — абсолютный
 const themePhoto = t => {
   if (t.custom) return customPhotos.has(t.id) ? `url('${customPhotos.get(t.id)}')` : "none";
-  return t.photo ? `url('${new URL(`hub/themes/${t.id}/${t.photo}`, location.href).href}')` : "none";
+  const source = themes.find(theme => theme.id === t.photoTheme) || t;
+  return source.photo ? `url('${new URL(`hub/themes/${source.id}/${source.photo}`, location.href).href}')` : "none";
 };
 function themePayload() { const t = currentTheme(); return { id: t.id, name: t.name, base: t.base, tokens: t.tokens || {} }; }
 let appliedTokens = {}, appliedTheme;
@@ -115,6 +129,7 @@ function applyTheme() {
   if (appliedTheme !== next) {
     appliedTheme = next;
     html.dataset.theme = t.base || "dark";
+    html.dataset.activeTheme = t.id;
     const tokens = t.tokens || {};
     for (const k of Object.keys(appliedTokens)) if (!(k in tokens)) html.style.removeProperty(`--${k}`);
     for (const [k, v] of Object.entries(tokens)) if (appliedTokens[k] !== v) html.style.setProperty(`--${k}`, v);
@@ -125,13 +140,25 @@ function applyTheme() {
     if (host) host.broadcastTheme();
   }
   try {
+    localStorage.setItem("hub:theme", t.id); localStorage.setItem("hub:theme-base", t.base);
     if (unlocked) {
-      localStorage.setItem("hub:theme", t.id); localStorage.setItem("hub:theme-base", t.base);
+      localStorage.setItem("hub:theme-manual", manualThemeId());
+      localStorage.setItem("hub:theme-schedule", JSON.stringify(themeSchedule() || null));
       localStorage.setItem("hub:greeting", t.greeting || "auto");
       if (typeof state.settings.name === "string") localStorage.setItem("hub:name", state.settings.name);
     }
   } catch { /* ничего */ }
 }
+function refreshScheduledTheme() {
+  if (!themes.length) return;
+  const active = currentTheme();
+  if (html.dataset.activeTheme === active.id) return;
+  applyTheme();
+  const status = $("#theme-schedule-status");
+  if (status) status.textContent = `Сейчас действует «${active.name}».`;
+}
+window.addEventListener("focus", refreshScheduledTheme);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshScheduledTheme(); });
 
 /* ───────── экраны ───────── */
 function showScreen(name) {
@@ -706,7 +733,8 @@ function renderSettings() {
   const el = $("#settings");
   const syncPanel = $("#settings-sync");
   const keepConnection = !syncStatus.configured && !!syncPanel?.querySelector("#gc-id");
-  const cur = currentTheme();
+  const cur = allThemes().find(t => t.id === manualThemeId()) || currentTheme();
+  const schedule = themeSchedule();
   const apps = appsInOrder();
   const openGroups = [...el.querySelectorAll(".shell-shortcut-group")].map(group => group.open);
   el.innerHTML = `
@@ -731,6 +759,19 @@ function renderSettings() {
         <button class="hub-theme hub-theme--new" type="button" data-act="theme-new"><i data-icon="image-plus" class="hub-icon--lg"></i><span>Новая тема</span><span class="hub-theme__meta">фото или сплошной цвет</span></button>
       </div>
       <button class="hub-btn hub-btn--sm" type="button" data-act="theme-copy"><i data-icon="copy"></i>Настроить копию выбранной темы</button>
+      <form class="shell-theme-schedule" id="theme-schedule">
+        <h3 class="hub-label">Тема по времени</h3>
+        <div class="shell-form-row">
+          <label class="hub-field"><span class="hub-label">Тема на этот период</span><select class="hub-input" name="alternate">
+            <option value="">Выключено</option>
+            ${allThemes().filter(t => t.id !== cur.id).map(t => `<option value="${esc(t.id)}"${schedule?.theme === t.id ? " selected" : ""}>${esc(t.name)}</option>`).join("")}
+          </select></label>
+          <label class="hub-field"><span class="hub-label">С</span><input class="hub-input" type="time" name="start" value="${esc(schedule?.start || "18:00")}" required></label>
+          <label class="hub-field"><span class="hub-label">До</span><input class="hub-input" type="time" name="end" value="${esc(schedule?.end || "07:00")}" required></label>
+          <button class="hub-btn hub-btn--sm" type="submit">Сохранить расписание темы</button>
+        </div>
+        <p class="hub-hint" id="theme-schedule-status" role="status">Сейчас действует «${esc(currentTheme().name)}». Время берётся с этого устройства.</p>
+      </form>
       ${(state.themes || []).length ? `<div class="hub-btn-row" style="margin-top:var(--space-3)">${state.themes.map(t => `<button class="hub-btn hub-btn--sm" type="button" data-theme-edit="${esc(t.id)}"><i data-icon="pencil"></i>Изменить «${esc(t.name)}»</button><button class="hub-btn hub-btn--sm hub-btn--quiet" type="button" data-theme-remove="${esc(t.id)}"><i data-icon="trash-2"></i>Удалить</button>`).join("")}</div>` : ""}
       ${aiGuide("theme")}
     </section>
@@ -779,6 +820,19 @@ function renderSettings() {
     if (button) editShortcut(button.dataset.shortcut, saveShortcut);
   });
   H.icons(el);
+  $("#theme-schedule").onsubmit = event => {
+    event.preventDefault();
+    const { alternate, start, end } = Object.fromEntries(new FormData(event.currentTarget));
+    if (alternate && (!validThemeTime(start) || !validThemeTime(end) || start === end)) {
+      $("#theme-schedule-status").textContent = "Укажите разное время начала и окончания.";
+      return;
+    }
+    const schedules = { ...state.settings.themeSchedules };
+    if (alternate) schedules[cur.id] = { theme: alternate, start, end };
+    else delete schedules[cur.id];
+    state.setSetting("themeSchedules", schedules);
+    toast("Расписание темы сохранено", { icon: "check" });
+  };
   const nm = $("#set-name");
   nm.addEventListener("change", () => { if (nm.value.trim() === userName()) return; state.setSetting("name", nm.value.trim()); applyTheme(); renderHello(); toast("Сохранено", { icon: "check" }); });
   const syncSlot = $("#settings-sync");
@@ -947,7 +1001,7 @@ document.addEventListener("click", e => {
   else if (d.act === "install-folder") pickAndInstall("folder", installCtx());
   else if (d.act === "install-zip") pickAndInstall("zip", installCtx());
   else if (d.act === "theme-new") themeEditor(themeCtx());
-  else if (d.act === "theme-copy") editTheme(currentTheme(), true);
+  else if (d.act === "theme-copy") editTheme(allThemes().find(t => t.id === manualThemeId()) || currentTheme(), true);
   else if (d.act === "ai-app" || d.act === "ai-theme") showAiPrompt(d.act.slice(3), toast);
 });
 document.addEventListener("click", async e => {
@@ -962,6 +1016,7 @@ document.addEventListener("click", async e => {
     await core.removeTheme(id);
     if (customPhotos.has(id)) { URL.revokeObjectURL(customPhotos.get(id)); customPhotos.delete(id); }
     await state.load();
+    applyTheme();
     if (view.name === "settings") renderSettings();
     toast("Тема удалена", { icon: "trash-2" });
   }
@@ -970,10 +1025,11 @@ async function editTheme(theme, copy = false) {
   if (!theme) return;
   let photo;
   try {
-    if (theme.photo) {
+    if (theme.photo || theme.photoTheme) {
       if (theme.custom) photo = await core.get("hub", `themes/${theme.id}/photo`);
       else {
-        const res = await fetch(`hub/themes/${theme.id}/${theme.photo}`);
+        const source = themes.find(t => t.id === theme.photoTheme) || theme;
+        const res = await fetch(`hub/themes/${source.id}/${source.photo}`);
         if (res.ok) photo = await res.blob();
       }
       if (!(photo instanceof Blob)) throw new Error("Фото ещё не загрузилось");
@@ -1068,6 +1124,7 @@ state.addEventListener("change", e => {
 /* отложенные возвращаются, приветствие и дата меняются */
 let lastSnoozeCheck = Date.now();
 setInterval(() => {
+  refreshScheduledTheme();
   const now = Date.now();
   const back = state.items.some(i => i.snoozeUntil && Date.parse(i.snoozeUntil) > lastSnoozeCheck && Date.parse(i.snoozeUntil) <= now);
   lastSnoozeCheck = now;
@@ -1161,6 +1218,17 @@ core.onDataChanged(async ({ namespaces = [], keys = {} } = {}) => {
 
 /* ───────── запуск ───────── */
 let platform = "pc", wired = false;
+let checkingWidget = false;
+async function openChronosFromWidget() {
+  if (!inTauri || platform !== "phone" || !unlocked || checkingWidget || !host?.apps.has("chronos")) return;
+  checkingWidget = true;
+  try {
+    if (await core.chronosWidgetTakeOpen() && unlocked) openApp("chronos", { open: "quick" }, "app.open");
+  } catch { /* виджет доступен в Android */ }
+  finally { checkingWidget = false; }
+}
+window.addEventListener("focus", openChronosFromWidget);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) void openChronosFromWidget(); });
 async function start() {
   watchSecrets();
   core.onHotkey(handleHotkey);
@@ -1225,6 +1293,7 @@ async function enterHub() {
   phoneCapture();
   document.querySelector(".hub-backdrop").setAttribute("data-scene", "open");
   go("today");
+  void openChronosFromWidget();
 }
 start().catch(e => {
   console.error(e);

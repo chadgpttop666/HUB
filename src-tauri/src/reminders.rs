@@ -50,6 +50,58 @@ struct Scheduled {
 struct Reminder {
     at: u64,
     kind: Kind,
+    #[serde(default)]
+    minutes: u64,
+}
+
+#[cfg(any(windows, target_os = "android", test))]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Repeat {
+    kind: String,
+    time_zone: String,
+    until: Option<jiff::civil::Date>,
+    #[serde(default)]
+    skip: Vec<jiff::civil::Date>,
+}
+
+#[cfg(any(windows, target_os = "android", test))]
+fn occurrences(id: &str, event: &serde_json::Value, reminder: Reminder, now: u64) -> Option<Vec<Scheduled>> {
+    use jiff::{civil::{Date, DateTime, Time}, tz::TimeZone, Timestamp};
+    let rule = Repeat::deserialize(event.get("repeat")?).ok()?;
+    let start: Date = event.get("date")?.as_str()?.parse().ok()?;
+    let time: Time = event.get("time")?.as_str()?.parse().ok()?;
+    let tz = TimeZone::get(&rule.time_zone).ok()?;
+    let look_ahead = 60 * 86_400_000;
+    let lead = reminder.minutes.min(10080) * 60_000;
+    let min = now.saturating_sub(3_600_000);
+    let max = now.saturating_add(look_ahead);
+    let local_date = |at: u64| Timestamp::from_millisecond(at as i64).ok().map(|t| t.to_zoned(tz.clone()).date());
+    let mut day = local_date(min + lead)?.max(start);
+    let last = local_date(max + lead)?;
+    let last = last.min(rule.until.unwrap_or(last));
+    let mut entries = Vec::new();
+    while day <= last {
+        let matches = match rule.kind.as_str() {
+            "daily" => true,
+            "weekdays" => day.weekday().to_monday_zero_offset() < 5,
+            "weekly" => day.weekday() == start.weekday(),
+            "monthly" => day.day() == start.day(),
+            "yearly" => day.day() == start.day() && day.month() == start.month(),
+            _ => return None,
+        };
+        if matches && !rule.skip.contains(&day) {
+            let wall_time = DateTime::from_parts(day, time);
+            if let Ok(instant) = wall_time.to_zoned(tz.clone()) {
+                let at = (instant.timestamp().as_millisecond().max(0) as u64).saturating_sub(lead);
+                if instant.datetime() == wall_time && (min..=max).contains(&at) {
+                    entries.push(Scheduled { id: format!("{id}:{day}"), at, kind: reminder.kind });
+                }
+            }
+        }
+        day = day.tomorrow().ok()?;
+    }
+    Some(entries)
 }
 
 #[cfg(any(windows, target_os = "android", test))]
@@ -66,13 +118,16 @@ fn schedule(store: &Store, now: u64) -> Result<Vec<Scheduled>, String> {
             return None;
         }
         let reminder = Reminder::deserialize(raw).ok()?;
+        if !app && event.get("repeat").is_some() {
+            return occurrences(id, &event, reminder, now);
+        }
         // Сохраняем оригинал ненадолго для повтора после «Отложить».
         if reminder.at < now.saturating_sub(3_600_000) || reminder.at > 32_503_680_000_000 {
             return None;
         }
         let id = if app { format!("app:{id}") } else { id.to_owned() };
-        Some(Scheduled { id, at: reminder.at, kind: reminder.kind })
-    }).collect::<Vec<_>>();
+        Some(vec![Scheduled { id, at: reminder.at, kind: reminder.kind }])
+    }).flatten().collect::<Vec<_>>();
     entries.sort_by(|a, b| a.at.cmp(&b.at).then(a.id.cmp(&b.id)));
     entries.truncate(MAX_REMINDERS);
     Ok(entries)
@@ -133,14 +188,17 @@ pub fn start(app: AppHandle) {
     std::thread::spawn(move || {
         let mut entries = Vec::new();
         let mut previously_open = false;
+        let mut last_schedule = 0;
         #[cfg(windows)]
         let mut desktop = windows::Desktop::default();
         loop {
             let store = app.state::<Store>();
             let open = store.is_open();
             let dirty = app.state::<Reminders>().0.swap(false, Ordering::AcqRel);
-            if open && (dirty || !previously_open) {
-                match schedule(&store, now_ms()) {
+            let now = now_ms();
+            if open && (dirty || !previously_open || now.abs_diff(last_schedule) >= 3_600_000) {
+                last_schedule = now;
+                match schedule(&store, now) {
                     Ok(next) if next != entries || !previously_open => {
                         #[cfg(windows)]
                         {
@@ -289,5 +347,25 @@ mod tests {
         assert!(!serde_json::to_string(&items).unwrap().contains("Личный"));
         store.remove("hub", "app-reminders/one").unwrap();
         assert_eq!(schedule(&store, 10_000).unwrap(), vec![items[0].clone()]);
+    }
+
+    #[test]
+    fn recurring_reminders_follow_the_series_zone_and_skip_dates() {
+        let epoch = |s: &str| s.parse::<jiff::Timestamp>().unwrap().as_millisecond() as u64;
+        let mut event = json!({
+            "date": "2026-03-22", "time": "09:00",
+            "repeat": { "kind": "weekly", "timeZone": "Europe/Berlin", "until": "2026-04-05", "skip": ["2026-04-05"] }
+        });
+        let list = |event: &serde_json::Value| occurrences("series", event, Reminder {
+            at: 0, minutes: 15, kind: Kind::Normal,
+        }, epoch("2026-03-22T06:00:00Z")).unwrap();
+        let entries = list(&event);
+        assert_eq!(entries.iter().map(|e| e.at).collect::<Vec<_>>(), [
+            epoch("2026-03-22T07:45:00Z"),
+            epoch("2026-03-29T06:45:00Z"),
+        ]);
+        assert_ne!(entries[0].id, entries[1].id);
+        event["repeat"]["skip"] = json!([]);
+        assert_eq!(list(&event).len(), 3);
     }
 }

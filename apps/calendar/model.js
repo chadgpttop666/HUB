@@ -18,6 +18,23 @@ const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 const levels = { silent: "Тихое", normal: "Обычное", alarm: "Будильник" };
 const colors = { study: "Учёба", work: "Работа", personal: "Личное" };
+const repeatKinds = { daily: "Каждый день", weekdays: "По будням", weekly: "Каждую неделю", monthly: "Каждый месяц", yearly: "Каждый год" };
+const validColor = color => typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color);
+
+function occursOn(event, date) {
+  const { repeat } = event;
+  if (!repeat) return event.date === date;
+  if (date < event.date || (repeat.until && date > repeat.until) || repeat.skip?.includes(date)) return false;
+  const day = parseIso(date), weekday = day.getDay();
+  switch (repeat.kind) {
+    case "daily": return true;
+    case "weekdays": return weekday >= 1 && weekday <= 5;
+    case "weekly": return weekday === parseIso(event.date).getDay();
+    case "monthly": return date.slice(8) === event.date.slice(8);
+    case "yearly": return date.slice(5) === event.date.slice(5);
+    default: return event.date === date;
+  }
+}
 
 const MONTHS = ["январ", "феврал", "март", "апрел", "ма", "июн", "июл", "август", "сентябр", "октябр", "ноябр", "декабр"];
 const WEEK = { "понедельник": 1, "вторник": 2, "сред": 3, "четверг": 4, "пятниц": 5, "суббот": 6, "воскресень": 0 };
@@ -66,6 +83,17 @@ function normalize(raw) {
     throw Error("Укажите время окончания позже начала в тот же день");
   }
   if (!Object.hasOwn(colors, e.category)) throw Error("Укажите категорию study, work или personal");
+  if (raw.color) {
+    if (!validColor(raw.color)) throw Error("Выберите цвет занятия");
+    e.color = raw.color.toLowerCase();
+  }
+  if (raw.repeat) {
+    const { kind, until = "", skip = [], timeZone = zone } = raw.repeat;
+    if (!e.date || !Object.hasOwn(repeatKinds, kind)) throw Error("Укажите дату начала и правило повтора");
+    if (until && (!validDate(until) || until < e.date)) throw Error("Дата окончания должна быть не раньше начала");
+    if (typeof timeZone !== "string" || timeZone.length > 64 || !Array.isArray(skip) || !skip.every(validDate)) throw Error("Проверьте параметры повтора");
+    e.repeat = { kind, ...(until ? { until } : {}), timeZone, ...(skip.length ? { skip: [...new Set(skip)] } : {}) };
+  }
   if (raw.reminder != null) {
     const { kind, minutes } = raw.reminder;
     if (!Object.hasOwn(levels, kind) || !Number.isInteger(minutes) || minutes < 0 || minutes > 10080) throw Error("Проверьте уровень и время напоминания");
@@ -158,17 +186,17 @@ function previewImport(text, events, allowedUpdates) {
     const title = typeof raw?.title === "string" ? raw.title.slice(0, 180) : `Строка ${index + 1}`;
     try {
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw Error("Ожидалось событие");
-      const event = normalize(raw);
-      if (!event.date) throw Error("Уточните дату перед добавлением");
       const id = raw.id ?? "";
       if (typeof id !== "string" || id && (!allowedUpdates.has(id) || !events.has(id) || updated.has(id))) throw Error("Выберите исходную запись для обновления");
       const before = id ? events.get(id) : null;
+      const event = normalize({ color: before?.color, repeat: before?.repeat, ...raw });
+      if (!event.date) throw Error("Уточните дату перед добавлением");
       const sig = signature(event);
       if (signatures.has(sig) && signatures.get(sig) !== id) return { title, event, error: "Такое событие уже есть" };
       const time = interval(event);
       const overlaps = time && [...available.values()].some(other => {
         const overlap = interval(other);
-        return other.id !== id && other.date === event.date && overlap && time[0] < overlap[1] && time[1] > overlap[0];
+        return other.id !== id && occursOn(other, event.date) && overlap && time[0] < overlap[1] && time[1] > overlap[0];
       });
       if (id) {
         updated.add(id);

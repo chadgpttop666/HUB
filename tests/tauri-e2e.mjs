@@ -162,6 +162,36 @@ try {
     }, 40000, "ПК получил автоматически", t1);
   });
 
+  await test("Новый ключ восстановления доходит до Drive и второго устройства", async () => {
+    const readKeys = dir => JSON.parse(readFileSync(join(dir, "keys.json"), "utf8"));
+    const old = readKeys(pc.dataDir);
+    const time = await pc.js(async password => {
+      const start = Date.now();
+      const code = await window.__hubShell.core.rotateRecovery(password);
+      if (!/^(?:[0-9A-Z]{4}-){7}[0-9A-Z]{4}$/.test(code)) throw new Error("Неверный формат ключа");
+      return start;
+    }, PW);
+    const next = readKeys(pc.dataDir);
+    assert(next.byRecovery.ct !== old.byRecovery.ct, "новая обёртка ключа");
+    assert(next.byPassword.ct === old.byPassword.ct, "пароль остался прежним");
+    await pc.js(async () => window.__hubShell.core.syncNow());
+    await pc.until(async time => {
+      const state = await window.__hubShell.core.syncStatus();
+      return state.lastSent?.at >= time && state.pending === 0;
+    }, 40000, "обновление отправлено", time);
+    const waitForKey = async (dir, label) => {
+      const deadline = Date.now() + 40000;
+      while (readKeys(dir).byRecovery.ct !== next.byRecovery.ct) {
+        if (Date.now() >= deadline) throw new Error("Новый ключ не появился " + label);
+        await sleep(500);
+      }
+    };
+    await waitForKey(join(W, "drive"), "на Drive");
+    await phone.js(async () => window.__hubShell.core.syncNow());
+    await waitForKey(phone.dataDir, "на другом устройстве");
+    assert(readKeys(phone.dataDir).byPassword.ct === old.byPassword.ct, "пароль второго устройства сохранён");
+  });
+
   await test("ПК: отдельное окно Хроноса запускает занятие и обновляет главное окно", async () => {
     const main = await pc.currentWindow();
     const before = await pc.windows();

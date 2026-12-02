@@ -16,6 +16,8 @@ pub mod sync;
 pub mod store;
 #[cfg(target_os = "android")]
 mod system_bars;
+#[cfg(target_os = "android")]
+mod chronos_widget;
 mod updates;
 #[cfg(windows)]
 mod windows_icon;
@@ -448,7 +450,7 @@ pub fn run() {
     }
 
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(updates::android_plugin()).plugin(system_bars::plugin()).plugin(reminders::android_plugin()).plugin(branding::plugin());
+    let builder = builder.plugin(updates::android_plugin()).plugin(system_bars::plugin()).plugin(reminders::android_plugin()).plugin(branding::plugin()).plugin(chronos_widget::plugin());
 
     builder
         .manage(updates::Updates::default())
@@ -520,6 +522,10 @@ pub fn run() {
             branding::set_launcher_icon,
             #[cfg(target_os = "android")]
             system_bars::set_system_bar_color,
+            #[cfg(target_os = "android")]
+            chronos_widget::chronos_widget_set,
+            #[cfg(target_os = "android")]
+            chronos_widget::chronos_widget_take_open,
             updates::update_check,
             updates::update_install,
             #[cfg(desktop)]
@@ -540,6 +546,7 @@ pub fn run() {
             hubsvc::unlock,
             hubsvc::password_matches,
             hubsvc::unlock_with_recovery,
+            hubsvc::rotate_recovery,
             hubsvc::change_password,
             hubsvc::lock,
             hubsvc::sync_status,

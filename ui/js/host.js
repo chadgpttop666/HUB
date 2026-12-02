@@ -321,6 +321,11 @@ export class AppHost {
     try {
       switch (m.method) {
         case "data.get": reply(await core.get(id, String(p.key))); break;
+        case "chronos.widget":
+          if (id !== "chronos" || this.apps.get(id)?.source !== "builtin") throw new Error("Доступно встроенному Хроносу");
+          await core.chronosWidgetSet?.(p.timer);
+          reply(true);
+          break;
         case "data.watch": f.watching = true; reply(true); break;
         case "data.refresh": if (f.watching) void this.refreshData(id, [String(p.key)]); break;
         case "data.seen": {

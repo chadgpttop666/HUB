@@ -22,12 +22,12 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--focus); o
 .timeline { list-style: none; display: grid; gap: var(--space-3); padding: 0; margin: 0; }
 .timeline > li { display: grid; grid-template-columns: 3.2rem 1rem minmax(0, 1fr); align-items: stretch; min-width: 0; }
 .timeline > li > time { align-self: start; margin-top: var(--space-3); color: var(--text-muted); font-size: var(--font-size-sm); font-variant-numeric: tabular-nums; }
-.timeline-track { position: relative; display: flex; justify-content: center; color: var(--event-mark, var(--accent)); }
+.timeline-track { position: relative; display: flex; justify-content: center; color: var(--event-color, var(--event-mark, var(--accent))); }
 .timeline-track::before { content: ""; position: absolute; top: 0; bottom: calc(-1 * var(--space-3)); width: 1px; background: var(--line); }
 .timeline li:last-child .timeline-track::before { bottom: var(--space-3); }
 .timeline-track::after { content: ""; position: relative; top: calc(var(--space-3) + 0.46rem); width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .event-button { min-width: 0; text-align: start; cursor: pointer; color: var(--text); font: inherit; border: 1px solid var(--line-soft); border-radius: var(--radius); background: var(--surface-strong); }
-.event-button:hover { border-color: var(--event-mark, var(--accent)); }
+.event-button:hover { border-color: var(--event-color, var(--event-mark, var(--accent))); }
 [data-category="study"] { --event-mark: color-mix(in srgb, var(--success) 70%, var(--accent)); }
 [data-category="work"] { --event-mark: color-mix(in srgb, var(--danger) 55%, var(--success)); }
 [data-category="personal"] { --event-mark: var(--success); }
@@ -37,6 +37,8 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--focus); o
 #activity-error { margin: 0; }
 .timeline .event-button { padding: var(--space-3); display: grid; gap: var(--space-1); }
 .timeline .event-button[data-level="alarm"] { border-inline-start: 4px solid var(--accent); }
+.timeline li[style*="--event-color"] .event-button,
+.week-all-day .event-button[style*="--event-color"] { border-inline-start: 4px solid var(--event-color); }
 .timeline .hub-row__title { overflow-wrap: anywhere; }
 .timeline .event-meta { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); font-size: var(--font-size-sm); color: var(--text-muted); }
 .timeline .event-reminder { display: inline-flex; align-items: center; gap: var(--space-1); }
@@ -59,7 +61,7 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--focus); o
 .week-hours time { display: block; height: var(--hour); padding: 3px 5px; color: var(--text-muted); text-align: end; font-size: var(--font-size-xs); font-variant-numeric: tabular-nums; }
 .week-column, .week-hours { background-image: repeating-linear-gradient(to bottom, var(--line-soft) 0 1px, transparent 1px var(--hour)); }
 .week-column[data-current] { background-color: var(--accent-soft); }
-.week-event { position: absolute; display: flex; flex-direction: column; justify-content: flex-start; overflow: hidden; padding: 3px 5px; background: color-mix(in srgb, var(--event-mark) 30%, var(--bg)); border-color: color-mix(in srgb, var(--event-mark) 55%, var(--line)); border-radius: var(--radius-sm); }
+.week-event { position: absolute; display: flex; flex-direction: column; justify-content: flex-start; overflow: hidden; padding: 3px 5px; background: color-mix(in srgb, var(--event-color, var(--event-mark)) 30%, var(--bg)); border-color: color-mix(in srgb, var(--event-color, var(--event-mark)) 55%, var(--line)); border-radius: var(--radius-sm); }
 .week-event .event-name { display: block; font-size: var(--font-size-xs); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
 .week-event .event-time { display: block; font-size: var(--font-size-xs); color: var(--text-muted); white-space: nowrap; }
 .week-event .hub-icon { width: 13px; height: 13px; vertical-align: middle; margin-inline-end: 3px; }
@@ -71,6 +73,10 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--focus); o
 .calendar-dialog .hub-dialog__actions { margin-top: var(--space-2); }
 .calendar-dialog :is(input, select, textarea) { width: 100%; min-width: 0; }
 .form-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+.event-color-picker { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.calendar-dialog .event-color-picker input { width: auto; }
+.calendar-dialog .event-color-picker input[type="color"] { width: 3rem; padding: 3px; }
+.event-meta .hub-icon { width: 15px; height: 15px; vertical-align: middle; margin-inline-end: 4px; }
 .import-file { position: relative; cursor: pointer; }
 .import-file input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 .import-file:focus-within { outline: 2px solid var(--focus); }

@@ -29,6 +29,14 @@ const BACKGROUND_SYNC_MS: u64 = 5 * 60 * 1000;
 const QUIET_AFTER_EDIT_MS: u64 = 2000;
 const MIN_RESUME_CHECK_MS: u64 = 5000;
 const RETRY_MS: u64 = 60 * 1000;
+const RECOVERY_UPDATE: &str = "security/recovery";
+const RECOVERY_UPLOADED: &str = "device/recovery-uploaded";
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct RecoveryUpdate {
+    hub_id: String,
+    wrap: crypto::Wrapped,
+}
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -136,9 +144,19 @@ impl Hub {
         serde_json::from_slice(&fs::read(self.keys_path()).ok()?).ok()
     }
     fn write_keys(&self, kf: &KeyFile) -> Result<(), String> {
-        let tmp = self.keys_path().with_extension("tmp");
-        fs::write(&tmp, serde_json::to_vec_pretty(kf).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        fs::rename(&tmp, self.keys_path()).map_err(|e| e.to_string())
+        crate::store::write_atomic(&self.keys_path(), &serde_json::to_vec_pretty(kf).map_err(|e| e.to_string())?)
+    }
+
+    fn apply_recovery_update(&self, store: &Store) -> Result<Option<RecoveryUpdate>, String> {
+        let Some(value) = store.get_json("hub", RECOVERY_UPDATE)? else { return Ok(None); };
+        let change: RecoveryUpdate = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        let mut keys = self.read_keys().ok_or("Локальный файл ключей не читается")?;
+        if change.hub_id != keys.id { return Ok(None); }
+        if keys.by_recovery != change.wrap {
+            keys.by_recovery = change.wrap.clone();
+            self.write_keys(&keys)?;
+        }
+        Ok(Some(change))
     }
     /// Номер этого устройства (известен, когда хаб открыт); иначе — «pc»/«phone».
     pub fn device(&self) -> String {
@@ -193,6 +211,7 @@ impl Hub {
         };
         let folders: BTreeMap<String, LocalFolder> = sync::load_sealed(&dir.join("folders.json"), key)?;
         let mut rt = self.rt();
+        self.apply_recovery_update(store)?;
         rt.generation += 1;
         rt.device = state.device.clone();
         rt.keys_pending = state.key_upload_pending;
@@ -349,14 +368,26 @@ impl Hub {
             }
             exchange?;
 
-            let key_target = {
+            let (key_target, keys_pending, recovery) = {
                 let rt = self.rt();
                 if rt.generation != generation { return Ok(()); }
-                rt.keys_pending.then(|| rt.target.clone()).flatten()
+                let change = self.apply_recovery_update(&store).map_err(SyncError::msg)?;
+                let uploaded = store.get_json("hub", RECOVERY_UPLOADED).map_err(SyncError::msg)?
+                    .and_then(|value| serde_json::from_value::<RecoveryUpdate>(value).ok());
+                let recovery = change.filter(|change| Some(change) != uploaded.as_ref());
+                (rt.target.clone(), rt.keys_pending, recovery)
             };
-            if let Some(target) = key_target {
+            if let Some(target) = key_target.filter(|_| keys_pending || recovery.is_some()) {
                 self.phase(app, generation, &st, "keys", String::new())?;
-                let kf = self.read_keys().ok_or_else(|| SyncError::msg("Локальный файл ключей не читается"))?;
+                let local = self.read_keys().ok_or_else(|| SyncError::msg("Локальный файл ключей не читается"))?;
+                let mut kf = local.clone();
+                if !keys_pending {
+                    if let Some(remote) = remote_keys(&target).map_err(SyncError::msg)? {
+                        if remote.id != local.id { return Err(SyncError::msg("На Drive находится другой хаб")); }
+                        kf = remote;
+                    }
+                    kf.by_recovery = recovery.as_ref().expect("ожидается новый ключ").wrap.clone();
+                }
                 let base = Rclone::base(&target).map_err(SyncError::msg)?;
                 let json = serde_json::to_vec_pretty(&kf).map_err(|e| SyncError::msg(e.to_string()))?;
                 let o = base.run(&["rcat", &rclone::base_path(&target, "keys.json")], Some(&json));
@@ -364,8 +395,13 @@ impl Hub {
                 let mut rt = self.rt();
                 if rt.generation == generation {
                     // Если одновременно сменили пароль, следующий проход должен загрузить новый файл.
-                    rt.keys_pending = self.read_keys().and_then(|current| serde_json::to_vec_pretty(&current).ok()).as_deref() != Some(json.as_slice());
-                    st.key_upload_pending = rt.keys_pending;
+                    if keys_pending {
+                        rt.keys_pending = self.read_keys().and_then(|current| serde_json::to_vec_pretty(&current).ok()).as_deref() != Some(json.as_slice());
+                        st.key_upload_pending = rt.keys_pending;
+                    }
+                    if let Some(change) = recovery.filter(|change| change.wrap == kf.by_recovery) {
+                        store.set_json_quiet("hub", RECOVERY_UPLOADED, &json!(change)).map_err(SyncError::msg)?;
+                    }
                 }
             }
 
@@ -573,12 +609,38 @@ pub async fn change_password(hub: State<'_, Hub>, store: State<'_, Store>, old_p
     let kf = hub.read_keys().ok_or("Хаб ещё не настроен")?;
     check_password(&new_password)?;
     let key = crypto::unlock_password(&kf, &old_password).map_err(|_| "Старый пароль неверный".to_string())?;
-    let kf2 = crypto::change_password(&kf, &key, &new_password)?;
-    hub.write_keys(&kf2)?;
+    let mut next = crypto::change_password(&kf, &key, &new_password)?;
+    let mut rt = hub.rt();
+    let current = hub.read_keys().ok_or("Локальный файл ключей не читается")?;
+    if current.id != kf.id || current.by_password != kf.by_password { return Err("Пароль уже изменился".into()); }
+    next.by_recovery = current.by_recovery;
+    hub.write_keys(&next)?;
     let _ = store;
-    hub.rt().keys_pending = true;
+    rt.keys_pending = true;
     hub.poke();
     Ok(())
+}
+
+#[tauri::command]
+pub async fn rotate_recovery(hub: State<'_, Hub>, store: State<'_, Store>, password: String) -> Result<String, String> {
+    store.data_key()?;
+    let original = hub.read_keys().ok_or("Хаб ещё не настроен")?;
+    let key = derive_password_key(original.clone(), password).await?;
+    let _local = hub.rt();
+    store.data_key()?;
+    let current = hub.read_keys().ok_or("Локальный файл ключей не читается")?;
+    if current.id != original.id || current.by_password != original.by_password || current.by_recovery != original.by_recovery {
+        return Err("Ключи изменились. Откройте настройки снова".into());
+    }
+    let (keys, code) = crypto::rotate_recovery(&current, &key);
+    let change = RecoveryUpdate { hub_id: keys.id.clone(), wrap: keys.by_recovery.clone() };
+    hub.write_keys(&keys)?;
+    if let Err(error) = store.set_json("hub", RECOVERY_UPDATE, &json!(change)) {
+        hub.write_keys(&current)?;
+        return Err(error);
+    }
+    hub.poke();
+    Ok(code)
 }
 
 #[tauri::command]

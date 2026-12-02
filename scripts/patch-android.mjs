@@ -3,7 +3,7 @@
 //   разрешение пользователь включает сам: Настройки Android → Приложения → Хаб;
 // - библиотеки распаковываются на диск (useLegacyPackaging) — иначе librclone.so нельзя запустить;
 // - системные полосы, вырезы экрана и клавиатура учитываются в HubActivity.
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
 const app = join("src-tauri", "gen", "android", "app");
@@ -70,15 +70,28 @@ if (!m.includes("CalendarAlarmReceiver")) {
     <service android:name="local.hub.mobile.CalendarAlarmService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
   </application>`);
 }
+if (!m.includes('android:name="local.hub.mobile.ChronosWidget"')) {
+  m = m.replace("</application>", `    <receiver android:name="local.hub.mobile.ChronosWidget"
+      android:label="@string/hub_chronos_widget_name" android:exported="false">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+      </intent-filter>
+      <meta-data android:name="android.appwidget.provider" android:resource="@xml/hub_chronos_widget_info" />
+    </receiver>
+  </application>`);
+}
 writeFileSync(manifestPath, m);
 const kotlin = join(sources, "java", "local", "hub", "mobile");
 const xml = join(sources, "res", "xml");
 mkdirSync(kotlin, { recursive: true });
 mkdirSync(xml, { recursive: true });
 rmSync(join(kotlin, "MainActivity.kt"), { force: true });
-for (const name of ["CalendarReminders.kt", "HubActivity.kt", "LauncherIcon.kt", "SystemBars.kt", "UpdateInstaller.kt"]) {
+for (const name of ["CalendarReminders.kt", "ChronosWidget.kt", "HubActivity.kt", "LauncherIcon.kt", "SystemBars.kt", "UpdateInstaller.kt"]) {
   copyFileSync(join("src-tauri", "android", name), join(kotlin, name));
 }
+cpSync(join("src-tauri", "android", "res"), join(sources, "res"), { recursive: true });
 writeFileSync(join(xml, "hub_update_paths.xml"), '<paths><cache-path name="hub_updates" path="hub-updates/" /></paths>\n');
 
 const gradlePath = join(app, "build.gradle.kts");

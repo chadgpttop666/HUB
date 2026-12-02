@@ -12,7 +12,7 @@ const shortDate = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short"
 const narrow = matchMedia("(max-width: 740px)");
 let selected = today(), preference = "", editId = "";
 let layer = "both", activities = [], activityDirty = true, activityLoading = false;
-let editSnapshot;
+let editSnapshot, editOccurrence;
 let lastImport = null, preview = [], importing = false, permission = null, importedReminder = "";
 
 async function save(event) {
@@ -24,7 +24,9 @@ async function remove(event) {
   events.delete(event.id);
 }
 
-const byDay = date => [...events.values()].filter(e => e.date === date).sort((a, b) => (a.time || "99").localeCompare(b.time || "99"));
+const byDay = date => [...events.values()].filter(e => occursOn(e, date))
+  .map(e => e.repeat ? { ...e, date, occurrence: date } : e)
+  .sort((a, b) => (a.time || "99").localeCompare(b.time || "99"));
 function visibleOn(date, now) {
   const plan = layer === "fact" ? [] : byDay(date);
   if (layer === "plan") return plan;
@@ -37,6 +39,7 @@ const view = () => preference || (narrow.matches || hub.platform === "phone" ? "
 const dateLabel = date => cap(fullDate.format(parseIso(date)));
 const eventTimes = e => e.time ? e.time + (e.live ? "–сейчас" : e.endTime ? "–" + e.endTime : "") : "Без времени";
 const reminderIcon = e => e.reminder?.kind === "alarm" ? "alarm-clock" : "bell";
+const colorStyle = e => validColor(e.color) ? `--event-color:${e.color};` : "";
 
 function dayButtons(days, compact) {
   return days.map((d, i) => {
@@ -46,13 +49,13 @@ function dayButtons(days, compact) {
 }
 function eventAttrs(e) {
   if (e.factId) return `type="button" class="event-button" data-activity="${escape(e.factId)}" data-kind="fact"`;
-  return `type="button" class="event-button" data-event="${escape(e.id)}" data-category="${escape(e.category || "personal")}" data-level="${escape(e.reminder?.kind || "")}"`;
+  return `type="button" class="event-button" data-event="${escape(e.id)}" data-occurrence="${escape(e.occurrence || "")}" data-category="${escape(e.category || "personal")}" data-level="${escape(e.reminder?.kind || "")}"`;
 }
 function row(e, past = false) {
-  return `<li class="${past && !e.factId ? "past" : ""}" data-kind="${e.factId ? "fact" : "plan"}" data-category="${escape(e.category || "personal")}" data-level="${escape(e.reminder?.kind || "")}">
+  return `<li class="${past && !e.factId ? "past" : ""}" data-kind="${e.factId ? "fact" : "plan"}" data-category="${escape(e.category || "personal")}" data-level="${escape(e.reminder?.kind || "")}" style="${colorStyle(e)}">
     <time>${escape(e.time || "—")}</time><span class="timeline-track" aria-hidden="true"></span>
     <button ${eventAttrs(e)}><span class="hub-row__title">${escape(e.title)}</span>
-      <span class="event-meta">${e.time ? escape(eventTimes(e)) : ""}${e.factId ? "<span>Факт · Хронос</span>" : ""}${e.reminder ? `<span class="event-reminder"><i data-icon="${reminderIcon(e)}"></i>${escape(levels[e.reminder.kind])}</span>` : ""}</span>
+      <span class="event-meta">${e.time ? escape(eventTimes(e)) : ""}${e.factId ? "<span>Факт · Хронос</span>" : ""}${e.repeat ? `<span><i data-icon="repeat"></i>${escape(repeatKinds[e.repeat.kind])}</span>` : ""}${e.reminder ? `<span class="event-reminder"><i data-icon="${reminderIcon(e)}"></i>${escape(levels[e.reminder.kind])}</span>` : ""}</span>
       ${e.note ? `<span class="hub-row__meta">${escape(e.note)}</span>` : ""}
     </button></li>`;
 }
@@ -86,7 +89,7 @@ function renderWeek(days, date) {
   grid.innerHTML = `<div class="week-board" style="--hour-count:${last - first}">
     <div class="week-days"><span></span>${dayButtons(days, true)}</div>
     ${untimed.some(list => list.length) ? `<div class="week-all-day"><div class="hub-muted">Без времени</div>${untimed.map(list =>
-      `<div>${list.map(e => `<button ${eventAttrs(e)} title="${escape(e.title)}">${escape(e.title)}</button>`).join("")}</div>`).join("")}</div>` : ""}
+      `<div>${list.map(e => `<button ${eventAttrs(e)} style="${colorStyle(e)}" title="${escape(e.title)}">${escape(e.title)}</button>`).join("")}</div>`).join("")}</div>` : ""}
     <div class="week-body"><div class="week-hours">${hours}</div>
     ${days.map((d, i) => {
       const current = iso(d) === today(), minute = mins(hm(new Date()));
@@ -94,10 +97,10 @@ function renderWeek(days, date) {
         blocks[i].map(({ event: e, start, end, lane, lanes }) => {
           const span = 100 / lanes;
           return `<button ${eventAttrs(e).replace('class="event-button"', `class="event-button week-event${end - start < 45 ? " short" : ""}"`)}
-            style="top:calc(var(--hour) * ${(start - first * 60) / 60});height:calc(var(--hour) * ${(end - start) / 60});left:calc(${lane * span}% + 2px);width:calc(${span}% - 4px)"
+            style="${colorStyle(e)}top:calc(var(--hour) * ${(start - first * 60) / 60});height:calc(var(--hour) * ${(end - start) / 60});left:calc(${lane * span}% + 2px);width:calc(${span}% - 4px)"
             title="${escape(eventTimes(e) + " · " + e.title)}" aria-label="${escape(e.title + " · " + eventTimes(e) + (e.factId ? " · Факт, Хронос" : ""))}">
             <span class="event-time">${escape(eventTimes(e))}</span>
-            <span class="event-name">${e.reminder ? `<i data-icon="${reminderIcon(e)}"></i>` : ""}${escape(e.title)}</span>
+            <span class="event-name">${e.reminder ? `<i data-icon="${reminderIcon(e)}"></i>` : e.repeat ? '<i data-icon="repeat"></i>' : ""}${escape(e.title)}</span>
           </button>`;
         }).join("")
       }${current && minute >= first * 60 && minute < last * 60 ? `<span class="week-now" style="top:calc(var(--hour) * ${(minute - first * 60) / 60})"></span>` : ""}</div>`;
@@ -171,7 +174,7 @@ document.addEventListener("click", e => {
     const picker = view() === "day" ? $("day-picker") : $("week-view");
     picker.querySelector(`[data-date="${button.dataset.date}"]`)?.focus();
   }
-  if (button.dataset.event) edit(events.get(button.dataset.event));
+  if (button.dataset.event) edit(events.get(button.dataset.event), button.dataset.occurrence);
   if (button.dataset.activity) hub.apps.open("chronos", { open: "record", id: button.dataset.activity })
     .catch(error => H.toast(error.message, { tone: "danger" }));
   if (button.hasAttribute("data-close")) button.closest("dialog")?.close();
@@ -202,13 +205,29 @@ function updatePermission() {
   $("import-permission").hidden = !needsPermission(importedReminder);
 }
 async function refreshPermission() { permission = await reminderPermission(); updatePermission(); }
-function edit(e) {
+const eventForm = $("event-form").elements;
+$("event-repeat").innerHTML = '<option value="">Не повторять</option>' + Object.entries(repeatKinds).map(([id, name]) => `<option value="${id}">${name}</option>`).join("");
+function updateRepeat() {
+  const repeating = !!eventForm.repeat.value;
+  $("event-until").hidden = !repeating;
+  eventForm.until.disabled = !repeating;
+  const hint = $("event-repeat-hint");
+  hint.hidden = !repeating && !editSnapshot?.repeat;
+  hint.textContent = editSnapshot?.repeat ? `Изменения применяются ко всей серии.${editOccurrence ? " Выбран повтор на " + dateLabel(editOccurrence) + "." : ""}`
+    : eventForm.repeat.value === "monthly" ? "Месяцы без выбранного числа пропускаются." : "Оставьте дату окончания пустой для бессрочного повтора.";
+}
+eventForm.repeat.onchange = updateRepeat;
+eventForm.customColor.onchange = () => { eventForm.color.disabled = !eventForm.customColor.checked; };
+function edit(e, occurrence = "") {
   const fields = $("event-form").elements;
   editId = e?.id || "";
   editSnapshot = e;
-  $("event-title").textContent = e ? "Событие" : "Новое событие";
+  editOccurrence = occurrence;
+  $("event-title").textContent = e?.repeat ? "Серия событий" : e ? "Событие" : "Новое событие";
   $("event-error").textContent = "";
   $("event-delete").hidden = !e;
+  $("event-delete").textContent = e?.repeat ? "Удалить серию" : "Удалить";
+  $("event-skip").hidden = !e?.repeat || !occurrence;
   fields.title.value = e?.title || "";
   fields.date.value = e ? e.date || "" : selected;
   fields.time.value = e?.time || "";
@@ -217,6 +236,13 @@ function edit(e) {
   fields.note.value = e?.note || "";
   fields.reminder.value = e?.reminder?.kind || "";
   fields.minutes.value = e?.reminder?.minutes ?? 0;
+  fields.repeat.value = e?.repeat?.kind || "";
+  fields.until.value = e?.repeat?.until || "";
+  fields.customColor.checked = validColor(e?.color);
+  fields.color.disabled = !fields.customColor.checked;
+  const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
+  fields.color.value = fields.customColor.checked ? e.color : validColor(accent) ? accent : fields.color.value;
+  updateRepeat();
   const attachments = $("event-attachments");
   attachments.hidden = !e?.attachments?.length;
   attachments.innerHTML = (e?.attachments || []).map((file, index) => `<li><button class="hub-btn hub-btn--sm" type="button" data-event-file="${index}">${escape(file.name)}</button></li>`).join("");
@@ -257,15 +283,41 @@ $("event-form").onsubmit = async e => {
   const fields = Object.fromEntries(new FormData(e.target));
   try {
     if (editId && editSnapshot !== events.get(editId)) throw Error("Пришла новая версия. Откройте событие снова");
-    const raw = { ...fields, reminder: fields.reminder ? { kind: fields.reminder, minutes: Number(fields.minutes) } : null };
+    const keepRule = editSnapshot?.repeat?.kind === fields.repeat && editSnapshot?.date === fields.date;
+    const raw = { ...fields, color: fields.customColor ? fields.color : "", repeat: fields.repeat ? {
+      kind: fields.repeat, until: fields.until, ...(keepRule ? { skip: editSnapshot.repeat.skip, timeZone: editSnapshot.repeat.timeZone } : {}),
+    } : null, reminder: fields.reminder ? { kind: fields.reminder, minutes: Number(fields.minutes) } : null };
     const event = { ...events.get(editId), ...normalize(raw), id: editId || uid(), created: events.get(editId)?.created || Date.now(), revised: uid() };
     if (!raw.reminder) delete event.reminder;
+    if (!raw.color) delete event.color;
+    if (!raw.repeat) delete event.repeat;
     await save(event);
     $("event-dialog").close();
-    choose(event.date || selected);
-    const warning = event.reminder?.at <= Date.now() ? "Время напоминания прошло" : permissionText(event.reminder?.kind);
+    choose(keepRule && editOccurrence ? editOccurrence : event.date || selected);
+    const warning = !event.repeat && event.reminder?.at <= Date.now() ? "Время напоминания прошло" : permissionText(event.reminder?.kind);
     if (warning) H.toast(warning, { icon: "bell" });
   } catch (err) { $("event-error").textContent = String(err.message || err); }
+  finally { button.disabled = false; }
+};
+$("event-skip").onclick = async () => {
+  const event = events.get(editId), button = $("event-skip");
+  if (!event?.repeat || !editOccurrence || button.disabled) return;
+  button.disabled = true;
+  try {
+    if (event !== editSnapshot) throw Error("Пришла новая версия. Откройте событие снова");
+    const skip = [...new Set([...(event.repeat.skip || []), editOccurrence])];
+    const revised = { ...event, repeat: { ...event.repeat, skip }, revised: uid() };
+    await save(revised);
+    $("event-dialog").close();
+    render();
+    H.toast("Повтор пропущен", { icon: "check", action: "Отменить", onAction: async () => {
+      try {
+        if (events.get(event.id) !== revised) throw Error("Серия уже изменилась");
+        await save(event);
+        render();
+      } catch (error) { H.toast(error.message, { tone: "danger" }); }
+    } });
+  } catch (error) { $("event-error").textContent = error.message; }
   finally { button.disabled = false; }
 };
 $("event-delete").onclick = async () => {
@@ -282,8 +334,8 @@ $("event-delete").onclick = async () => {
 };
 
 function contextEvents() {
-  const dates = new Set(weekDates().map(iso));
-  return [...events.values()].filter(e => dates.has(e.date) || (!e.date && e.inboxId));
+  const dates = weekDates().map(iso);
+  return [...events.values()].filter(e => e.date ? dates.some(date => occursOn(e, date)) : e.inboxId);
 }
 const chosenContext = () => new Set([...$("import-context-list").querySelectorAll("input:checked")].map(el => el.value));
 function makePrompt() {
@@ -386,7 +438,7 @@ $("import-apply").onclick = async () => {
       if (p.before && !same(events.get(p.before.id), p.before)) throw Error("Исходное событие изменилось. Повторите предпросмотр.");
       if ([...events.values()].some(e => e.id !== p.before?.id && signature(e) === signature(p.event))) continue;
       const event = { ...p.before, ...p.event, id: p.before?.id || uid(), created: p.before?.created || Date.now(), revised: uid() };
-      if (!p.event.reminder) delete event.reminder;
+      for (const field of ["reminder", "color", "repeat"]) if (!p.event[field]) delete event[field];
       await save(event);
       changes.push({ id: event.id, before: p.before, revised: event.revised });
     }

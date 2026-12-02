@@ -141,7 +141,9 @@ export function renderSyncSettings(el, ctx) {
           <p class="hub-hint" id="sec-msg"></p>
           <div class="hub-btn-row"><button class="hub-btn hub-btn--primary" type="submit">Сменить</button></div>
         </form></details>
-      <p class="hub-hint" style="margin-top:var(--space-3)">Данные хаба на диске зашифрованы и открываются только после пароля. Ключ восстановления остаётся прежним и после смены пароля.</p>
+      <div class="hub-btn-row" style="margin-top:var(--space-4)">
+        <button class="hub-btn" type="button" data-sec="rotate-recovery"><i data-icon="key-round"></i>Заменить ключ восстановления</button>
+      </div>
     </section>`;
   H.icons(el);
   wire(el, ctx);
@@ -345,6 +347,54 @@ async function askPath(title, text, ctx) {
   });
 }
 
+function rotateRecoveryDialog() {
+  const dlg = dialog(`<h2 class="hub-dialog__title">Новый ключ восстановления</h2>
+    <form id="recovery-rotate">
+      <p class="hub-dialog__body">Старый ключ перестанет открывать Хаб. На других устройствах изменение вступит в силу после синхронизации.</p>
+      <label class="hub-field"><span class="hub-label">Пароль Хаба</span>
+        <input class="hub-input hub-input--secret" name="password" type="password" required autocomplete="current-password"></label>
+      <p class="hub-hint hub-hint--error" id="recovery-rotate-error" role="alert"></p>
+      <div class="hub-dialog__actions">
+        <button class="hub-btn hub-btn--quiet" type="button" data-close>Отмена</button>
+        <button class="hub-btn hub-btn--primary" type="submit">Создать новый ключ</button>
+      </div>
+    </form>
+    <div id="recovery-rotate-result" hidden>
+      <p class="hub-dialog__body">Сохраните ключ. После закрытия окна его можно будет только заменить снова.</p>
+      <textarea class="hub-textarea" aria-label="Новый ключ восстановления" id="recovery-rotate-code" rows="2" readonly></textarea>
+      <p id="recovery-copy-status" class="hub-hint" role="status"></p>
+      <div class="hub-dialog__actions">
+        <button class="hub-btn" type="button" id="recovery-copy">Копировать</button>
+        <button class="hub-btn hub-btn--primary" type="button" data-close>Готово</button>
+      </div>
+    </div>`);
+  const form = dlg.querySelector("form"), submit = form.querySelector('[type="submit"]');
+  const field = dlg.querySelector("#recovery-rotate-code");
+  dlg.querySelectorAll("[data-close]").forEach(button => button.onclick = () => { if (!submit.disabled) dlg.close(); });
+  dlg.addEventListener("cancel", event => { if (submit.disabled) event.preventDefault(); });
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    const error = dlg.querySelector("#recovery-rotate-error");
+    error.textContent = "";
+    try {
+      field.value = await core.rotateRecovery(form.elements.password.value);
+      form.reset();
+      form.hidden = true;
+      dlg.querySelector("#recovery-rotate-result").hidden = false;
+      field.focus();
+      field.select();
+    } catch (problem) { error.textContent = String(problem.message || problem); }
+    finally { submit.disabled = false; }
+  };
+  dlg.querySelector("#recovery-copy").onclick = async () => {
+    const status = dlg.querySelector("#recovery-copy-status");
+    try { await navigator.clipboard.writeText(field.value); status.textContent = "Ключ скопирован."; }
+    catch { field.focus(); field.select(); status.textContent = "Ключ выделен. Выберите «Копировать»."; }
+  };
+}
+
 function wire(el, ctx) {
   const { state, toast, refresh, lockNow } = ctx;
   const connect = el.querySelector('[data-sync="connect"]');
@@ -411,6 +461,7 @@ function wire(el, ctx) {
         toast(`Оставлена эта версия: ${name}`, { icon: "check" });
         refresh();
       } else if (d.sec === "lock") lockNow();
+      else if (d.sec === "rotate-recovery") rotateRecoveryDialog();
     } catch (err) {
       b.removeAttribute("aria-busy");
       toast(String(err.message || err), { tone: "danger", icon: "circle-alert", timeout: 8000 });

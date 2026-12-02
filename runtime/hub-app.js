@@ -227,6 +227,9 @@
       remove: function (id) { return call("calendar.remove", { id: id }); }
     },
     stats: { activity: function () { return call("stats.activity", {}); } },
+    chronos: appId === "chronos" && boot.platform === "phone" ? {
+      widget: function (timer) { return call("chronos.widget", { timer: timer }); }
+    } : undefined,
     reminders: {
       schedule: function (id, reminder) { return call("reminders.schedule", { id: id, reminder: reminder }); },
       cancel: function (id) { return call("reminders.cancel", { id: id }); },

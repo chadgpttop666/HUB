@@ -1380,6 +1380,131 @@ await test("Хронос: импорт без дублей, таймер, ста
   } finally { await c.close(); }
 });
 
+await test("Календарь: серия по будням, свой цвет, пропуск даты и окончание серии", async () => {
+  const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, timezoneId: "Asia/Yekaterinburg" });
+  try {
+    await phone.clock.install({ time: new Date("2026-12-07T08:00:00+05:00") });
+    await phone.addInitScript(password => { if (window === window.top) localStorage.setItem("hubdev-keys", password); }, PASSWORD);
+    await phone.goto(URL0);
+    await phone.getByText("Нажмите любую клавишу").waitFor();
+    await phone.keyboard.press("Space");
+    await phone.fill(".hub-lock__form input", PASSWORD);
+    await phone.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("calendar"));
+    await phone.evaluate(() => window.__hubShell.openApp("calendar"));
+    const app = phone.frameLocator('iframe[data-app="calendar"]');
+    await app.getByRole("button", { name: "План", exact: true }).click();
+    await app.getByRole("button", { name: "Добавить событие" }).click();
+    const dialog = app.locator("#event-dialog");
+    await dialog.getByLabel("Название").fill("Лабораторная");
+    await dialog.getByLabel("Начало").fill("10:30");
+    await dialog.getByLabel("Повтор", { exact: true }).selectOption("weekdays");
+    await dialog.getByLabel("Повторять до").fill("2026-12-14");
+    await dialog.getByLabel("Свой цвет занятия").check();
+    await dialog.getByLabel("Цвет занятия", { exact: true }).evaluate(input => { input.value = "#a34d89"; });
+    await dialog.getByRole("button", { name: "Сохранить" }).click();
+    const entry = app.locator("#day-list [data-event]").filter({ hasText: "Лабораторная" });
+    const selectDate = date => app.locator(`#day-picker [data-date="${date}"]`).click();
+    await entry.waitFor();
+    await selectDate("2026-12-08");
+    eq(await entry.evaluate(el => getComputedStyle(el).getPropertyValue("--event-color").trim()), "#a34d89");
+    await entry.click();
+    await dialog.getByRole("button", { name: "Пропустить этот повтор" }).click();
+    await entry.waitFor({ state: "hidden" });
+    await selectDate("2026-12-09");
+    await entry.waitFor();
+    await selectDate("2026-12-12");
+    eq(await entry.count(), 0, "по субботам без события");
+    await app.getByRole("button", { name: "Следующая неделя" }).click();
+    await selectDate("2026-12-14");
+    await entry.waitFor();
+    await selectDate("2026-12-15");
+    eq(await entry.count(), 0, "после даты окончания без события");
+    const series = await phone.evaluate(async () => Object.values((await window.__hubShell.core.dump("calendar")).json));
+    eq(series.length, 1, "серия занимает одну синхронизируемую запись");
+    eq(series[0].repeat.skip, ["2026-12-08"]);
+  } finally { await phone.close(); }
+});
+
+await test("Тема по времени меняется через полночь, ключ восстановления можно заменить", async () => {
+  const config = await browser.newPage({ timezoneId: "Asia/Yekaterinburg" });
+  try {
+    await config.clock.install({ time: new Date("2026-12-02T18:15:00+05:00") });
+    await config.addInitScript(password => { if (window === window.top) localStorage.setItem("hubdev-keys", password); }, PASSWORD);
+    await config.goto(URL0);
+    await config.getByText("Нажмите любую клавишу").waitFor();
+    await config.keyboard.press("Space");
+    await config.fill(".hub-lock__form input", PASSWORD);
+    await config.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("chronos"));
+    await config.evaluate(() => window.__hubShell.go("settings"));
+    await config.getByLabel("Тема на этот период").selectOption("forest-evening");
+    await config.getByRole("button", { name: "Сохранить расписание темы" }).click();
+    eq(await config.locator("html").getAttribute("data-active-theme"), "forest-evening");
+    eq(await config.locator('[data-theme-id="forest"]').getAttribute("aria-checked"), "true");
+    for (const [time, expected] of [["06:00", "forest-evening"], ["07:00", "forest"]]) {
+      await config.clock.setFixedTime(new Date(`2026-12-03T${time}:00+05:00`));
+      await config.evaluate(() => window.dispatchEvent(new Event("focus")));
+      eq(await config.locator("html").getAttribute("data-active-theme"), expected);
+    }
+
+    await config.getByRole("button", { name: "Заменить ключ восстановления" }).click();
+    const dialog = config.getByRole("dialog");
+    await dialog.getByLabel("Пароль Хаба").fill("неверный пароль");
+    await dialog.getByRole("button", { name: "Создать новый ключ" }).click();
+    await dialog.getByText("Неверный пароль", { exact: true }).waitFor();
+    await dialog.getByLabel("Пароль Хаба").fill(PASSWORD);
+    await dialog.getByRole("button", { name: "Создать новый ключ" }).click();
+    const code = dialog.getByLabel("Новый ключ восстановления", { exact: true });
+    await code.waitFor();
+    assert(/^(?:[0-9A-Z]{4}-){7}[0-9A-Z]{4}$/.test(await code.inputValue()), "новый ключ в знакомом формате");
+    const status = await config.evaluate(async key => {
+      const { core } = window.__hubShell;
+      const old = await core.unlockWithRecovery("7KQ2-M9XD-R4TW-HC8P-3VNJ-6YBF-Q2MS-W9EA", "запасная фраза").then(() => true, () => false);
+      const password = await core.passwordMatches(localStorage.getItem("hubdev-keys"));
+      await core.unlockWithRecovery(key, "новая запасная фраза");
+      return { old, password, newKey: await core.passwordMatches("новая запасная фраза") };
+    }, await code.inputValue());
+    eq(status, { old: false, password: true, newKey: true });
+  } finally { await config.close(); }
+});
+
+await test("Android: виджет открывает быстрые занятия и получает текущее время", async () => {
+  const phone = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    const manifest = { name: "Хронос", icon: "timer", entry: "index.html", card: true };
+    await phone.addInitScript(manifest => {
+      if (window !== window.top) return;
+      const startedAt = Date.now() - 120000;
+      window.__widgetTest = { pending: true, startedAt, updates: [] };
+      window.__TAURI__ = {
+        event: { listen: async () => {} },
+        core: {
+          convertFileSrc: () => location.origin + "/hubapp/",
+          async invoke(command, args) {
+            if (command === "hub_status") return { setupDone: true, unlocked: true, platform: "phone" };
+            if (command === "apps_list") return [{ id: "chronos", source: "builtin", manifest }];
+            if (command === "data_dump") return { blobs: {}, json: args.ns === "chronos"
+              ? { "records/r-test": { id: "test", name: "Личное занятие", startedAt, endedAt: null } } : {} };
+            if (command === "chronos_widget_take_open") {
+              const { pending } = window.__widgetTest;
+              window.__widgetTest.pending = false;
+              return pending;
+            }
+            if (command === "chronos_widget_set") window.__widgetTest.updates.push(args.timer);
+          },
+        },
+      };
+    }, manifest);
+    await phone.goto(URL0);
+    const dialog = phone.frameLocator('iframe[data-app="chronos"]').locator("#quick-dialog[open]");
+    await dialog.waitFor();
+    await phone.waitForFunction(() => window.__widgetTest.updates.length > 0);
+    const test = await phone.evaluate(() => window.__widgetTest);
+    eq(test.updates[0], { startedAt: test.startedAt, precedingMs: 0 }, "виджету отправлено только время таймера");
+    await dialog.getByRole("button", { name: "Пауза" }).click();
+    await phone.waitForFunction(() => window.__widgetTest.updates.at(-1) === null);
+  } finally { await phone.close(); }
+});
+
 await browser.close();
 server.kill();
 console.log(`\n${passed} прошло, ${failed} упало`);

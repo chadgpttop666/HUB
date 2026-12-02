@@ -57,8 +57,15 @@
       <label class="hub-field"><span class="hub-label">Категория</span><select class="hub-input" name="category"><option value="personal">Личное</option><option value="study">Учёба</option><option value="work">Работа</option></select></label>
       <label class="hub-field"><span class="hub-label">Начало</span><input class="hub-input" name="time" type="time"></label>
       <label class="hub-field"><span class="hub-label">Окончание</span><input class="hub-input" name="endTime" type="time"></label>
+      <label class="hub-field"><span class="hub-label">Повтор</span><select class="hub-input" name="repeat" id="event-repeat" aria-label="Повтор"></select></label>
+      <label class="hub-field" id="event-until" hidden><span class="hub-label">Повторять до</span><input class="hub-input" name="until" type="date"></label>
       <label class="hub-field"><span class="hub-label">Напоминание</span><select class="hub-input" name="reminder"><option value="">Выключено</option><option value="silent">Тихое</option><option value="normal">Обычное</option><option value="alarm">Будильник</option></select></label>
       <label class="hub-field"><span class="hub-label">За сколько минут</span><input class="hub-input" name="minutes" type="number" min="0" max="10080" value="0" required></label>
+    </div>
+    <p class="hub-hint" id="event-repeat-hint" hidden></p>
+    <div class="event-color-picker">
+      <label class="hub-check"><input type="checkbox" name="customColor"><span>Свой цвет занятия</span></label>
+      <input class="hub-input" name="color" type="color" aria-label="Цвет занятия" disabled>
     </div>
     <p id="reminder-status" class="hub-hint" role="status"></p>
     <button class="hub-btn hub-btn--sm" id="reminder-permission" type="button" hidden>Разрешить напоминания на этом устройстве</button>
@@ -67,6 +74,7 @@
     <p class="hub-hint hub-hint--error" id="event-error" role="alert"></p>
     <div class="hub-dialog__actions">
       <button class="hub-btn hub-btn--danger" id="event-delete" type="button" hidden>Удалить</button>
+      <button class="hub-btn" id="event-skip" type="button" hidden>Пропустить этот повтор</button>
       <button class="hub-btn hub-btn--quiet" type="button" data-close>Отмена</button>
       <button class="hub-btn hub-btn--primary" type="submit">Сохранить</button>
     </div>

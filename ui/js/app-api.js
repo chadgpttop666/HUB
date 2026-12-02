@@ -33,10 +33,11 @@ export async function calendarAction(owner, method, id, fields, confirmAlarm) {
   if (!fields || Array.isArray(fields) || typeof fields !== "object") throw new Error("Укажите данные события");
   const event = window.HubCalendar.normalize({
     ...previous, ...fields,
+    repeat: previous?.repeat,
     reminder: Object.hasOwn(fields, "reminder") ? fields.reminder : previous?.reminder,
   });
   if (previous && Object.keys(event).every(field => JSON.stringify(previous[field]) === JSON.stringify(event[field]))
-    && !!previous.reminder === !!event.reminder) return { value: previous };
+    && !!previous.reminder === !!event.reminder && !!previous.color === !!event.color) return { value: previous };
   if (event.reminder?.kind === "alarm" && (previous?.reminder?.kind !== "alarm" || previous.reminder.at !== event.reminder.at)) {
     await confirmAlarm(event.reminder.at);
   }

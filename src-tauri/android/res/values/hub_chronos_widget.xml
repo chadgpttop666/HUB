@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hub_chronos_widget_name">Хронос</string>
+    <string name="hub_chronos_widget_description">Таймер Хроноса и переход к быстрым занятиям</string>
+    <string name="hub_widget_running">Идёт запись</string>
+    <string name="hub_widget_idle">Открыть быстрые занятия</string>
+</resources>

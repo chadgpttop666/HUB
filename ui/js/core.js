@@ -54,6 +54,9 @@ const tauriCore = {
   passwordMatches: password => T.core.invoke("password_matches", { password }),
   unlockWithRecovery: (code, newPassword) => T.core.invoke("unlock_with_recovery", { code, newPassword }),
   changePassword: (oldPassword, newPassword) => T.core.invoke("change_password", { oldPassword, newPassword }),
+  rotateRecovery: password => T.core.invoke("rotate_recovery", { password }),
+  chronosWidgetSet: timer => T.core.invoke("chronos_widget_set", { timer }),
+  chronosWidgetTakeOpen: () => T.core.invoke("chronos_widget_take_open"),
   lock: () => T.core.invoke("lock"),
 
   /* синхронизация */
@@ -124,6 +127,7 @@ const LSP = "hubdev:";
 const blobs = new Map();
 let devOpen = false;
 const devKeys = () => localStorage.getItem("hubdev-keys");
+const devRecovery = () => localStorage.getItem("hubdev-recovery") || "7KQ2-M9XD-R4TW-HC8P-3VNJ-6YBF-Q2MS-W9EA";
 function devGuard() { if (!devOpen) throw new Error("Хаб заперт"); }
 /* мини-окно в браузере — отдельная страница, она всегда «заперта»: мысли ждут входа в hubdev-pending */
 function devDrain() {
@@ -198,13 +202,13 @@ const devCore = {
     if (devKeys()) throw new Error("Хаб уже настроен");
     if ([...password].length < 8) throw new Error("Пароль — не короче 8 знаков");
     localStorage.setItem("hubdev-keys", password); devOpen = true; devDrain();
-    return "7KQ2-M9XD-R4TW-HC8P-3VNJ-6YBF-Q2MS-W9EA";
+    return devRecovery();
   },
   async setupJoin() { throw new Error("В браузере синхронизации нет — только в приложении хаба"); },
   async unlock(password) { if (password !== devKeys()) throw new Error("Неверный пароль"); devOpen = true; devDrain(); },
   async passwordMatches(password) { return password === devKeys(); },
   async unlockWithRecovery(code, p) {
-    if (code.replace(/[^0-9a-z]/gi, "").toUpperCase() !== "7KQ2M9XDR4TWHC8P3VNJ6YBFQ2MSW9EA") throw new Error("Ключ восстановления не подходит");
+    if (code.replace(/[^0-9a-z]/gi, "").toUpperCase() !== devRecovery().replaceAll("-", "")) throw new Error("Ключ восстановления не подходит");
     if ([...p].length < 8) throw new Error("Пароль — не короче 8 знаков");
     localStorage.setItem("hubdev-keys", p); devOpen = true; devDrain();
   },
@@ -212,6 +216,14 @@ const devCore = {
     if (o !== devKeys()) throw new Error("Старый пароль неверный");
     if ([...n].length < 8) throw new Error("Пароль — не короче 8 знаков");
     localStorage.setItem("hubdev-keys", n);
+  },
+  async rotateRecovery(password) {
+    devGuard();
+    if (password !== devKeys()) throw new Error("Неверный пароль");
+    const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    const code = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => alphabet[byte % 32]).join("").match(/.{4}/g).join("-");
+    localStorage.setItem("hubdev-recovery", code);
+    return code;
   },
   async lock() { devOpen = false; },
   async syncStatus() { return { configured: false, kind: "", state: "off", message: "", lastSync: null, device: "browser", folders: [] }; },

@@ -77,7 +77,7 @@ pub fn open(key: &DataKey, bytes: &[u8]) -> Result<Vec<u8>, String> {
     key.cipher().decrypt(XNonce::from_slice(nonce), ct).map_err(|_| "файл не расшифровывается: другой ключ или файл повреждён".to_string())
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
 pub struct Wrapped {
     pub nonce: String,
     pub ct: String,
@@ -243,6 +243,13 @@ pub fn change_password(file: &KeyFile, key: &DataKey, new_password: &str) -> Res
     Ok(KeyFile { by_password: wrap(&*password_kek(new_password, &file.kdf)?, key), ..file.clone() })
 }
 
+pub fn rotate_recovery(file: &KeyFile, key: &DataKey) -> (KeyFile, String) {
+    let mut secret = Zeroizing::new([0u8; 20]);
+    rand::rngs::OsRng.fill_bytes(&mut *secret);
+    let by_recovery = wrap(&*recovery_kek(&*secret, &file.kdf), key);
+    (KeyFile { by_recovery, ..file.clone() }, format_recovery(&secret))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,6 +299,17 @@ mod tests {
         assert!(unlock_password(&f2, "старый").is_err());
         assert_eq!(&*unlock_password(&f2, "новый").unwrap().0, &*c.key.0);
         assert_eq!(&*unlock_recovery(&f2, &c.recovery).unwrap().0, &*c.key.0);
+    }
+
+    #[test]
+    fn recovery_rotation_invalidates_previous_code_and_preserves_password() {
+        let c = fast("длинная фраза");
+        let (file, code) = rotate_recovery(&c.file, &c.key);
+        assert_ne!(code, c.recovery);
+        assert_eq!(file.by_password, c.file.by_password);
+        assert!(unlock_recovery(&file, &c.recovery).is_err());
+        assert_eq!(&*unlock_recovery(&file, &code).unwrap().0, &*c.key.0);
+        assert_eq!(&*unlock_password(&file, "длинная фраза").unwrap().0, &*c.key.0);
     }
 
     #[test]

@@ -13,9 +13,11 @@ const attach = $("#mini-attach"), fileInput = $("#mini-files");
 const canSend = () => !!(input.value.trim() || files.length);
 let doneTimer = null, busy = false;
 let files = [];
+let themeRequest = 0, appliedTokens = [];
 
 /* тема — та же, что у хаба (до входа своя тема недоступна: встроенная той же основы) */
 async function applyTheme() {
+  const request = ++themeRequest;
   const get = k => { try { return localStorage.getItem(k); } catch { return null; } };
   const id = get("hub:theme"), base = get("hub:theme-base") || "dark";
   document.documentElement.setAttribute("data-theme", base);
@@ -24,7 +26,11 @@ async function applyTheme() {
     try {
       const t = await (await fetch(`hub/themes/${tid}/theme.json`)).json();
       if (t.base !== base) continue;
-      for (const [k, v] of Object.entries(t.tokens || {})) document.documentElement.style.setProperty(`--${k}`, v);
+      if (request !== themeRequest) return;
+      const tokens = t.tokens || {};
+      for (const name of appliedTokens) if (!(name in tokens)) document.documentElement.style.removeProperty(`--${name}`);
+      for (const [k, v] of Object.entries(tokens)) document.documentElement.style.setProperty(`--${k}`, v);
+      appliedTokens = Object.keys(tokens);
       return;
     } catch { /* нет такой встроенной темы */ }
   }
@@ -123,7 +129,7 @@ document.addEventListener("keydown", e => {
 });
 
 if (inTauri) window.__TAURI__.event.listen("mini://shown", shown);
-window.addEventListener("storage", event => { if (event.key === "hub:theme") void applyTheme(); });
+window.addEventListener("storage", event => { if (event.key === "hub:theme" || event.key === "hub:theme-base") void applyTheme(); });
 H.init(document);
 void applyTheme();
 shown();

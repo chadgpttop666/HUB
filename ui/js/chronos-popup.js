@@ -149,7 +149,7 @@ async function loadTheme() {
   const request = ++themeRequest;
   const cached = name => { try { return localStorage.getItem(name); } catch { return null; } };
   const settings = await T.core.invoke("data_get", { ns: "hub", key: "settings" }).catch(() => null);
-  const candidate = settings?.theme || cached("hub:theme") || "forest";
+  const candidate = cached("hub:theme") || settings?.theme || "forest";
   const id = /^[a-z0-9._-]{1,64}$/.test(candidate) ? candidate : "forest";
   let theme = await T.core.invoke("data_get", { ns: "hub", key: `themes/${id}` }).catch(() => null);
   if (!theme) {

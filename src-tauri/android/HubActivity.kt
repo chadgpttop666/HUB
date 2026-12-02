@@ -1,6 +1,7 @@
 package local.hub.mobile
 
 import android.graphics.Color
+import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import androidx.core.graphics.ColorUtils
@@ -33,6 +34,11 @@ class HubActivity : TauriActivity() {
     override fun onResume() {
         super.onResume()
         CalendarSchedule.reschedule(this)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        if (intent.action == OPEN_CHRONOS_WIDGET) setIntent(intent)
+        super.onNewIntent(intent)
     }
 
     fun setBarColor(color: Int) {
