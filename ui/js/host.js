@@ -4,6 +4,7 @@
    Страница собирается в srcdoc: хаб читает index.html приложения и вставляет в <head> политику CSP
    (сеть закрыта), <base> на папку приложения, токены темы, hub.css, данные приложения и hub-app.js. */
 import { core } from "./core.js";
+import { affectsStatistics, statisticsReport } from "./statistics-data.js";
 import { calendarAction, reminderAction, confirmAppAlarm, checkedFiles, pickFiles } from "./app-api.js";
 
 const SANDBOX = "allow-scripts allow-forms allow-downloads allow-modals allow-pointer-lock";
@@ -210,6 +211,12 @@ export class AppHost {
     }
   }
 
+  statisticsChanged(id, keys) {
+    if (this.apps.get(id)?.source === "builtin" && this.apps.get("statistics")?.source === "builtin" && affectsStatistics(id, keys)) {
+      this.post("statistics", "stats.report-changed");
+    }
+  }
+
   enqueue(frame, operation) {
     const job = frame.queue.then(operation);
     frame.queue = job.catch(() => {});
@@ -350,6 +357,7 @@ export class AppHost {
             if (saved && typeof saved === "object") revisions.set(key, saved);
             if (m.method === "data.set") f.keys.add(key); else f.keys.delete(key);
             if (id === "chronos" && this.apps.get(id)?.source === "builtin") this.activityChanged([key]);
+            this.statisticsChanged(id, [key]);
           });
           try { await job; reply(true); }
           catch (err) {
@@ -384,6 +392,27 @@ export class AppHost {
           reply(await core.calendarPermissions(request));
           break;
         }
+        case "stats.report": {
+          active();
+          if (id !== "statistics" || this.apps.get(id)?.source !== "builtin") throw new Error("Отчёт доступен встроенной Статистике");
+          const report = await statisticsReport(p.first, p.after, app => this.apps.get(app)?.source === "builtin");
+          current();
+          reply(report);
+          break;
+        }
+        case "stats.screen": {
+          active();
+          if (this.apps.get(id)?.source !== "builtin" || this.apps.get("statistics")?.source !== "builtin") {
+            throw new Error("Экран доступен встроенным приложениям");
+          }
+          const screens = id === "statistics" ? ["overview", "categories", "planner", "review"] :
+            id === "repetition" ? ["overview", "planner", "categories"] : [];
+          if (!screens.includes(p.open) || ((p.open === "planner" || p.open === "review")
+            && this.apps.get("repetition")?.source !== "builtin")) throw new Error("Такой экран недоступен");
+          this.onOpenApp("statistics", { open: p.open }, "app.open");
+          reply(true);
+          break;
+        }
         case "calendar.activity":
         case "stats.activity": {
           const reader = m.method === "calendar.activity" ? "calendar" : "statistics";
@@ -413,7 +442,10 @@ export class AppHost {
             return calendarAction(id, m.method, p.id, p.event, alarm);
           });
           reply(result.value);
-          if (result.key) void this.refreshData("calendar", [result.key]);
+          if (result.key) {
+            this.statisticsChanged("calendar", [result.key]);
+            void this.refreshData("calendar", [result.key]);
+          }
           break;
         }
         case "reminders.schedule":

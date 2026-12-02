@@ -8,31 +8,121 @@
 </head>
 <body>
 <main class="statistics">
-  <h1 class="hub-page-title">Статистика</h1>
-  <p class="hub-label">Хронос</p>
-  <section id="stats">
-    <div class="journal-heading">
-      <h2 class="hub-section-title">Распределение времени</h2>
-      <div class="hub-segmented" aria-label="Период статистики">
-        <button type="button" data-period="day">День</button>
-        <button type="button" data-period="week" aria-pressed="true">Неделя</button>
-        <button type="button" data-period="month">Месяц</button>
-      </div>
+  <header class="stats-header">
+    <h1 class="hub-page-title">Статистика</h1>
+    <button id="stats-export" type="button" class="hub-btn hub-btn--primary" disabled><i data-icon="download"></i> Выгрузить</button>
+    <nav class="stats-nav" aria-label="Разделы статистики">
+      <button type="button" data-screen="overview" aria-pressed="true">Обзор</button>
+      <button type="button" data-screen="planner">План</button>
+      <button type="button" data-screen="categories" aria-pressed="false">Категории</button>
+    </nav>
+  </header>
+
+  <div class="stats-controls">
+    <div class="hub-segmented" role="group" aria-label="Период статистики">
+      <button type="button" data-period="day" aria-pressed="false">День</button>
+      <button type="button" data-period="week" aria-pressed="true">Неделя</button>
+      <button type="button" data-period="month" aria-pressed="false">Месяц</button>
     </div>
     <div class="period-nav">
       <button id="stats-prev" type="button" class="hub-btn hub-btn--sm hub-btn--icon hub-btn--quiet" aria-label="Предыдущий период"><i data-icon="chevron-left"></i></button>
-      <span class="hub-muted" id="period-label"></span>
+      <span id="period-label" aria-live="polite"></span>
       <button id="stats-next" type="button" class="hub-btn hub-btn--sm hub-btn--icon hub-btn--quiet" aria-label="Следующий период"><i data-icon="chevron-right"></i></button>
     </div>
+  </div>
+
+  <p id="stats-error" class="hub-hint hub-hint--error" role="alert" hidden></p>
+  <p id="stats-state" class="hub-muted" role="status">Загружаем данные…</p>
+  <button id="stats-retry" type="button" class="hub-btn hub-btn--quiet" hidden>Повторить загрузку</button>
+  <div id="stats-overview" hidden>
     <dl class="stats-summary">
-      <div><dt>Всего записано</dt><dd id="stats-total">0 мин</dd></div>
-      <div><dt>Записей</dt><dd id="stats-count">0</dd></div>
+      <div><dt><i data-icon="calendar"></i> План</dt><dd id="stats-plan">0 мин</dd><small id="stats-plan-info"></small></div>
+      <div><dt><i data-icon="clock"></i> Факт</dt><dd id="stats-total">0 мин</dd><small>Записей Хроноса · <span id="stats-count">0</span></small></div>
+      <div><dt><i data-icon="layers"></i> Повторение</dt><dd id="stats-reviews">0</dd><small id="stats-reviews-info"></small></div>
     </dl>
-    <p id="stats-empty" class="chronos-empty hub-muted" hidden>В этом периоде пока нет записей.</p>
-    <ul id="stats-groups" class="stats-groups"></ul>
+    <div class="stats-charts">
+      <section class="stats-card plan-fact">
+        <h2 class="hub-section-title" id="time-heading">План и факт по дням</h2>
+        <div class="chart-legend">
+          <span><i class="swatch planned"></i> Календарь</span>
+          <span><i class="swatch actual"></i> Хронос</span>
+        </div>
+        <div id="time-chart"></div>
+        <details class="chart-data"><summary>Значения по дням</summary><div id="time-table"></div></details>
+      </section>
+      <section class="stats-card">
+        <div class="stats-heading">
+          <h2 class="hub-section-title">Время по категориям</h2>
+          <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" data-screen="categories">Настроить <i data-icon="chevron-right"></i></button>
+        </div>
+        <div id="category-chart"></div>
+      </section>
+      <section class="stats-card">
+        <div class="stats-heading">
+          <h2 class="hub-section-title">Ответы по дням</h2>
+          <button id="review-details" type="button" class="hub-btn hub-btn--sm hub-btn--quiet">Подробнее <i data-icon="chevron-right"></i></button>
+        </div>
+        <div id="review-chart"></div>
+      </section>
+      <section class="stats-card">
+        <h2 class="hub-section-title">Занятия Хроноса</h2>
+        <p id="stats-empty" class="hub-muted" hidden>За этот период записей Хроноса нет.</p>
+        <ul id="stats-groups" class="stats-groups"></ul>
+      </section>
+    </div>
+  </div>
+
+  <section id="stats-categories" class="stats-card" hidden>
+    <h2 class="hub-section-title">Категории занятий</h2>
+    <p class="hub-muted">Выберите категорию у записи Хроноса. Категории синхронизируются вместе с данными Хаба.</p>
+    <form id="category-form" class="category-form">
+      <input id="category-name" class="hub-input" aria-label="Название категории" placeholder="Название категории" maxlength="60" required>
+      <button type="submit" class="hub-btn"><i data-icon="plus"></i> Добавить</button>
+    </form>
+    <div id="category-totals"></div>
+    <div class="stats-heading">
+      <h3>Записи Хроноса</h3>
+      <label class="category-filter">Показать <select class="hub-input" id="category-filter"></select></label>
+    </div>
+    <p id="category-message" class="hub-hint" role="status" hidden></p>
+    <ul id="category-records" class="category-records"></ul>
+    <button id="category-more" type="button" class="hub-btn hub-btn--quiet" hidden>Показать ещё</button>
   </section>
-  <p id="stats-error" class="hub-hint hub-hint--error" role="status" hidden></p>
 </main>
+
+<dialog id="export-dialog" class="hub-dialog stats-dialog">
+  <form id="export-form">
+    <h2 class="hub-section-title">Выгрузить статистику</h2>
+    <p id="export-dates" class="hub-muted"></p>
+    <fieldset>
+      <legend>Источники</legend>
+      <label><input type="checkbox" name="source" value="calendar" checked> Календарь · запланированные события</label>
+      <label><input type="checkbox" name="source" value="chronos" checked> Хронос · фактические занятия</label>
+      <label><input type="checkbox" name="source" value="repetition" checked> Повторение · ответы по дням</label>
+      <label><input type="checkbox" name="source" value="diary"> Дневник плана · отметки и минуты</label>
+    </fieldset>
+    <div id="export-category-field" class="export-field">
+      <label for="export-category">Категория Хроноса</label>
+      <select class="hub-input" id="export-category"></select>
+    </div>
+    <fieldset>
+      <legend>Подробности</legend>
+      <label><input type="checkbox" name="titles" checked> Включить названия занятий и событий</label>
+      <label><input type="checkbox" name="notes"> Включить заметки из календаря</label>
+    </fieldset>
+    <div class="export-field">
+      <label for="export-format">Формат</label>
+      <select class="hub-input" id="export-format" name="format">
+        <option value="csv">CSV · для таблиц</option>
+        <option value="json">JSON · для обработки или нейросети</option>
+      </select>
+    </div>
+    <div class="stats-actions">
+      <button id="export-cancel" type="button" class="hub-btn hub-btn--quiet">Отмена</button>
+      <button id="export-save" type="submit" class="hub-btn hub-btn--primary"><i data-icon="download"></i> Скачать файл</button>
+    </div>
+  </form>
+</dialog>
 <script src="statistics.js"></script>
 </body>
 </html>

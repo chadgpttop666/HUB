@@ -175,16 +175,16 @@ function remember() {
   renderNavbar();
   renderTitlebar();
   if (fromHistory) return;
-  const s = { v: view.name, app: view.app || null };
+  const s = { v: view.name, app: view.app || null, screen: view.screen || null };
   const cur = history.state;
-  if (cur && cur.v === s.v && cur.app === s.app) return;
+  if (cur && cur.v === s.v && cur.app === s.app && (cur.screen || null) === s.screen) return;
   history.pushState(s, "");
 }
 window.addEventListener("popstate", e => {
   if (!unlocked) return;
   const s = e.state || { v: "today" };
   fromHistory = true;
-  try { if (s.v === "app" && s.app) openApp(s.app); else go(s.v === "app" ? "today" : s.v); }
+  try { if (s.v === "app" && s.app) openApp(s.app, s.screen ? { open: s.screen } : undefined, "app.open"); else go(s.v === "app" ? "today" : s.v); }
   finally { fromHistory = false; }
 });
 /* заголовок окна: где мы, кнопки панелей, окно */
@@ -248,12 +248,18 @@ function openApp(id, action, event) {
   if (!host.apps.has(id)) return;
   recentApps.splice(0, recentApps.length, id, ...recentApps.filter(x => x !== id).slice(0, 5));
   closeSnoozeMenu();
-  view = { name: "app", app: id };
+  const screen = id === "statistics" && ["planner", "review", "categories"].includes(action?.open) ? action.open : null;
+  const repeatScreen = ["planner", "review"].includes(screen) && host.apps.get("repetition")?.source === "builtin"
+    && host.apps.get(id)?.source === "builtin";
+  const target = repeatScreen ? "repetition" : id;
+  view = { name: "app", app: id, screen };
   showScreen("shell"); $("#settings").hidden = true;
-  host.show(id, action, event);
+  if (target === "repetition" && !action) host.show(target, { open: "library" }, "app.open");
+  else if (target === "statistics" && !action) host.show(target, { open: "overview" }, "app.open");
+  else host.show(target, action, event);
   $("#appbar-title").textContent = host.name(id);
   renderRail(); remember();
-  requestAnimationFrame(() => host.focus(id));
+  requestAnimationFrame(() => host.focus(target));
 }
 /* порядок в меню — свой (настройки → приложения, ↑↓); он же задаёт Alt+1…9 */
 function appsInOrder() {
@@ -465,7 +471,7 @@ function setupCapture(form) {
       okTimer = setTimeout(() => { okTimer = null; showIdle(); }, 2600);
     } else if (matchesKey(e, "back") && view.name === "app") {
       e.preventDefault();
-      input.blur(); host.focus(view.app);
+      input.blur(); host.focus(host.active);
     } else if (e.key === "Enter" && getShortcut("submit") !== "Enter") e.preventDefault();
   });
   showIdle();
@@ -888,6 +894,7 @@ function syncCtx() {
       if (c && c.ns !== "hub" && host) {
         host.reload(c.ns);
         if (c.ns === "chronos") host.activityChanged([c.key]);
+        host.statisticsChanged(c.ns, [c.key]);
       }
       state.load().then(() => { if (view.name === "settings") renderSettings(); });
     },
@@ -1197,6 +1204,7 @@ if (inTauri) {
 core.onDataChanged(async ({ namespaces = [], keys = {} } = {}) => {
   if (!unlocked) return;
   if (namespaces.includes("chronos")) host.activityChanged(keys.chronos);
+  for (const ns of namespaces) host.statisticsChanged(ns, keys[ns]);
   if (namespaces.includes("hub") && (!keys.hub?.length || keys.hub.some(key => !key.startsWith("app-reminders/")))) {
     await state.load();
     await loadCustomPhotos();

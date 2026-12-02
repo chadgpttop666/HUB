@@ -397,7 +397,7 @@
 </head>
 <body>
 <div class="wrap">
-  <div class="header">
+  <div class="header" id="repetition-header">
     <div>
       <h1>Теории и повторение</h1>
       <div class="sub"><span id="today-label"></span></div>
@@ -411,24 +411,32 @@
     </div>
   </div>
 
-  <div class="search-row">
+  <div class="search-row" id="repetition-search">
     <input type="search" id="q" class="search" placeholder="Поиск: теория, автор, термин, слово из конспекта  —  клавиша /" aria-label="Поиск по базе" autocomplete="off" spellcheck="false">
   </div>
   <div id="timerbar" class="timerbar hidden" role="timer" aria-live="off"></div>
-  <div class="tabs" role="tablist">
+  <div class="tabs" id="repetition-tabs" role="tablist">
     <button class="tab" id="tab-rep" data-tab="rep">Повторение <span class="badge" id="tab-rep-badge"></span></button>
     <button class="tab" id="tab-base" data-tab="base">База <span class="badge" id="tab-base-badge"></span></button>
-    <button class="tab" id="tab-stats" data-tab="stats">Статистика</button>
-    <button class="tab" id="tab-plan" data-tab="plan">План</button>
     <button class="tab" id="tab-player" data-tab="player">Плеер <span class="badge" id="tab-player-badge"></span></button>
   </div>
 
   <div id="section-rep"></div>
   <div id="section-base" class="hidden"></div>
-  <div id="section-stats" class="hidden"></div>
+  <div id="statistics-header" class="hidden">
+    <h1>Статистика</h1>
+    <div class="tabs" role="group" aria-label="Разделы статистики">
+      <button class="tab" data-statistics-screen="overview">Обзор</button>
+      <button class="tab" data-statistics-screen="planner">План</button>
+      <button class="tab" data-statistics-screen="categories">Категории</button>
+    </div>
+    <h2 id="statistics-section-title"></h2>
+  </div>
+  <div id="section-statistics-review" class="hidden"></div>
   <div id="section-search" class="hidden" aria-live="polite"></div>
   <div id="section-settings" class="hidden"></div>
   <div id="section-plan" class="hidden"></div>
+  <details id="plan-report" class="card hidden"><summary>Итоги дневника</summary><div id="plan-report-body"></div></details>
   <div id="section-player" class="hidden"></div>
 </div>
 
@@ -1861,8 +1869,8 @@ function renderHeader() {
   const bb = $("tab-base-badge");
   bb.textContent = db.records.length || ""; bb.classList.toggle("hidden", !db.records.length);
   const searching = typeof searchActive === "function" && searchActive();
-  for (const k of ["rep", "base", "stats", "plan", "player"]) $("tab-" + k).classList.toggle("active", !searching && activeTab === k);
-  for (const k of ["rep", "base", "stats", "settings", "plan", "player"]) $("section-" + k).classList.toggle("hidden", searching || activeTab !== k);
+  for (const k of ["rep", "base", "player"]) $("tab-" + k).classList.toggle("active", !searching && activeTab === k);
+  for (const k of ["rep", "base", "settings", "player"]) $("section-" + k).classList.toggle("hidden", searching || activeTab !== k);
   const pb = $("tab-player-badge"), nb = db.plan.rewards.balance;
   pb.textContent = nb || ""; pb.className = "badge" + (nb ? " on" : ""); pb.classList.toggle("hidden", !nb);
   $("section-search").classList.toggle("hidden", !searching);
@@ -3036,7 +3044,7 @@ function renderStats() {
   const b = stabilityBuckets(), maxB = Math.max(1, ...b.counts);
   const bars = STAB_BUCKETS.map(([label], i) => `<div class="barrow"><span class="bl">${label}</span>
       <span class="bt"><span class="bf" style="width:${100 * b.counts[i] / maxB}%"></span></span><span class="bn">${b.counts[i]}</span></div>`).join("");
-  $("section-stats").innerHTML = `<div class="statgrid">${nums.map(([v, s, l]) =>
+  $("section-statistics-review").innerHTML = `<div class="statgrid">${nums.map(([v, s, l]) =>
       `<div class="statcard"><div class="v">${v}<small>${s}</small></div><div class="l">${l}</div></div>`).join("")}</div>
     <div class="card"><div class="stat-title">Ответы за 16 недель</div><div class="hm">${cells}</div>
       <div class="hint" style="margin-top:8px">Дни до перехода на новую версию считаются по прежним итогам за день.</div></div>
@@ -3047,7 +3055,7 @@ function renderStats() {
             <div><span class="dot-l" style="background:var(--danger-soft); border:1px solid var(--danger)"></span>не помню — ${ls.n - ls.ok}</div></div></div></div>
       <div class="card"><div class="stat-title">Вопросы по стабильности</div>${bars}
         <div class="hint" style="margin-top:8px">Стабильность — через сколько дней вероятность вспомнить упадёт до 90%. Если масса сдвигается вниз по списку, материал закрепляется.${b.fresh ? ` Новых вопросов ещё без оценки: ${b.fresh}.` : ""}</div></div>
-    </div>` + planStatsHTML();
+    </div>`;
 }
 
 // =====================================================================
@@ -3590,12 +3598,47 @@ async function importData(input) {
 
 // ---------- отрисовка и события ----------
 let renderedDay;
+let statisticsScreen = "";
+function renderStatisticsScreen() {
+  const planner = statisticsScreen === "planner";
+  $("statistics-section-title").textContent = planner ? "Дневник плана" : "Подробно о повторении";
+  document.querySelectorAll("[data-statistics-screen]").forEach(button => {
+    const active = button.dataset.statisticsScreen === (planner ? "planner" : "overview");
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+  for (const id of ["repetition-header", "repetition-search", "repetition-tabs", "section-rep", "section-base",
+    "section-search", "section-settings", "section-player"]) $(id).classList.add("hidden");
+  $("statistics-header").classList.remove("hidden");
+  $("section-plan").classList.toggle("hidden", !planner);
+  $("plan-report").classList.toggle("hidden", !planner);
+  $("section-statistics-review").classList.toggle("hidden", planner);
+  $("timerbar").classList.toggle("hidden", !planner || !db.plan.timer);
+  document.body.classList.remove("wide");
+  if (planner) {
+    renderTimerBar();
+    renderPlan();
+    if ($("plan-report").open) $("plan-report-body").innerHTML = planStatsHTML();
+  } else renderStats();
+}
+function setStatisticsScreen(screen) {
+  if (statisticsScreen === screen) return;
+  statisticsScreen = screen;
+  render();
+  window.scrollTo(0, 0);
+}
+$("plan-report").addEventListener("toggle", () => {
+  if ($("plan-report").open && statisticsScreen === "planner") $("plan-report-body").innerHTML = planStatsHTML();
+});
 function render() {
   renderedDay = todayISO();
-  if (activeTab !== "base" || searchActive()) {
+  if (statisticsScreen || activeTab !== "base" || searchActive()) {
     topicOverflow?.disconnect();
     topicOverflow = null;
   }
+  if (statisticsScreen) { renderStatisticsScreen(); return; }
+  for (const id of ["repetition-header", "repetition-search", "repetition-tabs"]) $(id).classList.remove("hidden");
+  for (const id of ["statistics-header", "section-plan", "plan-report", "section-statistics-review"]) $(id).classList.add("hidden");
   // сетка «Базы» шире, чтобы влезли две колонки; страницы и повторение — узкие, текст читается короткими строками
   document.body.classList.toggle("wide", !searchActive() && activeTab === "base" && !editor && navTop().kind === "grid");
   renderHeader();
@@ -3604,9 +3647,7 @@ function render() {
   if (activeTab === "rep") renderRep();
   else if (activeTab === "base") renderBase();
   else if (activeTab === "settings") renderSettings();
-  else if (activeTab === "plan") renderPlan();
   else if (activeTab === "player") renderPlayer();
-  else renderStats();
   if (activeTab === "rep" && session && document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
 }
 const curRec = () => navTop().kind === "rec" ? rec(navTop().id) : null;
@@ -3675,6 +3716,11 @@ document.body.addEventListener("click", e => {
   const b = e.target.closest("button");
   if (!b) return;
   const d = b.dataset;
+  if (d.statisticsScreen) {
+    if (d.statisticsScreen === "planner" && statisticsScreen === "planner") return;
+    hub.stats.screen(d.statisticsScreen).catch(error => toast(error.message));
+    return;
+  }
   if (d.mi !== undefined) { const h = modalButtons[+d.mi]; closeModal(true); if (h && h.fn) h.fn(); return; }
   if (d.tab) {
     const go = () => { clearSearch(); navOrigin = null; activeTab = d.tab; if (d.tab === "base") nav = [{ kind: "grid" }]; render(); window.scrollTo(0, 0); };
@@ -3832,6 +3878,7 @@ $("file-import").addEventListener("change", e => { if (e.target.files.length) im
 
 document.addEventListener("keydown", e => {
   if (modalOpen()) { if (e.key === "Escape") closeModal(); return; }
+  if (statisticsScreen) return;
   const fe = document.activeElement;
   // поле поиска: стрелки выбирают результат, Enter открывает, Esc закрывает
   if (fe && fe.id === "q") {
@@ -4001,7 +4048,7 @@ function timerLoop() {
 function renderTimerBar() {
   const el = $("timerbar"), t = db.plan.timer;
   if (!el) return;
-  if (!t) { el.classList.add("hidden"); document.title = baseTitle; return; }
+  if (!t || statisticsScreen === "review") { el.classList.add("hidden"); document.title = baseTitle; return; }
   el.classList.remove("hidden");
   if (t.kind === "block") {
     const left = blockLeft(t), frac = 1 - left / t.dur;
@@ -4437,6 +4484,7 @@ if (window.hub) {
 
   // кнопка карточки на «Сегодня»
   hub.today.onAction(a => {
+    setStatisticsScreen("");
     const tab = a?.open === "base" ? "base" : "rep";
     if (activeTab === tab && !searchActive() && !session && !editor && renderedDay === todayISO()) return;
     clearSearch(); session = null; editor = null;
@@ -4445,6 +4493,11 @@ if (window.hub) {
   });
 
   hub.apps?.onOpen(a => {
+    if (a.open === "planner" || a.open === "review") {
+      setStatisticsScreen(a.open);
+      return;
+    }
+    setStatisticsScreen("");
     if (a.open !== "record" || !rec(a.id)) return;
     clearSearch(); session = null; editor = null;
     activeTab = "base";

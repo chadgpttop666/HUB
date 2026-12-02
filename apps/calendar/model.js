@@ -210,4 +210,4 @@ function previewImport(text, events, allowedUpdates) {
   });
 }
 
-window.HubCalendar = Object.freeze({ normalize });
+window.HubCalendar = Object.freeze({ normalize, validDate, occursOn, interval });

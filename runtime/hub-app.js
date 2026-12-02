@@ -226,7 +226,11 @@
       get: function (id) { return call("calendar.get", { id: id }); },
       remove: function (id) { return call("calendar.remove", { id: id }); }
     },
-    stats: { activity: function () { return call("stats.activity", {}); } },
+    stats: {
+      activity: function () { return call("stats.activity", {}); },
+      report: function (first, after) { return call("stats.report", { first: first, after: after }); },
+      screen: function (open) { return call("stats.screen", { open: open }); }
+    },
     chronos: appId === "chronos" && boot.platform === "phone" ? {
       widget: function (timer) { return call("chronos.widget", { timer: timer }); }
     } : undefined,
