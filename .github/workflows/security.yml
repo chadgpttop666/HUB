@@ -15,25 +15,28 @@ jobs:
       - name: Подготовить отчёты
         run: mkdir audit
       - name: npm и состав зависимостей
+        id: npm
         run: |
           npm ci
           npm sbom --sbom-format cyclonedx > audit/npm-sbom.json
           npm audit --json > audit/npm-audit.json
         continue-on-error: true
       - name: RustSec и состав зависимостей
+        id: rust
         run: |
           cargo metadata --format-version 1 --locked --manifest-path src-tauri/Cargo.toml > audit/cargo-metadata.json
-          cargo install cargo-audit --version 0.21.2 --locked
+          cargo install cargo-audit --version 0.23.0 --locked
           cargo audit --file src-tauri/Cargo.lock --json > audit/cargo-audit.json
         continue-on-error: true
       - name: Go и rclone
+        id: go
         run: |
           version=$(node -e 'import("./scripts/fetch-rclone.mjs").then(m => console.log(m.RCLONE_VERSION))')
           git clone --quiet --depth 1 --branch "$version" https://github.com/rclone/rclone.git "$RUNNER_TEMP/rclone-audit"
           go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
           (
             cd "$RUNNER_TEMP/rclone-audit"
-            "$(go env GOPATH)/bin/govulncheck" -mode source -scan module -json ./...
+            "$(go env GOPATH)/bin/govulncheck" -mode source -scan module -json
           ) > audit/rclone-audit.json
         continue-on-error: true
       - name: Сохранить отчёты
@@ -42,3 +45,8 @@ jobs:
         with:
           name: dependency-audit-${{ github.sha }}
           path: audit/
+      - name: Статус проверок
+        if: always() && (steps.npm.outcome == 'failure' || steps.rust.outcome == 'failure' || steps.go.outcome == 'failure')
+        run: |
+          echo '::error::Одна или несколько проверок зависимостей вернули ошибку. См. журнал и файлы отчёта.'
+          exit 1
