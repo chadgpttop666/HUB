@@ -509,12 +509,12 @@ function renderRail() {
 /* ───────── разбор корзины ───────── */
 const tri = { pos: 0, busy: false, stats: { moved: 0, snoozed: 0, trashed: 0 }, menu: null };
 const primaryTargets = [
-  ["nine-lists", "notes", "Заметки", "notebook-pen"],
-  ["nine-lists", "waiting", "Ожидание", "hourglass"],
-  ["calendar", "event", "Календарь", "calendar"],
-  ["nine-lists", "someday", "Когда-нибудь потом", "archive"],
   ["nine-lists", "backlog", "Бэклог", "list-checks"],
   ["nine-lists", "projects", "Проекты", "folder"],
+  ["nine-lists", "waiting", "Ожидание", "hourglass"],
+  ["nine-lists", "someday", "Когда-нибудь потом", "archive"],
+  ["nine-lists", "notes", "Заметки", "notebook-pen"],
+  ["calendar", "event", "Календарь", "calendar"],
 ];
 function startTriage() {
   view = { name: "triage", app: null };

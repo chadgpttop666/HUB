@@ -4,10 +4,10 @@ const H = window.HubUI;
 const $ = id => document.getElementById(id);
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
 const lists = {
-  waiting: { title: "Ожидание", icon: "hourglass", description: "Дела, по которым ждёшь ответа или результата.", empty: "Пока ничего не ждёшь" },
-  someday: { title: "Когда-нибудь потом", icon: "archive", description: "То, к чему можно вернуться без срока.", empty: "На потом ничего не отложено" },
   backlog: { title: "Бэклог", icon: "list-checks", description: "Задачи, за которые можно взяться в ближайшее время.", empty: "Бэклог пуст" },
   projects: { title: "Проекты", icon: "folder", description: "Дела из нескольких шагов. Запиши результат и первый шаг.", empty: "Пока нет проектов" },
+  waiting: { title: "Ожидание", icon: "hourglass", description: "Дела, по которым ждёшь ответа или результата.", empty: "Пока ничего не ждёшь" },
+  someday: { title: "Когда-нибудь потом", icon: "archive", description: "То, к чему можно вернуться без срока.", empty: "На потом ничего не отложено" },
   done: { title: "Сделано", icon: "circle-check", description: "Здесь остаются задачи, отмеченные кнопкой «Готово».", empty: "Пока нет завершённых задач" },
   notes: { title: "Заметки", icon: "notebook-pen", description: "Простой список для идей и справочных материалов.", empty: "Пока нет заметок" },
 };

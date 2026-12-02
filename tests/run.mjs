@@ -1406,6 +1406,10 @@ await test("Статистика: обзор по трём источникам,
       await core.set("chronos", "records/r-read", {
         id: "read", name: "Читаю", startedAt: Date.parse("2026-12-01T10:00:00+05:00"), endedAt: Date.parse("2026-12-01T10:30:00+05:00"),
       });
+      await core.set("chronos", "records/r-study-again", {
+        id: "study-again", name: "Учусь", startedAt: Date.parse("2026-12-01T11:00:00+05:00"), endedAt: Date.parse("2026-12-01T11:20:00+05:00"),
+      });
+      await core.set("statistics", "assignments/study", "blocks");
       const day = Date.parse("2026-12-02") / 86400000;
       await core.set("repetition", "localstorage/tb-log", [[day, "q1", 1, 0], [day, "q2", 0, 0]]);
       await core.set("repetition", "localstorage/tb-meta", { legacyByDay: { "2026-11-30": 3 } });
@@ -1416,20 +1420,38 @@ await test("Статистика: обзор по трём источникам,
     const stats = overview.frameLocator("iframe[data-app=statistics]");
     await stats.locator("#stats-plan:text-is('3 ч')").waitFor();
     eq(await stats.locator("#stats-plan-info").innerText(), "Событий в календаре · 4");
-    eq(await stats.locator("#stats-total").innerText(), "1 ч 45 мин");
+    eq(await stats.locator("#stats-total").innerText(), "2 ч 5 мин");
     eq(await stats.locator("#stats-reviews").innerText(), "5");
     assert((await stats.locator("#stats-reviews-info").innerText()).includes("50%"));
     await overview.screenshot({ path: join(out, "21-statistics-overview.png"), animations: "disabled" });
 
     await stats.getByRole("button", { name: "Категории", exact: true }).click();
-    await stats.getByRole("combobox", { name: "Категория: Учусь" }).selectOption({ label: "Учебные блоки" });
-    await stats.getByText("Категория записи сохранена.").waitFor();
+    const study = stats.getByRole("combobox", { name: "Категория: Учусь", exact: true });
+    eq(await study.count(), 1, "две записи «Учусь» показаны одной строкой");
+    eq(await study.inputValue(), "blocks", "перенос сохранённой категории записи");
+    await stats.locator("#category-records").getByText("1 ч 35 мин · 2 записи").waitFor();
+    await study.selectOption("unassigned");
+    await stats.getByText("Категория занятия сохранена.").waitFor();
     const category = stats.getByRole("row", { name: /Учебные блоки/ });
-    eq(await category.locator("td").allTextContents(), ["1 ч 15 мин", "50 мин"]);
+    eq(await category.locator("td").allTextContents(), ["0 мин", "50 мин"]);
+    await overview.evaluate(async () => { await window.__hubShell.host.reload("statistics"); });
+    await stats.getByRole("button", { name: "Категории", exact: true }).click();
+    eq(await study.inputValue(), "unassigned", "сброс категории не возвращает прежнее назначение");
+    await study.selectOption("blocks");
+    await stats.getByText("Категория занятия сохранена.").waitFor();
+    await overview.evaluate(async () => {
+      const { core, host } = window.__hubShell, key = "records/r-study-new";
+      await core.set("chronos", key, {
+        id: "study-new", name: "Учусь", startedAt: Date.parse("2026-12-02T15:00:00+05:00"), endedAt: Date.parse("2026-12-02T15:25:00+05:00"),
+      });
+      host.activityChanged([key]);
+    });
+    await stats.locator("#category-records").getByText("2 ч · 3 записи").waitFor();
+    eq(await category.locator("td").allTextContents(), ["2 ч", "50 мин"], "новая запись наследует категорию по названию");
     await stats.getByRole("textbox", { name: "Название категории" }).fill("Самообучение");
     await stats.getByRole("button", { name: "Добавить", exact: true }).click();
     await stats.getByRole("combobox", { name: "Категория: Читаю" }).selectOption({ label: "Самообучение" });
-    await stats.getByText("Категория записи сохранена.").waitFor();
+    await stats.getByText("Категория занятия сохранена.").waitFor();
     await overview.evaluate(async () => { await window.__hubShell.host.reload("statistics"); });
     await stats.getByRole("button", { name: "Категории", exact: true }).click();
     eq(await stats.getByRole("combobox", { name: "Категория: Учусь" }).inputValue(), "blocks");
@@ -1446,10 +1468,10 @@ await test("Статистика: обзор по трём источникам,
     await dialog.getByRole("button", { name: "Скачать файл" }).click();
     const download = await downloaded;
     const exportData = JSON.parse(await readFile(await download.path(), "utf8"));
-    eq(exportData.rows.length, 1);
-    const [row] = exportData.rows;
-    eq([row.source, row.category, row.minutes], ["Хронос", "Учебные блоки", 75]);
-    assert(!Object.hasOwn(row, "title") && !Object.hasOwn(row, "note"));
+    eq(exportData.rows.length, 3);
+    eq(exportData.rows.map(row => [row.source, row.category, row.minutes]),
+      [["Хронос", "Учебные блоки", 20], ["Хронос", "Учебные блоки", 75], ["Хронос", "Учебные блоки", 25]]);
+    assert(exportData.rows.every(row => !Object.hasOwn(row, "title") && !Object.hasOwn(row, "note")));
 
     await stats.getByRole("button", { name: "План", exact: true }).click();
     const repetition = overview.frameLocator("iframe[data-app=repetition]");
@@ -1457,6 +1479,11 @@ await test("Статистика: обзор по трём источникам,
     await repetition.getByText("Учебные блоки", { exact: true }).first().waitFor();
     const blockMinutes = repetition.locator("[data-pv-min='blocks|2026-12-02']");
     eq(await blockMinutes.inputValue(), "50", "сохранённый учебный блок доступен из плана");
+    await repetition.getByRole("button", { name: "Предыдущий день" }).click();
+    await repetition.locator(".plan-date-nav time[datetime='2026-12-01']").waitFor();
+    await repetition.getByRole("button", { name: "Следующий день" }).click();
+    await repetition.locator(".plan-date-nav time[datetime='2026-12-02']").waitFor();
+    await overview.screenshot({ path: join(out, "21-statistics-plan.png"), animations: "disabled" });
     await repetition.getByRole("button", { name: "+ блок", exact: true }).click();
     eq(await blockMinutes.inputValue(), "100", "дневник можно редактировать из Статистики");
     await overview.evaluate(async () => { await window.__hubShell.host.reload("repetition"); });
@@ -1475,6 +1502,10 @@ await test("Статистика: обзор по трём источникам,
     await overview.setViewportSize({ width: 360, height: 800 });
     assert(await stats.locator("body").evaluate(body => body.scrollWidth <= body.clientWidth), "обзор помещается на телефоне");
     await overview.screenshot({ path: join(out, "21-statistics-mobile.png"), animations: "disabled" });
+    await stats.getByRole("button", { name: "План", exact: true }).click();
+    await repetition.getByRole("heading", { name: "Дневник плана", exact: true }).waitFor();
+    assert(await repetition.locator("body").evaluate(body => body.scrollWidth <= body.clientWidth), "план помещается на телефоне");
+    await overview.screenshot({ path: join(out, "21-statistics-plan-mobile.png"), animations: "disabled" });
   } finally { await overview.close(); }
 });
 
@@ -1621,10 +1652,11 @@ await test("9 списков: направления разбора, кален�
       go("triage");
       return item;
     }, { text, attachment });
-    const destinations = ["Заметки", "Ожидание", "Календарь", "Когда-нибудь потом", "Бэклог", "Проекты"];
-    const texts = ["Идея #конспект", "Согласование", "Встреча 31.12 в 15:00", "Выучить итальянский", "Купить краску", "Собрать стеллаж"];
+    await phone.locator('[data-card="nine-lists"]').getByText("Списки", { exact: true }).waitFor();
+    const destinations = ["Бэклог", "Проекты", "Ожидание", "Когда-нибудь потом", "Заметки", "Календарь"];
+    const texts = ["Купить краску", "Собрать стеллаж", "Согласование", "Выучить итальянский", "Идея #конспект", "Встреча 31.12 в 15:00"];
     for (const [index, title] of destinations.entries()) {
-      const item = await addThought(texts[index], index === 0 ? "идея.txt" : null);
+      const item = await addThought(texts[index], index === 4 ? "идея.txt" : null);
       if (index === 0) eq(await phone.locator(".hub-target__name").allTextContents(), [...destinations, "Повторение"]);
       await phone.locator("[data-target]").filter({ has: phone.getByText(title, { exact: true }) }).click();
       await phone.waitForFunction(id => !window.__hubShell.state.items.some(item => item.id === id), item.id);
@@ -1635,22 +1667,24 @@ await test("9 списков: направления разбора, кален�
     await phone.evaluate(() => window.__hubShell.openApp("nine-lists"));
     const app = phone.frameLocator('iframe[data-app="nine-lists"]');
     const row = value => app.locator(".lists-record").filter({ hasText: value });
-    for (const index of [0, 1, 3, 4, 5]) {
+    eq((await app.locator("#tabs [data-list]").evaluateAll(tabs => tabs.map(tab => tab.dataset.list))).slice(0, 4),
+      ["backlog", "projects", "waiting", "someday"], "порядок вкладок 9 списков");
+    for (const index of [0, 2, 3, 4, 1]) {
       await app.getByRole("button", { name: destinations[index], exact: true }).click();
       await row(texts[index]).waitFor();
     }
-    await row(texts[5]).getByRole("button", { name: "Изменить" }).click();
+    await row(texts[1]).getByRole("button", { name: "Изменить" }).click();
     await app.getByLabel("Результат проекта").fill("Полки стоят");
     await app.getByLabel("Первый шаг").fill("Снять размеры");
     await app.getByRole("button", { name: "Сохранить" }).click();
-    await row(texts[5]).getByText("Снять размеры").waitFor();
+    await row(texts[1]).getByText("Снять размеры").waitFor();
     await app.getByRole("button", { name: "Ожидание", exact: true }).click();
-    await row(texts[1]).getByRole("button", { name: "Готово" }).click();
+    await row(texts[2]).getByRole("button", { name: "Готово" }).click();
     await app.getByRole("button", { name: "Сделано", exact: true }).click();
     await row("Отправил документы").waitFor();
-    await row(texts[1]).waitFor();
+    await row(texts[2]).waitFor();
     await app.getByRole("button", { name: "Заметки", exact: true }).click();
-    await row(texts[0]).getByRole("button", { name: "идея.txt" }).waitFor();
+    await row(texts[4]).getByRole("button", { name: "идея.txt" }).waitFor();
     eq(await phone.evaluate(async () => Object.values((await window.__hubShell.core.dump("calendar")).json).find(event => event.title === "Встреча")?.time), "15:00");
 
     const discarded = await addThought("Черновик #вернуть", "черновик.txt");
@@ -1682,7 +1716,7 @@ await test("9 списков: направления разбора, кален�
     await app.getByRole("button", { name: "Мусор", exact: true }).click();
     await row(persisted.text).waitFor();
     await app.getByRole("button", { name: "Проекты", exact: true }).click();
-    await row(texts[5]).getByText("Снять размеры").waitFor();
+    await row(texts[1]).getByText("Снять размеры").waitFor();
     await phone.evaluate(async () => {
       const { core, host } = window.__hubShell;
       const key = "records/phone-change";
