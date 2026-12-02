@@ -10,8 +10,10 @@ import { themeEditor, greetingText } from "./themes.js";
 import { openCommand } from "./command.js";
 import { aiGuide, showAiPrompt } from "./help.js";
 import { renderUpdates } from "./updates.js";
+import { cachedThemeSchedule, canonicalThemeId, themeAt, themeScheduleFor, validThemeTime } from "./theme-time.js";
 import { applyBrand, restoreLauncherBrand, renderBrand } from "./branding.js";
-import { pickFiles } from "./app-api.js";
+import { checkedFiles, pickFiles } from "./app-api.js";
+import { isFileDrag, photoType } from "./capture-files.js";
 import { editShortcut, getShortcut, loadShortcuts, matchesKey, matchShellKey, renderShortcuts,
   shellShortcuts, shortcutKbd, shortcutLabel, shortcutLabels, triageShortcut } from "./shortcuts.js";
 
@@ -55,7 +57,7 @@ function toast(text, opts) { return H.toast(text, opts); }
 state.onError = e => toast(`Не сохранилось: ${e.message || e}`, { tone: "danger", icon: "circle-alert", timeout: 8000 });
 
 /* ───────── темы ───────── */
-const THEME_IDS = ["forest", "forest-evening", "mist", "solid"];
+const THEME_IDS = ["forest", "mist", "solid"];
 async function loadThemes() {
   themes = [];
   for (const id of THEME_IDS) {
@@ -66,26 +68,21 @@ async function loadThemes() {
 }
 const cached = k => { try { return localStorage.getItem(k); } catch { return null; } };
 const allThemes = () => (unlocked ? themes.concat(state.themes || []) : themes);
-const manualThemeId = () => unlocked ? state.settings.theme : cached("hub:theme-manual") || cached("hub:theme");
-const validThemeTime = value => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
-function themeSchedule() {
-  if (unlocked) return state.settings.themeSchedules?.[manualThemeId()];
-  try { return JSON.parse(cached("hub:theme-schedule")); } catch { return null; }
+const manualThemeId = () => canonicalThemeId(unlocked ? state.settings.theme : cached("hub:theme-manual") || cached("hub:theme"));
+function savedThemeSchedule() {
+  if (!unlocked) return cachedThemeSchedule();
+  const id = manualThemeId(), schedules = state.settings.themeSchedules;
+  return schedules?.[id] ?? (id === "forest" ? schedules?.["forest-evening"] : undefined);
+}
+function selectedTheme() {
+  const t = allThemes().find(theme => theme.id === manualThemeId());
+  if (t) return t;
+  // Своя тема до входа недоступна: её фото зашифровано.
+  const base = cached("hub:theme-day-base") || cached("hub:theme-base");
+  return themes.find(theme => theme.base === base && theme.photo) || themes[0];
 }
 function currentTheme() {
-  const all = allThemes(), id = manualThemeId(), schedule = themeSchedule();
-  if (schedule && validThemeTime(schedule.start) && validThemeTime(schedule.end) && schedule.start !== schedule.end) {
-    const now = new Date();
-    const hour = String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
-    const inRange = schedule.start < schedule.end ? hour >= schedule.start && hour < schedule.end : hour >= schedule.start || hour < schedule.end;
-    const alternate = inRange && all.find(theme => theme.id === schedule.theme);
-    if (alternate) return alternate;
-  }
-  const t = all.find(x => x.id === id);
-  if (t) return t;
-  // своя тема до входа недоступна (её фото зашифровано) — встроенная той же основы
-  const base = cached("hub:theme-base");
-  return themes.find(x => x.base === base && x.photo) || themes[0];
+  return themeAt(selectedTheme(), savedThemeSchedule());
 }
 let unlocked = false;
 const customPhotos = new Map();   // id своей темы → blob: URL её фото
@@ -125,11 +122,12 @@ function updateSystemBar() {
 function applyTheme() {
   const t = currentTheme();
   const photo = themePhoto(t), position = t.photoPosition || "50% 38%";
-  const next = JSON.stringify([t.id, t.base, t.name, t.tokens, photo, position]);
+  const next = JSON.stringify([t.id, t.phase, t.base, t.name, t.tokens, photo, position]);
   if (appliedTheme !== next) {
     appliedTheme = next;
     html.dataset.theme = t.base || "dark";
     html.dataset.activeTheme = t.id;
+    html.dataset.themePhase = t.phase;
     const tokens = t.tokens || {};
     for (const k of Object.keys(appliedTokens)) if (!(k in tokens)) html.style.removeProperty(`--${k}`);
     for (const [k, v] of Object.entries(tokens)) if (appliedTokens[k] !== v) html.style.setProperty(`--${k}`, v);
@@ -141,21 +139,25 @@ function applyTheme() {
   }
   try {
     localStorage.setItem("hub:theme", t.id); localStorage.setItem("hub:theme-base", t.base);
+    localStorage.setItem("hub:theme-phase", t.phase);
     if (unlocked) {
+      const selected = selectedTheme();
       localStorage.setItem("hub:theme-manual", manualThemeId());
-      localStorage.setItem("hub:theme-schedule", JSON.stringify(themeSchedule() || null));
+      localStorage.setItem("hub:theme-day-base", selected?.base || t.base);
+      localStorage.setItem("hub:theme-schedule", JSON.stringify(themeScheduleFor(selected, savedThemeSchedule())));
       localStorage.setItem("hub:greeting", t.greeting || "auto");
       if (typeof state.settings.name === "string") localStorage.setItem("hub:name", state.settings.name);
     }
   } catch { /* ничего */ }
 }
+const themeModeLabel = theme => theme.phase === "evening" ? "Сейчас вечернее оформление." : "Сейчас дневное оформление.";
 function refreshScheduledTheme() {
   if (!themes.length) return;
   const active = currentTheme();
-  if (html.dataset.activeTheme === active.id) return;
+  if (html.dataset.activeTheme === active.id && html.dataset.themePhase === active.phase) return;
   applyTheme();
   const status = $("#theme-schedule-status");
-  if (status) status.textContent = `Сейчас действует «${active.name}».`;
+  if (status) status.textContent = themeModeLabel(active);
 }
 window.addEventListener("focus", refreshScheduledTheme);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshScheduledTheme(); });
@@ -163,6 +165,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) refr
 /* ───────── экраны ───────── */
 function showScreen(name) {
   if (name !== "shell" && host) host.show(null);
+  if (name !== "triage") clearTriagePhotos();
   $("#screen-today").hidden = name !== "today";
   $("#screen-triage").hidden = name !== "triage";
   $("#screen-shell").hidden = name !== "shell";
@@ -383,6 +386,27 @@ function bumpInboxCard() {
 /* ───────── строка ввода ───────── */
 let lastAdded = null;
 const captureFiles = new Map();
+function attachCapture(form, files) {
+  if (!unlocked || !form?.isConnected || !files.length) return;
+  captureFiles.set(form, checkedFiles([...(captureFiles.get(form) || []), ...files]));
+  form.querySelector(".hub-capture__input").dispatchEvent(new Event("input"));
+}
+function captureAt(element) {
+  if ($("dialog[open]")) return null;
+  return element?.closest?.("#capture-main, #capture-compact") || (view.name === "today" ? $("#capture-main") : null);
+}
+document.addEventListener("dragover", event => {
+  if (!unlocked || !isFileDrag(event)) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = captureAt(event.target) ? "copy" : "none";
+});
+document.addEventListener("drop", event => {
+  if (!unlocked || !isFileDrag(event)) return;
+  event.preventDefault();
+  try { attachCapture(captureAt(event.target), Array.from(event.dataTransfer.files)); }
+  catch (error) { toast(error.message, { tone: "danger", icon: "circle-alert" }); }
+});
+
 function setupCapture(form) {
   const input = form.querySelector(".hub-capture__input");
   const send = form.querySelector(".hub-capture__send");
@@ -507,13 +531,14 @@ function renderRail() {
 }
 
 /* ───────── разбор корзины ───────── */
+let lastMove = null, undoingMove = false;
 const tri = { pos: 0, busy: false, stats: { moved: 0, snoozed: 0, trashed: 0 }, menu: null };
 const primaryTargets = [
-  ["nine-lists", "notes", "Заметки", "notebook-pen"],
-  ["nine-lists", "waiting", "Ожидание", "hourglass"],
-  ["calendar", "event", "Календарь", "calendar"],
-  ["nine-lists", "someday", "Когда-нибудь потом", "archive"],
   ["nine-lists", "backlog", "Бэклог", "list-checks"],
+  ["nine-lists", "someday", "Когда-нибудь потом", "archive"],
+  ["nine-lists", "notes", "Заметки", "notebook-pen"],
+  ["calendar", "event", "Календарь", "calendar"],
+  ["nine-lists", "waiting", "Ожидание", "hourglass"],
   ["nine-lists", "projects", "Проекты", "folder"],
 ];
 function startTriage() {
@@ -546,10 +571,38 @@ function originHTML(item) {
   if (phone) return `${iconHTML("smartphone", "hub-icon--sm")}${here ? "с этого телефона" : "с телефона"}`;
   return `${iconHTML("monitor", "hub-icon--sm")}${here ? "с этого ПК" : "с другого ПК"}`;
 }
+const triagePhotos = new Map();
+let triagePhotoItem = null;
+function clearTriagePhotos() {
+  for (const url of triagePhotos.values()) URL.revokeObjectURL(url);
+  triagePhotos.clear();
+  triagePhotoItem = null;
+}
+function triageAttachments(item) {
+  if (!item.attachments?.length) return "";
+  return `<ul class="hub-list triage-files" aria-label="Вложения">${item.attachments.map((file, index) =>
+    `<li>${photoType(file) ? `<img class="triage-photo" data-preview="${index}" alt="${esc(file.name)}" hidden>` : ""}
+      <span>${iconHTML("paperclip")} ${esc(file.name)}</span></li>`).join("")}</ul>`;
+}
+async function showTriagePhoto(img, item) {
+  const index = Number(img.dataset.preview);
+  try {
+    let url = triagePhotos.get(index);
+    if (!url) {
+      const file = await state.readAttachment(item, index);
+      if (!img.isConnected || !unlocked) return;
+      url = URL.createObjectURL(new Blob([file], { type: photoType(item.attachments[index]) }));
+      triagePhotos.set(index, url);
+    }
+    img.onload = () => { img.hidden = false; };
+    img.src = url;
+  } catch { /* Имя остаётся видно, пока вложение не синхронизировалось. */ }
+}
 function renderTriage() {
   const el = $("#triage");
   const items = state.visibleItems();
   if (!items.length) {
+    clearTriagePhotos();
     const s = tri.stats, parts = [];
     if (s.moved) parts.push(`${s.moved} перенесено`);
     if (s.snoozed) parts.push(`${s.snoozed} отложено`);
@@ -567,6 +620,7 @@ function renderTriage() {
   }
   tri.pos = Math.min(Math.max(tri.pos, 0), items.length - 1);
   const item = items[tri.pos], targets = triageTargets(item);
+  if (triagePhotoItem !== item.id) { clearTriagePhotos(); triagePhotoItem = item.id; }
   const tile = (t, i) => `<button class="hub-target" type="button" data-target="${i}">
     ${iconHTML(t.icon)}<span class="hub-target__name">${esc(t.name)}</span><span class="hub-target__what">${esc(t.label)}</span>${i < 9 ? `<span class="shell-desktop">${shortcutKbd(getShortcut(`target:${i + 1}`))}</span>` : ""}</button>`;
   const primary = targets.filter(t => t.primary), other = targets.slice(primary.length);
@@ -578,7 +632,7 @@ function renderTriage() {
     </div>
     <article class="hub-glass hub-triage__item" id="triage-item" data-id="${esc(item.id)}">
       <p class="hub-triage__text">${esc(item.text)}</p>
-      ${item.attachments?.length ? `<ul class="hub-list" aria-label="Вложения">${item.attachments.map(f => `<li>${iconHTML("paperclip")} ${esc(f.name)}</li>`).join("")}</ul>` : ""}
+      ${triageAttachments(item)}
       <div class="hub-triage__meta"><span class="shell-row">${originHTML(item)}</span><span>${esc(whenText(item.created))}</span>${(item.tags || []).map(t => `<span class="hub-tag">#${esc(t)}</span>`).join("")}</div>
     </article>
     <div class="hub-triage__actions">
@@ -596,6 +650,7 @@ function renderTriage() {
     </section>
     ${platform !== "phone" ? `<p class="hub-hint" style="justify-content:center">${shortcutKbd(getShortcut("previous"))} — предыдущая мысль</p>` : ""}`;
   H.icons(el);
+  el.querySelectorAll("img[data-preview]").forEach(img => { void showTriagePhoto(img, item); });
 }
 function currentItem() { const items = state.visibleItems(); return items[Math.min(tri.pos, items.length - 1)] || null; }
 
@@ -613,7 +668,7 @@ async function leave(kind, targetEl) {
 async function moveTo(i, completed = false) {
   const item = currentItem(), target = completed ? listAction("done") : triageTargets(item)[i];
   const t = completed && target ? { ...target, name: "Сделано" } : target;
-  if (!t || !item || tri.busy) return;
+  if (!t || !item || tri.busy || undoingMove) return;
   tri.busy = true;
   const tile = $(completed ? '[data-tri="done"]' : `[data-target="${i}"]`);
   if (tile) tile.classList.add("is-chosen");
@@ -625,11 +680,32 @@ async function moveTo(i, completed = false) {
     tri.stats.moved++;
   } catch { return; }
   finally { tri.busy = false; if (unlocked && view.name === "triage") renderTriage(); }
-  toast(`Перенесено в «${t.name}»`, { tone: "accent", icon: "check", action: "Отменить", timeout: 4000, onAction: () => {
+  if (!unlocked) return;
+  const move = { delivery: d, name: t.name, stats: tri.stats };
+  lastMove = move;
+  move.close = toast(`Перенесено в «${t.name}»`, { tone: "accent", icon: "check", action: "Отменить", timeout: 4000,
+    onAction: () => undoMove(move) });
+}
+async function undoMove(move = lastMove) {
+  if (!unlocked || !move || tri.busy || undoingMove) return;
+  undoingMove = true;
+  try {
+    const restored = await host.undoTransfer(move.delivery);
+    if (lastMove === move) lastMove = null;
+    move.close?.();
     if (!unlocked) return;
-    if (state.cancelDelivery(d.id)) { state.restore(item); tri.stats.moved--; if (view.name === "triage") renderTriage(); }
-    else toast(`«${t.name}» уже приняло элемент — отменить там`, { icon: "info" });
-  } });
+    if (restored) {
+      move.stats.moved = Math.max(0, move.stats.moved - 1);
+      if (view.name === "triage") {
+        closeSnoozeMenu();
+        tri.pos = Math.max(0, state.visibleItems().findIndex(item => item.id === move.delivery.item.id));
+        renderTriage();
+      }
+      toast("Карточка вернулась в Корзину", { icon: "inbox" });
+    } else toast(`«${move.name}» уже приняло карточку`, { icon: "info" });
+  } catch (error) {
+    if (unlocked) toast(`Не удалось отменить перенос. ${error.message || error}`, { tone: "warning", icon: "triangle-alert" });
+  } finally { undoingMove = false; }
 }
 async function trashCurrent() {
   const item = currentItem();
@@ -774,8 +850,8 @@ function renderSettings() {
   const el = $("#settings");
   const syncPanel = $("#settings-sync");
   const keepConnection = !syncStatus.configured && !!syncPanel?.querySelector("#gc-id");
-  const cur = allThemes().find(t => t.id === manualThemeId()) || currentTheme();
-  const schedule = themeSchedule();
+  const cur = selectedTheme();
+  const schedule = themeScheduleFor(cur, savedThemeSchedule());
   const apps = appsInOrder();
   const openGroups = [...el.querySelectorAll(".shell-shortcut-group")].map(group => group.open);
   el.innerHTML = `
@@ -801,17 +877,14 @@ function renderSettings() {
       </div>
       <button class="hub-btn hub-btn--sm" type="button" data-act="theme-copy"><i data-icon="copy"></i>Настроить копию выбранной темы</button>
       <form class="shell-theme-schedule" id="theme-schedule">
-        <h3 class="hub-label">Тема по времени</h3>
+        <h3 class="hub-label">Вечерний режим</h3>
+        <label><input type="checkbox" name="enabled"${schedule.enabled ? " checked" : ""}> Включать по расписанию</label>
         <div class="shell-form-row">
-          <label class="hub-field"><span class="hub-label">Тема на этот период</span><select class="hub-input" name="alternate">
-            <option value="">Выключено</option>
-            ${allThemes().filter(t => t.id !== cur.id).map(t => `<option value="${esc(t.id)}"${schedule?.theme === t.id ? " selected" : ""}>${esc(t.name)}</option>`).join("")}
-          </select></label>
-          <label class="hub-field"><span class="hub-label">С</span><input class="hub-input" type="time" name="start" value="${esc(schedule?.start || "18:00")}" required></label>
-          <label class="hub-field"><span class="hub-label">До</span><input class="hub-input" type="time" name="end" value="${esc(schedule?.end || "07:00")}" required></label>
+          <label class="hub-field"><span class="hub-label">С</span><input class="hub-input" type="time" name="start" value="${esc(schedule.start)}" required></label>
+          <label class="hub-field"><span class="hub-label">До</span><input class="hub-input" type="time" name="end" value="${esc(schedule.end)}" required></label>
           <button class="hub-btn hub-btn--sm" type="submit">Сохранить расписание темы</button>
         </div>
-        <p class="hub-hint" id="theme-schedule-status" role="status">Сейчас действует «${esc(currentTheme().name)}». Время берётся с этого устройства.</p>
+        <p class="hub-hint" id="theme-schedule-status" role="status">${themeModeLabel(currentTheme())}</p>
       </form>
       ${(state.themes || []).length ? `<div class="hub-btn-row" style="margin-top:var(--space-3)">${state.themes.map(t => `<button class="hub-btn hub-btn--sm" type="button" data-theme-edit="${esc(t.id)}"><i data-icon="pencil"></i>Изменить «${esc(t.name)}»</button><button class="hub-btn hub-btn--sm hub-btn--quiet" type="button" data-theme-remove="${esc(t.id)}"><i data-icon="trash-2"></i>Удалить</button>`).join("")}</div>` : ""}
       ${aiGuide("theme")}
@@ -863,14 +936,14 @@ function renderSettings() {
   H.icons(el);
   $("#theme-schedule").onsubmit = event => {
     event.preventDefault();
-    const { alternate, start, end } = Object.fromEntries(new FormData(event.currentTarget));
-    if (alternate && (!validThemeTime(start) || !validThemeTime(end) || start === end)) {
+    const { enabled, start, end } = Object.fromEntries(new FormData(event.currentTarget));
+    if (enabled && (!validThemeTime(start) || !validThemeTime(end) || start === end)) {
       $("#theme-schedule-status").textContent = "Укажите разное время начала и окончания.";
       return;
     }
     const schedules = { ...state.settings.themeSchedules };
-    if (alternate) schedules[cur.id] = { theme: alternate, start, end };
-    else delete schedules[cur.id];
+    schedules[cur.id] = { enabled: Boolean(enabled), start, end };
+    if (cur.id === "forest") delete schedules["forest-evening"];
     state.setSetting("themeSchedules", schedules);
     toast("Расписание темы сохранено", { icon: "check" });
   };
@@ -980,6 +1053,7 @@ function handleHotkey(k) {
   if (k === "globalChronos") { openChronosQuick(); return; }
   if (!unlocked) return;
   if (k === "capture") focusCapture();
+  else if (k === "undo") void undoMove();
   else if (k === "lock") lockNow();
   else if (k.startsWith("app:")) { const a = appsInOrder()[Number(k.slice(4)) - 1]; if (a) openApp(a.id); }
   else if (k === "command") openPalette();
@@ -1011,6 +1085,11 @@ document.addEventListener("keydown", e => {
   if (e.key === "F12" && inTauri && platform !== "phone") {
     e.preventDefault();
     core.openDevTools().catch(err => toast(String(err.message || err), { tone: "danger", icon: "circle-alert" }));
+    return;
+  }
+  if (lastMove && !isTyping(e.target) && matchesKey(e, "undo")) {
+    e.preventDefault();
+    if (!e.repeat) void undoMove();
     return;
   }
   const k = matchShellKey(e, activeShellKeys);
@@ -1099,6 +1178,8 @@ function installCtx() {
     toast,
     unlocked: () => unlocked,
     openApp: id => openApp(id),
+    captureAt: pos => captureAt(pos && document.elementFromPoint(pos.x / window.devicePixelRatio, pos.y / window.devicePixelRatio)),
+    attachCapture,
     repetitionAt: pos => {
       if (!pos || view.app !== "repetition" || host.apps.get("repetition")?.source !== "builtin") return false;
       const el = document.elementFromPoint(pos.x / window.devicePixelRatio, pos.y / window.devicePixelRatio);
@@ -1192,6 +1273,10 @@ async function lockNow() {
   if (!unlocked || locking) return;
   locking = true;
   unlocked = false;
+  lastMove?.close?.();
+  lastMove = null;
+  lastAdded = null;
+  clearTriagePhotos();
   captureFiles.clear();
   for (const capture of [$("#capture-main"), $("#capture-compact")]) {
     capture.reset();
@@ -1314,7 +1399,7 @@ async function enterHub() {
       state,
       container: $("#frames"),
       getTheme: themePayload,
-      getShortcuts: () => activeShellKeys,
+      getShortcuts: () => ({ ...activeShellKeys, undo: getShortcut("undo") }),
       toast,
       onHotkey: handleHotkey,
       onOpenApp: openApp,

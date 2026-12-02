@@ -11,5 +11,25 @@
     "scrim-mid": "rgba(6,12,9,0.54)",
     "scrim-bottom": "rgba(6,12,9,0.30)",
     "scrim-lock": "rgba(6,12,9,0.38)"
+  },
+  "evening": {
+    "start": "20:00",
+    "end": "07:00",
+    "tokens": {
+      "bg": "#121620",
+      "surface": "rgba(25,31,44,0.68)",
+      "surface-hover": "rgba(34,40,55,0.84)",
+      "surface-strong": "#212736",
+      "text": "#f2eade",
+      "text-muted": "#c0b9b8",
+      "accent": "#e9ae83",
+      "accent-hover": "#f0c1a0",
+      "accent-soft": "rgba(233,174,131,0.18)",
+      "on-accent": "#241a18",
+      "scrim-top": "rgba(22,27,51,0.76)",
+      "scrim-mid": "rgba(31,30,51,0.62)",
+      "scrim-bottom": "rgba(15,18,26,0.69)",
+      "scrim-lock": "rgba(20,24,43,0.55)"
+    }
   }
 }

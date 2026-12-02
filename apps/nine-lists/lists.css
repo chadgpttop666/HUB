@@ -7,6 +7,12 @@ body { padding: clamp(14px, 3vw, 36px); }
 .lists-nav { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .lists-nav .hub-btn, .lists-trash { min-height: var(--control-md); }
 .lists-nav .hub-btn[aria-pressed="true"], .lists-trash[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }
+.lists-search { display: flex; align-items: center; gap: var(--space-2); color: var(--text-muted); }
+.lists-search > .hub-icon { flex: 0 0 auto; }
+.lists-search > input { flex: 1 1 0; min-width: 0; }
+.lists-search input::-webkit-search-cancel-button { display: none; }
+.lists-search .hub-btn { flex: none; }
+.lists-meta .lists-source { color: var(--accent); }
 .lists-nav .hub-btn span { color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .lists-section { display: grid; gap: var(--space-4); padding: clamp(12px, 3vw, 24px); background: var(--surface); border: 1px solid var(--line-soft); border-radius: var(--radius-xl); }
 .lists-section .hub-section-title { margin-bottom: var(--space-1); }

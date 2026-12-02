@@ -8,3 +8,37 @@
 @media (max-width: 600px) {
   :where([data-hub-embedded]) :where(body) { padding: var(--space-4) var(--space-4) var(--space-12); }
 }
+
+/* Общая разметка экранов «Статистики». */
+.hub-statistics { width: min(100%, 74rem); margin-inline: auto; display: grid; gap: var(--space-4); }
+.stats-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-3); }
+.stats-header h1 { font-size: clamp(1.7rem, 3vw, 2.45rem); }
+.stats-nav { grid-column: 1 / -1; display: flex; gap: var(--space-2); border-bottom: 1px solid var(--line-soft); }
+.stats-nav button {
+  position: relative; border: 0; background: transparent; padding: 10px clamp(8px, 2vw, 20px);
+  color: var(--text-muted); font: inherit; font-weight: 600; cursor: pointer;
+}
+.stats-nav button:hover, .stats-nav button[aria-pressed="true"] { color: var(--accent); }
+.stats-nav button[aria-pressed="true"]::after {
+  content: ""; position: absolute; inset: auto 0 -1px; height: 2px; background: var(--accent); border-radius: 2px;
+}
+.stats-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3); margin: 0 0 var(--space-3); }
+.stats-summary > div, .stats-panel {
+  min-width: 0; padding: clamp(12px, 2vw, 22px); border: 1px solid var(--line-soft);
+  border-radius: var(--radius); background: var(--surface-strong);
+}
+.stats-summary dt, .stats-summary small { color: var(--text-muted); }
+.stats-summary dt { display: flex; align-items: center; gap: var(--space-2); }
+.stats-summary dt .hub-icon { color: var(--accent); }
+.stats-summary dd {
+  margin: var(--space-2) 0 var(--space-1); font: 600 clamp(1.2rem, 3vw, 1.9rem)/1.2 var(--font-heading);
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+.stats-panel { display: grid; gap: var(--space-3); }
+.stats-panel > h2 { margin: 0; }
+@media (max-width: 680px) {
+  .stats-summary { gap: var(--space-1); }
+  .stats-summary > div { padding: 9px; }
+  .stats-summary dt { gap: 4px; font-size: var(--font-size-sm); flex-wrap: wrap; }
+  .stats-summary dt .hub-icon { display: none; }
+}

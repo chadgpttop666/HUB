@@ -201,7 +201,9 @@ try {
       go("triage");
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", code: "ArrowLeft", bubbles: true }));
       if (document.querySelector("#triage-item")?.dataset.id !== project.id) throw new Error("Выбрана другая мысль");
-      document.querySelector('[data-target="5"]').click();
+      const target = [...document.querySelectorAll("[data-target]")].find(button => button.querySelector(".hub-target__name")?.textContent === "Проекты");
+      if (!target) throw new Error("Цель «Проекты» отсутствует");
+      target.click();
       return { project: project.id, discarded: discarded.id };
     });
     await pc.until(async id => (await window.__hubShell.core.get("nine-lists", `records/${id}`))?.list === "projects",

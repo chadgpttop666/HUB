@@ -601,6 +601,14 @@ await test("системное перетаскивание направляет
     });
     await native.goto(URL0);
     await native.waitForSelector("#screen-today:visible");
+    await native.waitForFunction(() => window.__dropTest.events["tauri://drag-drop"]);
+    await native.evaluate(() => {
+      const area = document.querySelector("#capture-main").getBoundingClientRect();
+      const position = { x: (area.left + 20) * devicePixelRatio, y: (area.top + 20) * devicePixelRatio };
+      window.__dropTest.events["tauri://drag-drop"]({ payload: { paths: ["C:/notes/для-корзины.txt"], position } });
+    });
+    await native.locator("#capture-main").getByText("для-корзины.txt", { exact: true }).waitFor();
+    assert(!(await native.evaluate(() => window.__dropTest.invoked.includes("package_inspect"))), "вложение не открывает установщик");
     await native.locator('[data-card="repetition"]').click({ position: { x: 60, y: 55 } });
     await native.evaluate(() => {
       const frame = document.querySelector('iframe[data-app="repetition"]');
@@ -1406,6 +1414,10 @@ await test("Статистика: обзор по трём источникам,
       await core.set("chronos", "records/r-read", {
         id: "read", name: "Читаю", startedAt: Date.parse("2026-12-01T10:00:00+05:00"), endedAt: Date.parse("2026-12-01T10:30:00+05:00"),
       });
+      await core.set("chronos", "records/r-study-again", {
+        id: "study-again", name: "Учусь", startedAt: Date.parse("2026-12-01T11:00:00+05:00"), endedAt: Date.parse("2026-12-01T11:20:00+05:00"),
+      });
+      await core.set("statistics", "assignments/study", "blocks");
       const day = Date.parse("2026-12-02") / 86400000;
       await core.set("repetition", "localstorage/tb-log", [[day, "q1", 1, 0], [day, "q2", 0, 0]]);
       await core.set("repetition", "localstorage/tb-meta", { legacyByDay: { "2026-11-30": 3 } });
@@ -1416,20 +1428,38 @@ await test("Статистика: обзор по трём источникам,
     const stats = overview.frameLocator("iframe[data-app=statistics]");
     await stats.locator("#stats-plan:text-is('3 ч')").waitFor();
     eq(await stats.locator("#stats-plan-info").innerText(), "Событий в календаре · 4");
-    eq(await stats.locator("#stats-total").innerText(), "1 ч 45 мин");
+    eq(await stats.locator("#stats-total").innerText(), "2 ч 5 мин");
     eq(await stats.locator("#stats-reviews").innerText(), "5");
     assert((await stats.locator("#stats-reviews-info").innerText()).includes("50%"));
     await overview.screenshot({ path: join(out, "21-statistics-overview.png"), animations: "disabled" });
 
     await stats.getByRole("button", { name: "Категории", exact: true }).click();
-    await stats.getByRole("combobox", { name: "Категория: Учусь" }).selectOption({ label: "Учебные блоки" });
-    await stats.getByText("Категория записи сохранена.").waitFor();
+    const study = stats.getByRole("combobox", { name: "Категория: Учусь", exact: true });
+    eq(await study.count(), 1, "две записи «Учусь» показаны одной строкой");
+    eq(await study.inputValue(), "blocks", "перенос сохранённой категории записи");
+    await stats.locator("#category-records").getByText("1 ч 35 мин · 2 записи").waitFor();
+    await study.selectOption("unassigned");
+    await stats.getByText("Категория занятия сохранена.").waitFor();
     const category = stats.getByRole("row", { name: /Учебные блоки/ });
-    eq(await category.locator("td").allTextContents(), ["1 ч 15 мин", "50 мин"]);
+    eq(await category.locator("td").allTextContents(), ["0 мин", "50 мин"]);
+    await overview.evaluate(async () => { await window.__hubShell.host.reload("statistics"); });
+    await stats.getByRole("button", { name: "Категории", exact: true }).click();
+    eq(await study.inputValue(), "unassigned", "сброс категории не возвращает прежнее назначение");
+    await study.selectOption("blocks");
+    await stats.getByText("Категория занятия сохранена.").waitFor();
+    await overview.evaluate(async () => {
+      const { core, host } = window.__hubShell, key = "records/r-study-new";
+      await core.set("chronos", key, {
+        id: "study-new", name: "Учусь", startedAt: Date.parse("2026-12-02T15:00:00+05:00"), endedAt: Date.parse("2026-12-02T15:25:00+05:00"),
+      });
+      host.activityChanged([key]);
+    });
+    await stats.locator("#category-records").getByText("2 ч · 3 записи").waitFor();
+    eq(await category.locator("td").allTextContents(), ["2 ч", "50 мин"], "новая запись наследует категорию по названию");
     await stats.getByRole("textbox", { name: "Название категории" }).fill("Самообучение");
     await stats.getByRole("button", { name: "Добавить", exact: true }).click();
     await stats.getByRole("combobox", { name: "Категория: Читаю" }).selectOption({ label: "Самообучение" });
-    await stats.getByText("Категория записи сохранена.").waitFor();
+    await stats.getByText("Категория занятия сохранена.").waitFor();
     await overview.evaluate(async () => { await window.__hubShell.host.reload("statistics"); });
     await stats.getByRole("button", { name: "Категории", exact: true }).click();
     eq(await stats.getByRole("combobox", { name: "Категория: Учусь" }).inputValue(), "blocks");
@@ -1446,10 +1476,10 @@ await test("Статистика: обзор по трём источникам,
     await dialog.getByRole("button", { name: "Скачать файл" }).click();
     const download = await downloaded;
     const exportData = JSON.parse(await readFile(await download.path(), "utf8"));
-    eq(exportData.rows.length, 1);
-    const [row] = exportData.rows;
-    eq([row.source, row.category, row.minutes], ["Хронос", "Учебные блоки", 75]);
-    assert(!Object.hasOwn(row, "title") && !Object.hasOwn(row, "note"));
+    eq(exportData.rows.length, 3);
+    eq(exportData.rows.map(row => [row.source, row.category, row.minutes]),
+      [["Хронос", "Учебные блоки", 20], ["Хронос", "Учебные блоки", 75], ["Хронос", "Учебные блоки", 25]]);
+    assert(exportData.rows.every(row => !Object.hasOwn(row, "title") && !Object.hasOwn(row, "note")));
 
     await stats.getByRole("button", { name: "План", exact: true }).click();
     const repetition = overview.frameLocator("iframe[data-app=repetition]");
@@ -1457,6 +1487,11 @@ await test("Статистика: обзор по трём источникам,
     await repetition.getByText("Учебные блоки", { exact: true }).first().waitFor();
     const blockMinutes = repetition.locator("[data-pv-min='blocks|2026-12-02']");
     eq(await blockMinutes.inputValue(), "50", "сохранённый учебный блок доступен из плана");
+    await repetition.getByRole("button", { name: "Предыдущий день" }).click();
+    await repetition.locator(".plan-date-nav time[datetime='2026-12-01']").waitFor();
+    await repetition.getByRole("button", { name: "Следующий день" }).click();
+    await repetition.locator(".plan-date-nav time[datetime='2026-12-02']").waitFor();
+    await overview.screenshot({ path: join(out, "21-statistics-plan.png"), animations: "disabled" });
     await repetition.getByRole("button", { name: "+ блок", exact: true }).click();
     eq(await blockMinutes.inputValue(), "100", "дневник можно редактировать из Статистики");
     await overview.evaluate(async () => { await window.__hubShell.host.reload("repetition"); });
@@ -1475,6 +1510,10 @@ await test("Статистика: обзор по трём источникам,
     await overview.setViewportSize({ width: 360, height: 800 });
     assert(await stats.locator("body").evaluate(body => body.scrollWidth <= body.clientWidth), "обзор помещается на телефоне");
     await overview.screenshot({ path: join(out, "21-statistics-mobile.png"), animations: "disabled" });
+    await stats.getByRole("button", { name: "План", exact: true }).click();
+    await repetition.getByRole("heading", { name: "Дневник плана", exact: true }).waitFor();
+    assert(await repetition.locator("body").evaluate(body => body.scrollWidth <= body.clientWidth), "план помещается на телефоне");
+    await overview.screenshot({ path: join(out, "21-statistics-plan-mobile.png"), animations: "disabled" });
   } finally { await overview.close(); }
 });
 
@@ -1534,14 +1573,20 @@ await test("Тема по времени меняется через полно�
     await config.fill(".hub-lock__form input", PASSWORD);
     await config.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("chronos"));
     await config.evaluate(() => window.__hubShell.go("settings"));
-    await config.getByLabel("Тема на этот период").selectOption("forest-evening");
-    await config.getByRole("button", { name: "Сохранить расписание темы" }).click();
-    eq(await config.locator("html").getAttribute("data-active-theme"), "forest-evening");
-    eq(await config.locator('[data-theme-id="forest"]').getAttribute("aria-checked"), "true");
-    for (const [time, expected] of [["06:00", "forest-evening"], ["07:00", "forest"]]) {
-      await config.clock.setFixedTime(new Date(`2026-12-03T${time}:00+05:00`));
+    eq(await config.locator('[data-theme-id="forest-evening"]').count(), 0, "вечернее оформление внутри Леса");
+    eq(await config.locator('#theme-schedule [name="start"]').inputValue(), "20:00", "вечерний режим включается с 20:00");
+    assert(await config.getByLabel("Включать по расписанию").isChecked());
+    const html = config.locator("html");
+    const dayPhoto = await html.evaluate(root => root.style.getPropertyValue("--hub-photo"));
+    const dayVeil = await html.evaluate(root => root.style.getPropertyValue("--scrim-mid"));
+    for (const [date, time, expected] of [["02", "19:59", "day"], ["02", "20:00", "evening"], ["03", "06:59", "evening"], ["03", "07:00", "day"]]) {
+      await config.clock.setFixedTime(new Date(`2026-12-${date}T${time}:00+05:00`));
       await config.evaluate(() => window.dispatchEvent(new Event("focus")));
-      eq(await config.locator("html").getAttribute("data-active-theme"), expected);
+      eq(await html.getAttribute("data-active-theme"), "forest");
+      eq(await html.getAttribute("data-theme-phase"), expected);
+      eq(await html.evaluate(root => root.style.getPropertyValue("--hub-photo")), dayPhoto);
+      eq(await html.evaluate(root => root.style.getPropertyValue("--scrim-mid") === ""), false);
+      eq(await html.evaluate((root, before) => root.style.getPropertyValue("--scrim-mid") === before, dayVeil), expected === "day");
     }
 
     await config.getByRole("button", { name: "Заменить ключ восстановления" }).click();
@@ -1603,6 +1648,61 @@ await test("Android: виджет открывает быстрые заняти
   } finally { await phone.close(); }
 });
 
+await test("Корзина: перетаскивание, фото и Ctrl+Z до и после попадания в список", async () => {
+  const box = await browser.newPage();
+  box.setDefaultTimeout(12_000);
+  try {
+    await box.addInitScript(password => { if (window === window.top) localStorage.setItem("hubdev-keys", password); }, PASSWORD);
+    await box.goto(URL0);
+    await box.getByText("Нажмите любую клавишу").waitFor();
+    await box.keyboard.press("Space");
+    await box.fill(".hub-lock__form input", PASSWORD);
+    await box.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("nine-lists"));
+    await box.locator("#capture-main").evaluate(form => {
+      const transfer = new DataTransfer();
+      const pixel = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0voAAAAASUVORK5CYII="), c => c.charCodeAt(0));
+      transfer.items.add(new File([pixel], "Фото.png", { type: "image/png" }));
+      transfer.items.add(new File(["Ещё файл"], "Текст.txt", { type: "text/plain" }));
+      form.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    });
+    const composer = box.locator("#capture-main");
+    await composer.getByText("Фото.png, Текст.txt", { exact: true }).waitFor();
+    await composer.locator(".hub-capture__input").fill("Из теста #проект");
+    await composer.locator(".hub-capture__send").click();
+    await box.evaluate(() => window.__hubShell.go("triage"));
+    const photo = box.getByRole("img", { name: "Фото.png" });
+    await photo.waitFor();
+    assert(await photo.evaluate(img => img.naturalWidth === 1), "фото открывается из файла в Корзине");
+    const item = await box.evaluate(() => window.__hubShell.state.items[0]);
+
+    await box.keyboard.press("2");
+    await box.getByText("Перенесено в «Когда-нибудь потом»", { exact: true }).waitFor();
+    await box.keyboard.press("Control+z");
+    await box.locator("#triage-item").getByText("Из теста #проект", { exact: true }).waitFor();
+    await photo.waitFor();
+    eq(await box.evaluate(() => window.__hubShell.state.deliveries.length), 0);
+
+    await box.keyboard.press("6");
+    await box.getByText("Перенесено в «Проекты»", { exact: true }).waitFor();
+    await box.waitForFunction(async id => {
+      const { state, core } = window.__hubShell;
+      return !state.deliveries.length && (await core.get("nine-lists", `records/${id}`))?.list === "projects";
+    }, item.id);
+    await box.evaluate(() => window.__hubShell.openApp("nine-lists"));
+    const app = box.frameLocator('iframe[data-app="nine-lists"]');
+    const projects = app.getByRole("button", { name: "Проекты", exact: true });
+    await projects.click();
+    await app.getByText("Из теста #проект", { exact: true }).waitFor();
+    await projects.press("Control+z");
+    await box.getByText("Карточка вернулась в Корзину", { exact: true }).waitFor();
+    await app.getByText("Из теста #проект", { exact: true }).waitFor({ state: "hidden" });
+    eq(await box.evaluate(() => window.__hubShell.state.items[0]), item, "сохранены id, метки и метаданные вложений");
+    await box.evaluate(() => window.__hubShell.go("triage"));
+    await photo.waitFor();
+    await box.getByText("Текст.txt", { exact: true }).waitFor();
+  } finally { await box.close(); }
+});
+
 await test("9 списков: направления разбора, календарь, сделано и восстановление мусора на телефоне", async () => {
   const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, deviceScaleFactor: 1 });
   try {
@@ -1621,11 +1721,13 @@ await test("9 списков: направления разбора, кален�
       go("triage");
       return item;
     }, { text, attachment });
-    const destinations = ["Заметки", "Ожидание", "Календарь", "Когда-нибудь потом", "Бэклог", "Проекты"];
-    const texts = ["Идея #конспект", "Согласование", "Встреча 31.12 в 15:00", "Выучить итальянский", "Купить краску", "Собрать стеллаж"];
+    await phone.locator('[data-card="nine-lists"]').getByText("Списки", { exact: true }).waitFor();
+    const destinations = ["Бэклог", "Проекты", "Ожидание", "Когда-нибудь потом", "Заметки", "Календарь"];
+    const byKey = ["Бэклог", "Когда-нибудь потом", "Заметки", "Календарь", "Ожидание", "Проекты"];
+    const texts = ["Купить краску", "Собрать стеллаж", "Согласование", "Выучить итальянский", "Идея #конспект", "Встреча 31.12 в 15:00"];
     for (const [index, title] of destinations.entries()) {
-      const item = await addThought(texts[index], index === 0 ? "идея.txt" : null);
-      if (index === 0) eq(await phone.locator(".hub-target__name").allTextContents(), [...destinations, "Повторение"]);
+      const item = await addThought(texts[index], index === 4 ? "идея.txt" : null);
+      if (index === 0) eq(await phone.locator(".hub-target__name").allTextContents(), [...byKey, "Повторение"]);
       await phone.locator("[data-target]").filter({ has: phone.getByText(title, { exact: true }) }).click();
       await phone.waitForFunction(id => !window.__hubShell.state.items.some(item => item.id === id), item.id);
     }
@@ -1635,22 +1737,34 @@ await test("9 списков: направления разбора, кален�
     await phone.evaluate(() => window.__hubShell.openApp("nine-lists"));
     const app = phone.frameLocator('iframe[data-app="nine-lists"]');
     const row = value => app.locator(".lists-record").filter({ hasText: value });
-    for (const index of [0, 1, 3, 4, 5]) {
+    eq((await app.locator("#tabs [data-list]").evaluateAll(tabs => tabs.map(tab => tab.dataset.list))).slice(0, 4),
+      ["backlog", "projects", "waiting", "someday"], "порядок вкладок 9 списков");
+    for (const index of [0, 2, 3, 4, 1]) {
       await app.getByRole("button", { name: destinations[index], exact: true }).click();
       await row(texts[index]).waitFor();
     }
-    await row(texts[5]).getByRole("button", { name: "Изменить" }).click();
+    await row(texts[1]).getByRole("button", { name: "Изменить" }).click();
     await app.getByLabel("Результат проекта").fill("Полки стоят");
     await app.getByLabel("Первый шаг").fill("Снять размеры");
     await app.getByRole("button", { name: "Сохранить" }).click();
-    await row(texts[5]).getByText("Снять размеры").waitFor();
+    await row(texts[1]).getByText("Снять размеры").waitFor();
     await app.getByRole("button", { name: "Ожидание", exact: true }).click();
-    await row(texts[1]).getByRole("button", { name: "Готово" }).click();
+    await row(texts[2]).getByRole("button", { name: "Готово" }).click();
     await app.getByRole("button", { name: "Сделано", exact: true }).click();
     await row("Отправил документы").waitFor();
-    await row(texts[1]).waitFor();
+    await row(texts[2]).waitFor();
     await app.getByRole("button", { name: "Заметки", exact: true }).click();
-    await row(texts[0]).getByRole("button", { name: "идея.txt" }).waitFor();
+    await row(texts[4]).getByRole("button", { name: "идея.txt" }).waitFor();
+    const search = app.getByRole("searchbox", { name: "Поиск по спискам" });
+    await search.fill("РАЗМЕРЫ");
+    await row(texts[1]).getByText("Проекты", { exact: true }).waitFor();
+    await search.fill("конспект ИДЕЯ.ТХТ");
+    await app.getByText("Ничего не найдено").waitFor();
+    await search.fill("конспект ИДЕЯ.TXT");
+    await row(texts[4]).getByText("Заметки", { exact: true }).waitFor();
+    eq(await app.locator(".lists-record").count(), 1);
+    await app.getByRole("button", { name: "Очистить поиск" }).click();
+    await app.getByRole("heading", { name: "Заметки", exact: true }).waitFor();
     eq(await phone.evaluate(async () => Object.values((await window.__hubShell.core.dump("calendar")).json).find(event => event.title === "Встреча")?.time), "15:00");
 
     const discarded = await addThought("Черновик #вернуть", "черновик.txt");
@@ -1682,7 +1796,7 @@ await test("9 списков: направления разбора, кален�
     await app.getByRole("button", { name: "Мусор", exact: true }).click();
     await row(persisted.text).waitFor();
     await app.getByRole("button", { name: "Проекты", exact: true }).click();
-    await row(texts[5]).getByText("Снять размеры").waitFor();
+    await row(texts[1]).getByText("Снять размеры").waitFor();
     await phone.evaluate(async () => {
       const { core, host } = window.__hubShell;
       const key = "records/phone-change";

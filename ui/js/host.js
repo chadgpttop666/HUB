@@ -56,6 +56,7 @@ export class AppHost {
     this.apps = new Map();     // id → { id, manifest, source }
     this.frames = new Map();   // id → { iframe, loaded, inboxReady, sent:Set, queue:Promise }
     this.timers = new Map();
+    this.retracting = new Set();
     this.active = null;
     window.addEventListener("message", e => this.onMessage(e));
   }
@@ -266,7 +267,9 @@ export class AppHost {
     if (!mine.length) return;
     if (!f) { this.ensure(id); return; }
     if (!f.inboxReady || f.hydrating) return;
-    const due = mine.filter(d => Date.parse(d.notBefore) <= now && !f.sent.has(d.id));
+    const inInbox = item => this.state.items.some(entry => entry.id === item.id) || this.state.trashItems.some(entry => entry.id === item.id);
+    const canSend = d => !f.sent.has(d.id) && !this.retracting.has(d.id) && !inInbox(d.item);
+    const due = mine.filter(d => Date.parse(d.notBefore) <= now && canSend(d));
     const session = f.session;
     const retry = new Set();
     f.hydrating = true;
@@ -275,7 +278,7 @@ export class AppHost {
         try {
           const files = await this.state.readAttachments(d.item);
           if (this.frames.get(id) !== f || f.session !== session) return;
-          if (!this.state.deliveries.some(item => item.id === d.id)) continue;
+          if (!canSend(d) || !this.state.deliveries.some(item => item.id === d.id)) continue;
           f.sent.add(d.id);
           this.post(id, "inbox.items", [{ id: d.id, type: d.type, label: d.label, item: files.length ? { ...d.item, files } : d.item }]);
         } catch {
@@ -286,7 +289,7 @@ export class AppHost {
     } finally {
       f.hydrating = false;
       if (this.frames.get(id) === f && f.inboxReady) {
-        const later = this.state.deliveries.filter(d => d.appId === id && !f.sent.has(d.id))
+        const later = this.state.deliveries.filter(d => d.appId === id && canSend(d))
           .map(d => retry.has(d.id) ? Date.now() + 8000 : Date.parse(d.notBefore));
         if (later.length) this.timers.set(id, setTimeout(() => this.flushDeliveries(id), Math.max(0, Math.min(...later) - Date.now()) + 50));
       }
@@ -300,6 +303,57 @@ export class AppHost {
     const d = await this.state.deliver(item, target, DELIVERY_DELAY);
     setTimeout(() => this.flushDeliveries(target.appId), DELIVERY_DELAY + 50);
     return d;
+  }
+
+  async undoTransfer(delivery) {
+    const { id, appId, item } = delivery;
+    const frame = this.frames.get(appId);
+    if (this.retracting.has(id)) return false;
+    this.retracting.add(id);
+    try {
+      if (frame?.sent.has(id) && this.state.deliveries.some(d => d.id === id)) {
+        await new Promise((resolve, reject) => {
+          const finish = error => {
+            clearTimeout(timeout);
+            this.state.removeEventListener("change", settled);
+            if (error) reject(error); else resolve();
+          };
+          const settled = () => {
+            if (!this.state.deliveries.some(d => d.id === id)) finish();
+          };
+          const timeout = setTimeout(() => {
+            if (this.state.deliveries.some(d => d.id === id)) finish(new Error("Приложение ещё принимает карточку. Повторите отмену."));
+            else finish();
+          }, 15000);
+          this.state.addEventListener("change", settled);
+        });
+      }
+      const pending = this.state.deliveries.some(d => d.id === id);
+      if (appId !== "nine-lists" || this.apps.get(appId)?.source !== "builtin") {
+        if (!pending) return false;
+        await this.state.restoreDeliveryItem(item);
+        await this.state.cancelDelivery(id);
+        return true;
+      }
+      const key = `records/${item.id}`;
+      const undo = async () => {
+        const { json, basis } = await core.dumpKeys(appId, [key]);
+        const entry = json[key];
+        if (entry && entry.inboxDeliveryId !== id) throw new Error("Запись в списке уже изменили");
+        if (!entry && !pending) return this.state.items.some(existing => existing.id === item.id);
+        // Оригинал и его вложения должны быть доступны до удаления записи из списка.
+        await this.state.restoreDeliveryItem(item);
+        if (pending) await this.state.cancelDelivery(id);
+        if (entry) await core.remove(appId, key, basis?.[key] || {});
+        return true;
+      };
+      const restored = await (frame ? this.enqueue(frame, undo) : undo());
+      if (restored) void this.refreshData(appId, [key]);
+      return restored;
+    } finally {
+      this.retracting.delete(id);
+      if (this.state.deliveries.some(d => d.id === id)) void this.flushDeliveries(appId);
+    }
   }
 
   async onMessage(e) {
@@ -396,12 +450,14 @@ export class AppHost {
         case "inbox.ack": {
           const expected = String(p.id);
           if (!f.sent.has(expected) || !this.state.deliveries.some(d => d.id === expected && d.appId === id)) break;
-          f.sent.delete(expected);
-          const d = this.state.cancelDelivery(expected);
-          if (d && p.ok === false) {
-            this.state.restore(d.item);
-            this.toast(`«${this.name(id)}» не приняло элемент — он вернулся в корзину`, { tone: "warning", icon: "triangle-alert", timeout: 6000 });
-          }
+          try {
+            const delivery = this.state.deliveries.find(d => d.id === expected && d.appId === id);
+            if (p.ok === false) await this.state.restoreDeliveryItem(delivery.item);
+            await this.state.cancelDelivery(expected);
+            if (p.ok === false) {
+              this.toast(`«${this.name(id)}» не приняло элемент — он вернулся в корзину`, { tone: "warning", icon: "triangle-alert", timeout: 6000 });
+            }
+          } finally { f.sent.delete(expected); }
           break;
         }
         case "today.set": this.state.setCard(id, p.card && typeof p.card === "object" ? sanitizeCard(p.card) : null); if (this.onCard) this.onCard(id); reply(true); break;
@@ -511,7 +567,10 @@ export class AppHost {
           reply(true);
           break;
         }
-        case "hotkey": this.onHotkey(String(p.key || "")); break;
+        case "hotkey":
+          if (p.key === "undo" && (id !== "nine-lists" || this.active !== id || this.apps.get(id)?.source !== "builtin")) break;
+          this.onHotkey(String(p.key || ""));
+          break;
         case "activity": this.onActivity(); break;
         default: reply(undefined, new Error(`нет такой функции: ${m.method}`));
       }

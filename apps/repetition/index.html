@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Теории и повторение</title>
+<link rel="stylesheet" href="plan.css">
 <style>
   /* Внутри Хаба: цвета, шрифт и стекло берёт из темы хаба (tokens.css, hub.css подключает сам хаб).
      Свои имена переменных оставлены, чтобы не трогать остальные стили, но значения — только токены. */
@@ -396,7 +397,16 @@
 </style>
 </head>
 <body>
-<div class="wrap">
+<div class="wrap" id="repetition-page">
+  <header id="statistics-header" class="stats-header hidden">
+    <h1 class="hub-page-title">Статистика</h1>
+    <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" id="plan-options" data-plan-mode="settings">Дела и перенос</button>
+    <nav class="stats-nav" aria-label="Разделы статистики">
+      <button type="button" data-statistics-screen="overview">Обзор</button>
+      <button type="button" data-statistics-screen="planner">План</button>
+      <button type="button" data-statistics-screen="categories">Категории</button>
+    </nav>
+  </header>
   <div class="header" id="repetition-header">
     <div>
       <h1>Теории и повторение</h1>
@@ -423,20 +433,14 @@
 
   <div id="section-rep"></div>
   <div id="section-base" class="hidden"></div>
-  <div id="statistics-header" class="hidden">
-    <h1>Статистика</h1>
-    <div class="tabs" role="group" aria-label="Разделы статистики">
-      <button class="tab" data-statistics-screen="overview">Обзор</button>
-      <button class="tab" data-statistics-screen="planner">План</button>
-      <button class="tab" data-statistics-screen="categories">Категории</button>
-    </div>
-    <h2 id="statistics-section-title"></h2>
-  </div>
-  <div id="section-statistics-review" class="hidden"></div>
+  <section id="section-statistics-review" class="hidden">
+    <h2 class="hub-section-title">Подробно о повторении</h2>
+    <div id="review-report"></div>
+  </section>
   <div id="section-search" class="hidden" aria-live="polite"></div>
   <div id="section-settings" class="hidden"></div>
   <div id="section-plan" class="hidden"></div>
-  <details id="plan-report" class="card hidden"><summary>Итоги дневника</summary><div id="plan-report-body"></div></details>
+  <details id="plan-report" class="stats-panel hidden"><summary>Итоги дневника</summary><div id="plan-report-body"></div></details>
   <div id="section-player" class="hidden"></div>
 </div>
 
@@ -3048,7 +3052,7 @@ function renderStats() {
   const b = stabilityBuckets(), maxB = Math.max(1, ...b.counts);
   const bars = STAB_BUCKETS.map(([label], i) => `<div class="barrow"><span class="bl">${label}</span>
       <span class="bt"><span class="bf" style="width:${100 * b.counts[i] / maxB}%"></span></span><span class="bn">${b.counts[i]}</span></div>`).join("");
-  $("section-statistics-review").innerHTML = `<div class="statgrid">${nums.map(([v, s, l]) =>
+  $("review-report").innerHTML = `<div class="statgrid">${nums.map(([v, s, l]) =>
       `<div class="statcard"><div class="v">${v}<small>${s}</small></div><div class="l">${l}</div></div>`).join("")}</div>
     <div class="card"><div class="stat-title">Ответы за 16 недель</div><div class="hm">${cells}</div>
       <div class="hint" style="margin-top:8px">Дни до перехода на новую версию считаются по прежним итогам за день.</div></div>
@@ -3195,21 +3199,31 @@ const cellText = (a, v) => v === undefined ? "—"
 // ---------- вкладка «План» ----------
 let planSel = null, planMode = "main", planShow = 14;
 function renderPlan() {
-  const el = $("section-plan");
-  if (planMode === "settings") { el.innerHTML = planSettingsHTML(); return; }
-  const t = todayISO(), d = planSel || t;
-  el.innerHTML = `${planDayHTML(d, t)}${planWeekLine(t)}${planTableHTML(t)}
-    <div style="text-align:right; margin-top:10px"><button class="btn btn-ghost btn-sm" data-plan-mode="settings">⚙ Дела и перенос</button></div>`;
+  const el = $("section-plan"), t = todayISO(), d = planSel || t;
+  const settings = planMode === "settings", options = $("plan-options");
+  options.dataset.planMode = settings ? "main" : "settings";
+  options.textContent = settings ? "К дневнику" : "Дела и перенос";
+  const controls = settings ? "" : `<div class="plan-date-nav">
+    <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" data-plan-step="-1" aria-label="Предыдущий день"><i data-icon="chevron-left"></i></button>
+    <time datetime="${d}">${fmt(d)}</time>
+    <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" data-plan-step="1" aria-label="Следующий день"${d >= t ? " disabled" : ""}><i data-icon="chevron-right"></i></button>
+  </div>`;
+  el.innerHTML = `<div class="plan-heading"><h2 class="hub-section-title">${settings ? "Дела и перенос" : "Дневник плана"}</h2>${controls}</div>${
+    settings ? planSettingsHTML() : planWeekCards(d, t) + planDayHTML(d, t) + planTableHTML(t)
+  }`;
+  window.HubUI?.icons(el);
 }
 function planDayHTML(d, t) {
   const n = planDayNum(d), isToday = d === t;
-  const rows = visibleActs().map(a => `<span class="pl-k">${esc(a.name)}</span><span class="pl-v">${actControlHTML(a, d)}</span>`).join("");
-  return `<div class="card pl-day">
-    <div class="card-head" style="align-items:baseline">
-      <div class="item-title" style="font-size:17px">${isToday ? "Сегодня, " : ""}${WD_LONG[wdOf(d)]} ${dayMonth(d)}</div>
-      <span class="meta" style="margin:0">${n ? "день " + n : ""}${isToday ? "" : ` · <button class="btn btn-ghost btn-sm" data-plan-sel="">← к сегодня</button>`}</span>
+  const rows = visibleActs().map(a => `<span class="pl-k">${esc(a.name)}</span><div class="pl-v">${actControlHTML(a, d)}</div>`).join("");
+  return `<section class="stats-panel pl-day">
+    <div class="plan-day-heading">
+      <h3 class="hub-section-title">${isToday ? "Сегодня" : WD_LONG[wdOf(d)] + ", " + dayMonth(d)}</h3>
+      ${n ? `<span class="hub-muted">День ${n}</span>` : ""}
+      ${isToday ? "" : '<button type="button" class="hub-btn hub-btn--quiet hub-btn--sm" data-plan-sel="">К сегодня</button>'}
     </div>
-    <div class="pl-grid">${rows || `<span class="hint">Дел нет — добавь их в «Дела и перенос».</span>`}</div></div>`;
+    ${rows ? `<div class="pl-grid">${rows}</div>` : '<p class="hub-muted">Добавьте занятие через «Дела и перенос».</p>'}
+  </section>`;
 }
 function actControlHTML(a, d) {
   const v = actValue(a, d), key = `${a.id}|${d}`;
@@ -3229,23 +3243,26 @@ function actControlHTML(a, d) {
       <span class="hint">блок = ${a.blockMin || 50} мин</span>`;
   return (a.options || []).map(o => `<button class="chip${v === o ? " active" : ""}" data-pv-choice="${key}|${esc(o)}">${esc(o)}</button>`).join(" ");
 }
-// итог недели одной строкой
 function weekSummary(ws, upto) {
   const days = Array.from({ length: 7 }, (_, i) => addDays(ws, i)).filter(d => d <= upto);
-  const filled = days.filter(dayFilled);
-  const parts = visibleActs().map(a => {
-    const vals = days.map(d => actValue(a, d));
-    if (a.type === "check") return `${a.name.toLowerCase()} ${vals.filter(Boolean).length}`;
-    if (a.type === "minutes") return `${a.name.toLowerCase()} ${vals.reduce((s, v) => s + (v || 0), 0)} мин`;
-    if (a.type === "blocks") { const m = vals.reduce((s, v) => s + (v || 0), 0); return `${a.name.toLowerCase()} ${m} мин${m >= 60 ? ` (${fmtHours(m)})` : ""}`; }
-    if (a.rest) return `тренировок ${vals.filter(v => v && v !== a.rest).length}`;
-    return `${a.name.toLowerCase()} ${vals.filter(Boolean).length}`;
-  });
-  return { days, filled, parts };
+  return { days, filled: days.filter(dayFilled) };
 }
-function planWeekLine(t) {
-  const ws = weekStart(t), w = weekSummary(ws, t);
-  return `<div class="meta pl-week">Неделя ${fmtShort(ws)}–${fmtShort(addDays(ws, 6))}: ${w.parts.join(" · ")}${w.filled.length < w.days.length ? ` · заполнено ${w.filled.length} из ${w.days.length}` : ""}</div>`;
+function planWeekCards(d, t) {
+  const ws = weekStart(d), { days, filled } = weekSummary(ws, t);
+  const tile = (name, value, note = "") => `<div><dt>${esc(name)}</dt><dd>${esc(value)}</dd>${note ? `<small>${note}</small>` : ""}</div>`;
+  const acts = visibleActs().map(a => {
+    const values = days.map(day => actValue(a, day));
+    if (a.type === "minutes" || a.type === "blocks") {
+      const minutes = values.reduce((sum, value) => sum + (value || 0), 0);
+      return tile(a.name, `${minutes} мин`, minutes >= 60 ? fmtHours(minutes) : "");
+    }
+    const count = values.filter(value => value && value !== a.rest).length;
+    return tile(a.name, count, a.type === "choice" && a.rest ? "Тренировок" : "Дней с отметкой");
+  });
+  return `<section class="plan-week">
+    <div class="plan-heading"><h3 class="hub-section-title">Итоги недели</h3><span class="hub-muted">${fmtShort(ws)} – ${fmtShort(addDays(ws, 6))}</span></div>
+    <dl class="stats-summary">${tile("Дневник", `${filled.length} из ${days.length}`, "Дней заполнено")}${acts.join("")}</dl>
+  </section>`;
 }
 function planTableHTML(t) {
   const all = Object.keys(db.plan.days).concat(Object.keys(db.plan.timed)).sort();
@@ -3256,14 +3273,17 @@ function planTableHTML(t) {
     if (d < first) break;
     const sel = (planSel || t) === d, n = planDayNum(d);
     const label = `${WD[wdOf(d)]} ${fmtShort(d)}${n ? " · " + n : ""}`;
+    const dateButton = `<button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" data-plan-sel="${d}"${sel ? ' aria-current="date"' : ""}>${label}</button>`;
     rows.push(dayFilled(d)
-      ? `<tr class="pl-row${sel ? " sel" : ""}" data-plan-sel="${d}"><td>${label}</td>${acts.map(a => `<td>${cellText(a, actValue(a, d))}</td>`).join("")}</tr>`
-      : `<tr class="pl-row empty${sel ? " sel" : ""}" data-plan-sel="${d}"><td>${label}</td><td colspan="${acts.length}">не заполнен — нажми, чтобы заполнить</td></tr>`);
+      ? `<tr class="pl-row${sel ? " sel" : ""}" data-plan-sel="${d}"><td>${dateButton}</td>${acts.map(a => `<td>${cellText(a, actValue(a, d))}</td>`).join("")}</tr>`
+      : `<tr class="pl-row empty${sel ? " sel" : ""}" data-plan-sel="${d}"><td>${dateButton}</td><td colspan="${acts.length}">не заполнен — нажми, чтобы заполнить</td></tr>`);
   }
   const more = daysBetween(first, t) + 1 > planShow;
-  return `<div class="card" style="padding:6px 18px; overflow-x:auto"><table class="pl-table">
-      <thead><tr><th>День</th>${acts.map(a => `<th>${esc(a.name)}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table>
-      ${more ? `<div style="text-align:center; padding:8px 0"><button class="btn btn-ghost btn-sm" data-plan-more="1">Показать ещё 14 дней</button></div>` : ""}</div>`;
+  return `<section class="stats-panel"><h3 class="hub-section-title">История дневника</h3>
+    <div class="plan-history" tabindex="0" role="region" aria-label="Таблица дневника"><table class="pl-table">
+      <thead><tr><th>День</th>${acts.map(a => `<th>${esc(a.name)}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>
+    ${more ? '<div><button type="button" class="hub-btn hub-btn--quiet hub-btn--sm" data-plan-more="1">Показать ещё 14 дней</button></div>' : ""}
+  </section>`;
 }
 
 // ---------- перенос из Obsidian ----------
@@ -3325,8 +3345,7 @@ function planSettingsHTML() {
       ${a.type === "blocks" ? `<div class="pa-cfg">длина блока <input type="number" min="5" max="240" value="${a.blockMin || 50}" data-pa-block="${a.id}"> мин</div>` : ""}
       ${a.type === "minutes" ? `<div class="pa-cfg">шаг кнопок <input type="number" min="1" max="120" value="${a.step || 10}" data-pa-step="${a.id}"> мин</div>` : ""}
     </div>`).join("");
-  return `<div class="page-bar"><button class="btn btn-ghost btn-sm" data-plan-mode="main">← К плану</button></div>
-    <div class="card set-card"><div class="set-name">Дела</div>${rows}
+  return `<div class="card set-card"><div class="set-name">Дела</div>${rows}
       <div class="set-row"><input type="text" id="pa-new" placeholder="Новое дело, например «Чтение»" aria-label="Новое дело">
         <select id="pa-new-type">${Object.entries(TYPE_LABEL).map(([k, l]) => `<option value="${k}">${l}</option>`).join("")}</select>
         <button class="btn btn-outline btn-sm" data-pa-add="1">Добавить</button></div>
@@ -3348,7 +3367,16 @@ document.body.addEventListener("click", e => {
   if (row && !b) { planSel = row.dataset.planSel || null; render(); window.scrollTo(0, 0); return; }
   if (!b) return;
   const d = b.dataset;
-  if (d.planSel !== undefined) { planSel = d.planSel || null; render(); return; }
+  if (d.planStep) {
+    const today = todayISO();
+    planSel = addDays(planSel || today, Number(d.planStep));
+    if (planSel >= today) planSel = null;
+    render();
+    const previous = document.querySelector('[data-plan-step="-1"]'), next = document.querySelector('[data-plan-step="1"]');
+    (d.planStep === "1" && !next.disabled ? next : previous).focus();
+    return;
+  }
+  if (d.planSel !== undefined) { planSel = d.planSel || null; render(); window.scrollTo(0, 0); return; }
   if (d.planMore) { planShow += 14; render(); return; }
   if (d.planMode) { planMode = d.planMode; render(); window.scrollTo(0, 0); return; }
   if (d.planExport) { exportPlanOnly(); return; }
@@ -3605,10 +3633,11 @@ let renderedDay;
 let statisticsScreen = window.hub?.stats?.initialScreen || "";
 function renderStatisticsScreen() {
   const planner = statisticsScreen === "planner";
-  $("statistics-section-title").textContent = planner ? "Дневник плана" : "Подробно о повторении";
+  $("repetition-page").classList.add("hub-statistics");
+  document.body.classList.add("statistics-view");
+  $("plan-options").classList.toggle("hidden", !planner);
   document.querySelectorAll("[data-statistics-screen]").forEach(button => {
     const active = button.dataset.statisticsScreen === (planner ? "planner" : "overview");
-    button.classList.toggle("active", active);
     button.setAttribute("aria-pressed", String(active));
   });
   for (const id of ["repetition-header", "repetition-search", "repetition-tabs", "section-rep", "section-base",
@@ -3641,6 +3670,8 @@ function render() {
     topicOverflow = null;
   }
   if (statisticsScreen) { renderStatisticsScreen(); return; }
+  $("repetition-page").classList.remove("hub-statistics");
+  document.body.classList.remove("statistics-view");
   for (const id of ["repetition-header", "repetition-search", "repetition-tabs"]) $(id).classList.remove("hidden");
   for (const id of ["statistics-header", "section-plan", "plan-report", "section-statistics-review"]) $(id).classList.add("hidden");
   // сетка «Базы» шире, чтобы влезли две колонки; страницы и повторение — узкие, текст читается короткими строками

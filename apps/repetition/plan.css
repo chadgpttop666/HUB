@@ -1,0 +1,33 @@
+body.statistics-view { padding: clamp(14px, 3vw, 36px); }
+.statistics-view .wrap { max-width: none; padding: 0; }
+.statistics-view .hub-statistics { max-width: 74rem; }
+.statistics-view .stats-nav button { border-radius: 0; }
+.statistics-view .timerbar { margin: 0; background: var(--surface-strong); }
+.statistics-view .card { background: var(--surface-strong); }
+#section-plan { display: grid; gap: var(--space-3); min-width: 0; }
+.plan-heading, .plan-date-nav, .plan-day-heading {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-2);
+}
+.plan-date-nav { flex-wrap: nowrap; color: var(--text-muted); }
+.plan-date-nav time { min-width: 7rem; text-align: center; }
+.plan-day-heading .hub-section-title, .plan-heading .hub-section-title { margin: 0; }
+.plan-week .stats-summary { grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr)); margin: 0; }
+.plan-week h3 { margin: 0; }
+.plan-week > .plan-heading { margin-bottom: var(--space-2); }
+.plan-day-heading .hub-muted { font-variant-numeric: tabular-nums; }
+.pl-day .pl-grid { margin: 0; grid-template-columns: minmax(7rem, 11rem) minmax(0, 1fr); gap: var(--space-2) var(--space-3); }
+.pl-day .pl-k { color: var(--text); overflow-wrap: anywhere; }
+.pl-day .pl-v { gap: var(--space-2); min-width: 0; align-items: center; }
+.pl-day .pl-num { min-height: var(--control-sm); }
+.pl-day .pl-num:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.plan-history { min-width: 0; overflow-x: auto; }
+.plan-history .pl-row.sel td { font-weight: 400; }
+.plan-history .pl-row .hub-btn { white-space: nowrap; }
+.plan-history .pl-row.sel .hub-btn { color: var(--accent); }
+#plan-report summary { cursor: pointer; color: var(--text); }
+#plan-report-body .card { background: var(--surface-sunken); }
+@media (max-width: 560px) {
+  .pl-day .pl-grid { grid-template-columns: minmax(0, 1fr); }
+  .pl-day .pl-k:not(:first-child) { border-top: 1px solid var(--line-soft); padding-top: var(--space-2); }
+  .plan-heading { align-items: flex-start; }
+}

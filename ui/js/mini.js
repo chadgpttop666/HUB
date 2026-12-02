@@ -3,6 +3,9 @@
    Хаб заперт — мысль запирается ключом этого устройства и попадёт в корзину после входа (src-tauri/src/quick.rs). */
 import { core, inTauri } from "./core.js";
 import { tagsOf } from "./state.js";
+import { checkedFiles } from "./app-api.js";
+import { isFileDrag, readDroppedFiles } from "./capture-files.js";
+import { cachedThemeSchedule, canonicalThemeId, themeAt } from "./theme-time.js";
 
 const H = window.HubUI;
 const $ = s => document.querySelector(s);
@@ -19,14 +22,16 @@ let themeRequest = 0, appliedTokens = [];
 async function applyTheme() {
   const request = ++themeRequest;
   const get = k => { try { return localStorage.getItem(k); } catch { return null; } };
-  const id = get("hub:theme"), base = get("hub:theme-base") || "dark";
+  const id = canonicalThemeId(get("hub:theme")), base = get("hub:theme-base") || "dark";
   document.documentElement.setAttribute("data-theme", base);
   for (const tid of [id, "forest", "mist", "solid"]) {
     if (!tid || !/^[a-z0-9-]+$/.test(tid)) continue;
     try {
-      const t = await (await fetch(`hub/themes/${tid}/theme.json`)).json();
-      if (t.base !== base) continue;
+      const source = await (await fetch(`hub/themes/${tid}/theme.json`)).json();
+      const t = themeAt(source, cachedThemeSchedule());
+      if (tid !== id && t.base !== base) continue;
       if (request !== themeRequest) return;
+      document.documentElement.dataset.theme = t.base;
       const tokens = t.tokens || {};
       for (const name of appliedTokens) if (!(name in tokens)) document.documentElement.style.removeProperty(`--${name}`);
       for (const [k, v] of Object.entries(tokens)) document.documentElement.style.setProperty(`--${k}`, v);
@@ -67,19 +72,43 @@ attach.addEventListener("click", async () => {
   }
 });
 fileInput.addEventListener("cancel", pickerDone);
+function setAttachments(picked) {
+  if (!picked.length || busy) return;
+  try {
+    files = checkedFiles(picked);
+    send.disabled = false;
+    idle();
+  } catch (error) { note.textContent = error.message; }
+}
 fileInput.addEventListener("change", () => {
   pickerDone();
-  const picked = [...fileInput.files];
+  setAttachments([...fileInput.files]);
   fileInput.value = "";
-  if (!picked.length) return;
-  if (picked.length > 8 || picked.reduce((sum, file) => sum + file.size, 0) > 24 * 1024 * 1024) {
-    note.textContent = "До 8 файлов общим размером до 24 МиБ";
-    return;
-  }
-  files = picked;
-  send.disabled = false;
-  idle();
 });
+document.addEventListener("dragover", event => {
+  if (!isFileDrag(event)) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = busy ? "none" : "copy";
+});
+document.addEventListener("drop", event => {
+  if (!isFileDrag(event)) return;
+  event.preventDefault();
+  setAttachments([...files, ...event.dataTransfer.files]);
+});
+if (inTauri) {
+  const hint = value => form.classList.toggle("is-dragging", value);
+  core.onDragDrop({
+    enter: () => hint(!busy),
+    over: () => hint(!busy),
+    leave: () => hint(false),
+    async drop(payload) {
+      hint(false);
+      if (busy || !payload?.paths?.length) return;
+      try { setAttachments([...files, ...await readDroppedFiles(payload.paths, true)]); }
+      catch (error) { note.textContent = error.message; }
+    },
+  });
+}
 note.addEventListener("click", event => {
   if (!event.target.closest("[data-clear]")) return;
   files = [];
@@ -129,7 +158,7 @@ document.addEventListener("keydown", e => {
 });
 
 if (inTauri) window.__TAURI__.event.listen("mini://shown", shown);
-window.addEventListener("storage", event => { if (event.key === "hub:theme" || event.key === "hub:theme-base") void applyTheme(); });
+window.addEventListener("storage", event => { if (["hub:theme", "hub:theme-phase", "hub:theme-schedule"].includes(event.key) || event.key === "hub:theme-base") void applyTheme(); });
 H.init(document);
 void applyTheme();
 shown();

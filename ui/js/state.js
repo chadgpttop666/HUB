@@ -163,12 +163,6 @@ export class HubState extends EventTarget {
     this.changed("inbox");
     return item;
   }
-  restore(item) {
-    if (!item || this.items.some(x => x.id === item.id) || this.trashItems.some(x => x.id === item.id)) return;
-    this.items.push(item);
-    this.saveItem(item);
-    this.changed("inbox");
-  }
   async setTrashed(id, trashed) {
     const item = (trashed ? this.items : this.trashItems).find(x => x.id === id);
     if (!item || this.trashChanges.has(id)) return false;
@@ -220,13 +214,20 @@ export class HubState extends EventTarget {
     this.changed("deliveries");
     return d;
   }
-  cancelDelivery(id) {
-    const i = this.deliveries.findIndex(d => d.id === id);
-    if (i < 0) return null;
-    const [d] = this.deliveries.splice(i, 1);
-    this.save(`deliveries/${id}`, undefined);
+  async cancelDelivery(id) {
+    const delivery = this.deliveries.find(d => d.id === id);
+    if (!delivery) return null;
+    await this.save(`deliveries/${id}`, undefined);
+    this.deliveries = this.deliveries.filter(d => d.id !== id);
     this.changed("deliveries");
-    return d;
+    return delivery;
+  }
+  async restoreDeliveryItem(item) {
+    if (this.trashItems.some(entry => entry.id === item.id)) throw new Error("Карточка уже в мусоре");
+    if (this.items.some(entry => entry.id === item.id)) return;
+    await this.saveItem(item);
+    if (!this.items.some(entry => entry.id === item.id)) this.items.push(item);
+    this.changed("inbox");
   }
 
   /* карточки «Сегодня» */
