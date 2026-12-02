@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{Emitter, State, WebviewWindow};
+use tauri::{Emitter, Manager, State, WebviewWindow};
 
 use crate::store::{now_ms, write_atomic, Store};
 use crate::sync::Clock;
@@ -473,13 +473,21 @@ fn popup(window: &WebviewWindow) -> Result<(), String> {
     }
 }
 
+fn quick_access(window: &WebviewWindow, store: &Store) -> Result<(), String> {
+    popup(window)?;
+    if !store.is_open() && !window.state::<crate::desktop::Desktop>().chronos_when_locked() {
+        return Err("Разблокируйте Хаб, чтобы открыть быстрые занятия Хроноса".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn chronos_quick_view(
     window: WebviewWindow,
     quick: State<'_, ChronosQuick>,
     store: State<'_, Store>,
 ) -> Result<QuickView, String> {
-    popup(&window)?;
+    quick_access(&window, &store)?;
     quick.view(&store)
 }
 
@@ -490,7 +498,7 @@ pub async fn chronos_quick_action(
     store: State<'_, Store>,
     action: Action,
 ) -> Result<QuickView, String> {
-    popup(&window)?;
+    quick_access(&window, &store)?;
     let (view, changed) = quick.apply(&store, action, now_ms())?;
     if !changed.is_empty() && store.is_open() {
         let _ = window.emit_to(

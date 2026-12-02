@@ -35,13 +35,14 @@ pub struct Prefs {
     pub close_to_tray: bool,
     pub capture_shortcut: String,
     pub chronos_shortcut: String,
+    pub chronos_when_locked: bool,
     /// Подсказку «хаб в трее» уже показывали
     pub tray_hint_shown: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { close_to_tray: true, tray_hint_shown: false, capture_shortcut: DEFAULT_CAPTURE.into(), chronos_shortcut: DEFAULT_CHRONOS.into() }
+        Prefs { close_to_tray: true, tray_hint_shown: false, capture_shortcut: DEFAULT_CAPTURE.into(), chronos_shortcut: DEFAULT_CHRONOS.into(), chronos_when_locked: cfg!(windows) }
     }
 }
 
@@ -62,6 +63,7 @@ impl Desktop {
     fn get(&self) -> Prefs {
         self.prefs.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
+    pub(crate) fn chronos_when_locked(&self) -> bool { self.get().chronos_when_locked }
     fn update(&self, f: impl FnOnce(&mut Prefs)) -> Result<(), String> {
         let mut p = self.prefs.lock().unwrap_or_else(|e| e.into_inner());
         let mut next = p.clone();
@@ -399,6 +401,7 @@ pub struct DesktopPrefs {
     capture_available: bool,
     chronos_shortcut: String,
     chronos_available: bool,
+    chronos_when_locked: bool,
 }
 
 #[tauri::command]
@@ -415,6 +418,7 @@ pub fn desktop_prefs(app: AppHandle, d: State<'_, Desktop>, hub: State<'_, Hub>)
         capture_shortcut: p.capture_shortcut,
         chronos_available: chronos != capture && chronos.is_some_and(|key| manager.is_registered(key)),
         chronos_shortcut: p.chronos_shortcut,
+        chronos_when_locked: p.chronos_when_locked,
     }
 }
 
@@ -454,9 +458,12 @@ fn change_shortcut(app: &AppHandle, d: &Desktop, action: DesktopShortcut, shortc
 }
 
 #[tauri::command]
-pub fn desktop_set(app: AppHandle, d: State<'_, Desktop>, close_to_tray: Option<bool>, autostart: Option<bool>) -> Result<(), String> {
-    if let Some(v) = close_to_tray {
-        d.update(|p| p.close_to_tray = v)?;
+pub fn desktop_set(app: AppHandle, d: State<'_, Desktop>, close_to_tray: Option<bool>, autostart: Option<bool>, chronos_when_locked: Option<bool>) -> Result<(), String> {
+    if close_to_tray.is_some() || chronos_when_locked.is_some() {
+        d.update(|p| {
+            if let Some(value) = close_to_tray { p.close_to_tray = value; }
+            if let Some(value) = chronos_when_locked { p.chronos_when_locked = value; }
+        })?;
     }
     if let Some(v) = autostart {
         let a = app.autolaunch();

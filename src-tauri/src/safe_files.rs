@@ -1,6 +1,6 @@
 //! Открытие файлов пакетов и локальных ресурсов без переходов по ссылкам.
 use std::fs::File;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Component, Path};
 
 fn invalid() -> io::Error {
