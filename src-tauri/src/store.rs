@@ -312,7 +312,7 @@ impl Store {
         changes.insert(id.clone(), change.clone());
         if let Some(dir) = &self.outbox {
             let bytes = serde_json::to_vec(&change).map_err(|e| e.to_string())?;
-            write_atomic(&dir.join(format!("{id}.sealed")), &self.seal(&bytes)?)?;
+            write_atomic(&dir.join(format!("{id}.sealed")), &crypto::seal(&self.data_key()?, &bytes))?;
         }
         Ok(Some(clock))
     }
