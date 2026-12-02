@@ -5,7 +5,7 @@ const idPattern = /^[a-z0-9_-]{1,32}$/;
 const appPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const reminderKinds = new Set(["silent", "normal", "alarm"]);
 const maxDate = 32_503_680_000_000;
-const limits = { count: 8, bytes: 24 * 1024 * 1024 };
+export const attachmentLimits = { count: 8, bytes: 24 * 1024 * 1024 };
 const esc = text => String(text ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 // Префикс длины отделяет пространство приложения от ключа даже при наличии дефиса.
@@ -90,10 +90,10 @@ export async function confirmAppAlarm(name, at) {
 
 export function checkedFiles(input) {
   if (input === undefined) return [];
-  if (!Array.isArray(input) || input.length > limits.count || input.some(file => !(file instanceof File))) {
-    throw new Error(`Выберите до ${limits.count} файлов`);
+  if (!Array.isArray(input) || input.length > attachmentLimits.count || input.some(file => !(file instanceof File))) {
+    throw new Error(`Выберите до ${attachmentLimits.count} файлов`);
   }
-  if (input.reduce((bytes, file) => bytes + file.size, 0) > limits.bytes) throw new Error("Общий размер файлов должен быть до 24 МБ");
+  if (input.reduce((bytes, file) => bytes + file.size, 0) > attachmentLimits.bytes) throw new Error("Общий размер файлов должен быть до 24 МБ");
   return input;
 }
 

@@ -1,6 +1,7 @@
 /* install.js — установка приложений и тем из папки или zip (этап 3).
    Перетащил в окно → хаб показывает, что приложение просит, и что в нём не по правилам → «Установить». */
 import { core, inTauri } from "./core.js";
+import { droppedName, readDroppedFiles } from "./capture-files.js";
 
 const H = window.HubUI;
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -92,22 +93,25 @@ export async function uninstall(app, ctx) {
 
 /* Нативный WebView перехватывает системное перетаскивание до DOM-событий iframe. */
 const repertoire = /\.(zip|json|md|markdown|txt|jpe?g|png|gif|webp|bmp|svg|avif|mp4|m4v|webm|mov|mkv|mp3|m4a|ogg|opus|wav|flac|aac)$/i;
-const fileName = path => path.split(/[\\/]/).pop();
+
 export function watchDrops(ctx) {
   if (!inTauri) return;
   let overlay, paths = [], destination;
   const show = ({ position } = {}) => {
     if (!ctx.unlocked() || !paths.length) return;
-    const forRepetition = paths.every(path => repertoire.test(path)) && !!ctx.repetitionAt(position);
-    if (overlay && destination === forRepetition) return;
-    destination = forRepetition;
+    const area = ctx.captureAt(position) ? "capture"
+      : paths.every(path => repertoire.test(path)) && ctx.repetitionAt(position) ? "repetition" : "install";
+    if (overlay && destination === area) return;
+    destination = area;
     if (!overlay) {
       overlay = document.createElement("div");
       overlay.className = "shell-drop";
       document.body.appendChild(overlay);
     }
-    const name = paths.length === 1 ? fileName(paths[0]) : `Файлов: ${paths.length}`;
-    overlay.innerHTML = `<div class="hub-drop"><i data-icon="${forRepetition ? "import" : "package"}"></i><h2 class="hub-drop__title">${forRepetition ? "Импортировать в «Повторение»" : "Установить приложение или тему"}</h2>
+    const name = paths.length === 1 ? droppedName(paths[0]) : `Файлов: ${paths.length}`;
+    const [icon, title] = area === "capture" ? ["paperclip", "Прикрепить к мысли"]
+      : area === "repetition" ? ["import", "Импортировать в «Повторение»"] : ["package", "Установить приложение или тему"];
+    overlay.innerHTML = `<div class="hub-drop"><i data-icon="${icon}"></i><h2 class="hub-drop__title">${title}</h2>
       <p class="hub-drop__text">${esc(name)}</p></div>`;
     H.icons(overlay);
   };
@@ -120,6 +124,14 @@ export function watchDrops(ctx) {
       hide();
       const dropped = payload?.paths || [];
       if (!ctx.unlocked() || !dropped.length) return;
+      const capture = ctx.captureAt(payload.position);
+      if (capture) {
+        try {
+          const files = await readDroppedFiles(dropped, true);
+          if (ctx.unlocked()) ctx.attachCapture(capture, files);
+        } catch (error) { ctx.toast(error.message, { tone: "danger", icon: "circle-alert" }); }
+        return;
+      }
       const target = dropped.every(path => repertoire.test(path)) && ctx.repetitionAt(payload.position);
       if (!target) {
         if (dropped.every(path => repertoire.test(path) && !/\.zip$/i.test(path))) {
@@ -133,16 +145,7 @@ export function watchDrops(ctx) {
           if (ctx.unlocked()) await installFromPath(dropped[0], ctx);
           return;
         }
-        const files = [];
-        let total = 0;
-        for (const path of dropped) {
-          const bytes = await core.readDroppedFile(path);
-          const file = new File([bytes], fileName(path));
-          total += file.size;
-          if (total > 64 * 1024 * 1024) throw new Error("Файлы занимают больше 64 МБ. Откройте их через выбор файла в приложении");
-          files.push(file);
-        }
-        ctx.importRepetition(target, files);
+        ctx.importRepetition(target, await readDroppedFiles(dropped));
       } catch (err) {
         ctx.toast(String(err.message || err), { tone: "danger", icon: "circle-alert", timeout: 8000 });
       }

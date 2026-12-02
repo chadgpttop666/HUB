@@ -601,6 +601,14 @@ await test("системное перетаскивание направляет
     });
     await native.goto(URL0);
     await native.waitForSelector("#screen-today:visible");
+    await native.waitForFunction(() => window.__dropTest.events["tauri://drag-drop"]);
+    await native.evaluate(() => {
+      const area = document.querySelector("#capture-main").getBoundingClientRect();
+      const position = { x: (area.left + 20) * devicePixelRatio, y: (area.top + 20) * devicePixelRatio };
+      window.__dropTest.events["tauri://drag-drop"]({ payload: { paths: ["C:/notes/для-корзины.txt"], position } });
+    });
+    await native.locator("#capture-main").getByText("для-корзины.txt", { exact: true }).waitFor();
+    assert(!(await native.evaluate(() => window.__dropTest.invoked.includes("package_inspect"))), "вложение не открывает установщик");
     await native.locator('[data-card="repetition"]').click({ position: { x: 60, y: 55 } });
     await native.evaluate(() => {
       const frame = document.querySelector('iframe[data-app="repetition"]');
@@ -1565,14 +1573,20 @@ await test("Тема по времени меняется через полно�
     await config.fill(".hub-lock__form input", PASSWORD);
     await config.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("chronos"));
     await config.evaluate(() => window.__hubShell.go("settings"));
-    await config.getByLabel("Тема на этот период").selectOption("forest-evening");
-    await config.getByRole("button", { name: "Сохранить расписание темы" }).click();
-    eq(await config.locator("html").getAttribute("data-active-theme"), "forest-evening");
-    eq(await config.locator('[data-theme-id="forest"]').getAttribute("aria-checked"), "true");
-    for (const [time, expected] of [["06:00", "forest-evening"], ["07:00", "forest"]]) {
-      await config.clock.setFixedTime(new Date(`2026-12-03T${time}:00+05:00`));
+    eq(await config.locator('[data-theme-id="forest-evening"]').count(), 0, "вечернее оформление внутри Леса");
+    eq(await config.locator('#theme-schedule [name="start"]').inputValue(), "20:00", "вечерний режим включается с 20:00");
+    assert(await config.getByLabel("Включать по расписанию").isChecked());
+    const html = config.locator("html");
+    const dayPhoto = await html.evaluate(root => root.style.getPropertyValue("--hub-photo"));
+    const dayVeil = await html.evaluate(root => root.style.getPropertyValue("--scrim-mid"));
+    for (const [date, time, expected] of [["02", "19:59", "day"], ["02", "20:00", "evening"], ["03", "06:59", "evening"], ["03", "07:00", "day"]]) {
+      await config.clock.setFixedTime(new Date(`2026-12-${date}T${time}:00+05:00`));
       await config.evaluate(() => window.dispatchEvent(new Event("focus")));
-      eq(await config.locator("html").getAttribute("data-active-theme"), expected);
+      eq(await html.getAttribute("data-active-theme"), "forest");
+      eq(await html.getAttribute("data-theme-phase"), expected);
+      eq(await html.evaluate(root => root.style.getPropertyValue("--hub-photo")), dayPhoto);
+      eq(await html.evaluate(root => root.style.getPropertyValue("--scrim-mid") === ""), false);
+      eq(await html.evaluate((root, before) => root.style.getPropertyValue("--scrim-mid") === before, dayVeil), expected === "day");
     }
 
     await config.getByRole("button", { name: "Заменить ключ восстановления" }).click();
@@ -1634,6 +1648,61 @@ await test("Android: виджет открывает быстрые заняти
   } finally { await phone.close(); }
 });
 
+await test("Корзина: перетаскивание, фото и Ctrl+Z до и после попадания в список", async () => {
+  const box = await browser.newPage();
+  box.setDefaultTimeout(12_000);
+  try {
+    await box.addInitScript(password => { if (window === window.top) localStorage.setItem("hubdev-keys", password); }, PASSWORD);
+    await box.goto(URL0);
+    await box.getByText("Нажмите любую клавишу").waitFor();
+    await box.keyboard.press("Space");
+    await box.fill(".hub-lock__form input", PASSWORD);
+    await box.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("nine-lists"));
+    await box.locator("#capture-main").evaluate(form => {
+      const transfer = new DataTransfer();
+      const pixel = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0voAAAAASUVORK5CYII="), c => c.charCodeAt(0));
+      transfer.items.add(new File([pixel], "Фото.png", { type: "image/png" }));
+      transfer.items.add(new File(["Ещё файл"], "Текст.txt", { type: "text/plain" }));
+      form.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    });
+    const composer = box.locator("#capture-main");
+    await composer.getByText("Фото.png, Текст.txt", { exact: true }).waitFor();
+    await composer.locator(".hub-capture__input").fill("Из теста #проект");
+    await composer.locator(".hub-capture__send").click();
+    await box.evaluate(() => window.__hubShell.go("triage"));
+    const photo = box.getByRole("img", { name: "Фото.png" });
+    await photo.waitFor();
+    assert(await photo.evaluate(img => img.naturalWidth === 1), "фото открывается из файла в Корзине");
+    const item = await box.evaluate(() => window.__hubShell.state.items[0]);
+
+    await box.keyboard.press("2");
+    await box.getByText("Перенесено в «Когда-нибудь потом»", { exact: true }).waitFor();
+    await box.keyboard.press("Control+z");
+    await box.locator("#triage-item").getByText("Из теста #проект", { exact: true }).waitFor();
+    await photo.waitFor();
+    eq(await box.evaluate(() => window.__hubShell.state.deliveries.length), 0);
+
+    await box.keyboard.press("6");
+    await box.getByText("Перенесено в «Проекты»", { exact: true }).waitFor();
+    await box.waitForFunction(async id => {
+      const { state, core } = window.__hubShell;
+      return !state.deliveries.length && (await core.get("nine-lists", `records/${id}`))?.list === "projects";
+    }, item.id);
+    await box.evaluate(() => window.__hubShell.openApp("nine-lists"));
+    const app = box.frameLocator('iframe[data-app="nine-lists"]');
+    const projects = app.getByRole("button", { name: "Проекты", exact: true });
+    await projects.click();
+    await app.getByText("Из теста #проект", { exact: true }).waitFor();
+    await projects.press("Control+z");
+    await box.getByText("Карточка вернулась в Корзину", { exact: true }).waitFor();
+    await app.getByText("Из теста #проект", { exact: true }).waitFor({ state: "hidden" });
+    eq(await box.evaluate(() => window.__hubShell.state.items[0]), item, "сохранены id, метки и метаданные вложений");
+    await box.evaluate(() => window.__hubShell.go("triage"));
+    await photo.waitFor();
+    await box.getByText("Текст.txt", { exact: true }).waitFor();
+  } finally { await box.close(); }
+});
+
 await test("9 списков: направления разбора, календарь, сделано и восстановление мусора на телефоне", async () => {
   const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, deviceScaleFactor: 1 });
   try {
@@ -1654,10 +1723,11 @@ await test("9 списков: направления разбора, кален�
     }, { text, attachment });
     await phone.locator('[data-card="nine-lists"]').getByText("Списки", { exact: true }).waitFor();
     const destinations = ["Бэклог", "Проекты", "Ожидание", "Когда-нибудь потом", "Заметки", "Календарь"];
+    const byKey = ["Бэклог", "Когда-нибудь потом", "Заметки", "Календарь", "Ожидание", "Проекты"];
     const texts = ["Купить краску", "Собрать стеллаж", "Согласование", "Выучить итальянский", "Идея #конспект", "Встреча 31.12 в 15:00"];
     for (const [index, title] of destinations.entries()) {
       const item = await addThought(texts[index], index === 4 ? "идея.txt" : null);
-      if (index === 0) eq(await phone.locator(".hub-target__name").allTextContents(), [...destinations, "Повторение"]);
+      if (index === 0) eq(await phone.locator(".hub-target__name").allTextContents(), [...byKey, "Повторение"]);
       await phone.locator("[data-target]").filter({ has: phone.getByText(title, { exact: true }) }).click();
       await phone.waitForFunction(id => !window.__hubShell.state.items.some(item => item.id === id), item.id);
     }

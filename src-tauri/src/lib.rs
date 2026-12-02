@@ -381,17 +381,17 @@ fn window_focused(window: WebviewWindow) -> bool {
     window.is_focused().unwrap_or(true) && !window.is_minimized().unwrap_or(false)
 }
 
-/* Файлы, явно переданные через системное перетаскивание в главное окно. */
+/* Разрешения на чтение явно переданных файлов относятся к окну, принявшему перетаскивание. */
 #[derive(Default)]
-struct DroppedFiles(std::sync::Mutex<Vec<PathBuf>>);
+struct DroppedFiles(std::sync::Mutex<std::collections::BTreeMap<String, Vec<PathBuf>>>);
 
 fn remember_drop(app: &AppHandle, label: &str, event: &tauri::DragDropEvent) {
-    if label != "main" {
+    if !matches!(label, "main" | "mini") {
         return;
     }
     if let tauri::DragDropEvent::Drop { paths, .. } = event {
         if let Some(files) = app.try_state::<DroppedFiles>() {
-            *files.0.lock().unwrap_or_else(|e| e.into_inner()) = paths.clone();
+            files.0.lock().unwrap_or_else(|e| e.into_inner()).insert(label.into(), paths.clone());
         }
     }
 }
@@ -401,7 +401,7 @@ async fn dropped_package(window: WebviewWindow, store: State<'_, Store>, files: 
     if window.label() != "main" || !store.is_open() {
         return Err("Откройте хаб для установки".into());
     }
-    if !files.0.lock().unwrap_or_else(|e| e.into_inner()).contains(&path) {
+    if !files.0.lock().unwrap_or_else(|e| e.into_inner()).get("main").is_some_and(|paths| paths.contains(&path)) {
         return Err("Перетащите файл ещё раз".into());
     }
     tauri::async_runtime::spawn_blocking(move || Ok(path.is_dir() || packages::is_package_zip(&path)))
@@ -410,11 +410,13 @@ async fn dropped_package(window: WebviewWindow, store: State<'_, Store>, files: 
 
 #[tauri::command]
 async fn read_dropped_file(window: WebviewWindow, store: State<'_, Store>, files: State<'_, DroppedFiles>, path: PathBuf) -> Result<Response, String> {
-    if window.label() != "main" || !store.is_open() {
+    let label = window.label();
+    if label != "mini" && (label != "main" || !store.is_open()) {
         return Err("Откройте хаб для импорта файла".into());
     }
     {
-        let mut allowed = files.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut by_window = files.0.lock().unwrap_or_else(|e| e.into_inner());
+        let allowed = by_window.get_mut(label).ok_or("Перетащите файл ещё раз")?;
         let index = allowed.iter().position(|p| p == &path).ok_or("Перетащите файл ещё раз")?;
         allowed.swap_remove(index);
     }

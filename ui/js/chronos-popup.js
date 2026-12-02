@@ -1,3 +1,5 @@
+import { cachedThemeSchedule, canonicalThemeId, themeAt } from "./theme-time.js";
+
 const T = window.__TAURI__;
 const windowApi = T.window.getCurrentWindow();
 const H = window.HubUI;
@@ -149,7 +151,7 @@ async function loadTheme() {
   const request = ++themeRequest;
   const cached = name => { try { return localStorage.getItem(name); } catch { return null; } };
   const settings = await T.core.invoke("data_get", { ns: "hub", key: "settings" }).catch(() => null);
-  const candidate = cached("hub:theme") || settings?.theme || "forest";
+  const candidate = canonicalThemeId(cached("hub:theme") || settings?.theme) || "forest";
   const id = /^[a-z0-9._-]{1,64}$/.test(candidate) ? candidate : "forest";
   let theme = await T.core.invoke("data_get", { ns: "hub", key: `themes/${id}` }).catch(() => null);
   if (!theme) {
@@ -157,6 +159,7 @@ async function loadTheme() {
     if (response.ok) theme = await response.json();
   }
   if (request !== themeRequest) return;
+  if (theme) theme = themeAt(theme, settings?.themeSchedules?.[id] ?? cachedThemeSchedule());
   const root = document.documentElement, tokens = theme?.tokens || {};
   root.dataset.theme = theme?.base || cached("hub:theme-base") || "dark";
   for (const name of appliedTokens) if (!(name in tokens)) root.style.removeProperty(`--${name}`);
@@ -169,7 +172,7 @@ const refreshTheme = () => void loadTheme().catch(console.warn);
 T.event.listen("hub://chronos-store", () => { void refresh(); refreshTheme(); });
 T.event.listen("hub://data-changed", ({ payload }) => { if (payload?.namespaces?.includes("chronos")) void refresh(); });
 T.event.listen("hub://chronos-shown", () => { if (!dialog.open) input.focus(); if (!loaded) void refresh(); });
-window.addEventListener("storage", event => { if (event.key === "hub:theme") refreshTheme(); });
+window.addEventListener("storage", event => { if (["hub:theme", "hub:theme-phase", "hub:theme-schedule"].includes(event.key)) refreshTheme(); });
 setInterval(() => { if (view.active) tick(); }, 1000);
 refreshTheme();
 void refresh();

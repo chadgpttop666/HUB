@@ -148,6 +148,7 @@ form.onsubmit = async event => {
   try {
     const entry = editing || { id: newId(), created: new Date().toISOString(), tags: [] };
     const next = classify({ ...entry, text }, fields.list.value);
+    delete next.inboxDeliveryId;
     for (const field of ["who", "outcome", "nextStep"]) {
       const fieldActive = field === "who" ? next.list === "waiting" : next.list === "projects";
       if (fieldActive) next[field] = fields[field].value.trim();
@@ -180,7 +181,9 @@ $("records").addEventListener("click", async event => {
   try {
     if (button.dataset.file != null) await download(entry, Number(button.dataset.file));
     if (button.dataset.action === "done") {
-      await save(classify(entry, "done"));
+      const next = classify(entry, "done");
+      delete next.inboxDeliveryId;
+      await save(next);
       H.toast("Перенесено в «Сделано»", { icon: "check" });
     }
     if (button.dataset.action === "restore") {
@@ -209,7 +212,7 @@ hub.data.watch(prefix, async (changes, { source }) => {
   }
   render();
 });
-hub.inbox.onItem(async (item, { type }) => {
+hub.inbox.onItem(async (item, { id: deliveryId, type }) => {
   await ready;
   if (!Object.hasOwn(lists, type)) return false;
   if (records.has(item.id)) return;
@@ -222,7 +225,7 @@ hub.inbox.onItem(async (item, { type }) => {
       attachments.push({ key, name: file.name, size: file.size });
     }
     const { id, text, created, device, tags, source } = item;
-    await save(classify({ id, text, created, device, tags, source, attachments }, type));
+    await save(classify({ id, text, created, device, tags, source, attachments, inboxDeliveryId: deliveryId }, type));
   })();
   imports.set(item.id, receive);
   try { await receive; } finally { imports.delete(item.id); }

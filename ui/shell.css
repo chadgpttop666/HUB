@@ -225,7 +225,6 @@ html.mini .hub-capture--mini { max-width: calc(100vw - var(--space-6)); }
 .shell-theme-preview__label { display: flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-sm); }
 .shell-theme-schedule { margin-top: var(--space-4); display: grid; gap: var(--space-2); }
 .shell-theme-schedule :is(h3, p) { margin: 0; }
-[data-theme-id="forest-evening"] .shell-theme-shot { box-shadow: inset 0 0 0 200px rgb(22 26 52 / 36%); }
 .shell-theme-editor { display: grid; gap: var(--space-3); margin-top: var(--space-4); }
 .shell-theme-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: var(--space-3) var(--space-4); }
 .shell-theme-controls :is(input, select) { max-width: 100%; accent-color: var(--accent); }
@@ -235,3 +234,8 @@ html.mini .hub-capture--mini { max-width: calc(100vw - var(--space-6)); }
 .shell-theme-preview__panel { background-color: var(--surface); }
 
 html[data-platform="phone"] #settings .hub-kbd { display: none; }
+
+.triage-files > li { display: grid; justify-items: start; gap: var(--space-1); margin-top: var(--space-2); overflow-wrap: anywhere; }
+.triage-photo { display: block; max-width: 100%; max-height: 18rem; border-radius: var(--radius-md); object-fit: contain; }
+.triage-photo[hidden] { display: none; }
+html.mini .hub-capture--mini.is-dragging { outline: 2px solid var(--accent); outline-offset: -2px; }

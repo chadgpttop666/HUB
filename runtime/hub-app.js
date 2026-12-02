@@ -664,6 +664,8 @@
   document.addEventListener("keydown", function (e) {
     var k = window.HubKeys && window.HubKeys.match(e, shortcuts);
     if (!k) return;
+    if (k === "undo" && (appId !== "nine-lists" || !visible ||
+      e.target?.isContentEditable || e.target?.closest?.("input, textarea, select, dialog"))) return;
     e.preventDefault(); e.stopPropagation();
     if (!e.repeat) send("hotkey", { key: k });
   }, true);
