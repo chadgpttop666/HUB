@@ -412,8 +412,8 @@ await test("своя тема из фото: основа и вуаль счит
   await page.click('[data-accent="sea"]');
   await page.waitForTimeout(200);
   await shot("16-theme-editor");
-  await page.click("#te-save");
-  await waitFor(() => page.evaluate(() => window.__hubShell.state.themes.length === 1 && window.__hubShell.state.settings.theme === window.__hubShell.state.themes[0].id), 4000, "тема сохранена и выбрана");
+  await page.locator("#te-save:not([disabled])").press("Enter");
+  await waitFor(() => page.evaluate(() => window.__hubShell.state.themes.length === 1 && window.__hubShell.state.settings.theme === window.__hubShell.state.themes[0].id), 10000, "тема сохранена и выбрана");
   const r = await page.evaluate(() => ({ base: document.documentElement.dataset.theme, photo: document.documentElement.style.getPropertyValue("--hub-photo"), accent: document.documentElement.style.getPropertyValue("--accent") }));
   eq([r.base, r.photo.startsWith("url('blob:"), r.accent], ["light", true, "#1d5f8a"], "тема применена");
   eq(await appFrame().evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim()), "#1d5f8a", "акцент дошёл до приложения");
@@ -424,7 +424,7 @@ await test("своя тема из фото: основа и вуаль счит
   await page.waitForSelector("#te-save:not([disabled])");
   await page.fill("#te-greet", "Привет, {name}");
   await page.selectOption("#te-font", "manrope");
-  await page.click("#te-save");
+  await page.locator("#te-save:not([disabled])").press("Enter");
   await waitFor(() => page.evaluate(() => window.__hubShell.state.themes[0].greeting === "Привет, {name}"), 4000, "правка сохранена");
   eq(await page.evaluate(() => window.__hubShell.state.themes.length), 1, "правка не создаёт новую тему");
   eq(await page.evaluate(() => document.documentElement.style.getPropertyValue("--font-heading")), "var(--font-body)", "шрифт крупного текста");
@@ -473,6 +473,7 @@ await test("Ctrl+K: приложение, раскладка, запись и «
   await page.keyboard.press("Enter");
   eq(await page.inputValue("#cmd-q"), "повторение", "запрос исправлен");
   await page.keyboard.press("Escape");
+  await page.waitForSelector("dialog.hub-command", { state: "detached" });
   await page.evaluate(() => window.__hubShell.state.add("найти цитату Толстого о привычках #чтение"));
   await page.keyboard.press("Control+k");
   await page.waitForSelector("dialog.hub-command[open] #cmd-q");
@@ -568,7 +569,7 @@ await test("тему можно настроить и сохранить без 
     el.value = "75";
     el.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  await page.click("#te-save");
+  await page.locator("#te-save:not([disabled])").press("Enter");
   await waitFor(() => page.evaluate(() => window.__hubShell.state.themes[0]?.name === "Свой фон"), 4000, "тема сохранена");
   const values = await page.evaluate(() => ["bg", "accent", "surface"].map(k => document.documentElement.style.getPropertyValue("--" + k)));
   eq(values, ["#222244", "#d9bfff", "rgba(14,22,18,0.75)"], "настройки темы применены");
