@@ -47,7 +47,14 @@ if (!m.includes("local.hub.mobile.OrbitLauncher")) {
   });
   if (!m.includes("local.hub.mobile.OrbitLauncher")) throw new Error("В манифесте Android не найдено главное окно");
 }
-for (const perm of ["android.permission.MANAGE_EXTERNAL_STORAGE", "android.permission.POST_NOTIFICATIONS", "android.permission.INTERNET", "android.permission.REQUEST_INSTALL_PACKAGES", "android.permission.SCHEDULE_EXACT_ALARM", "android.permission.RECEIVE_BOOT_COMPLETED", "android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK", "android.permission.WAKE_LOCK"]) {
+const optional = [
+  ["android.permission.MANAGE_EXTERNAL_STORAGE", process.env.HUB_ANDROID_SHARED_FOLDERS === "true"],
+  ["android.permission.REQUEST_INSTALL_PACKAGES", Boolean(process.env.HUB_UPDATE_PUBLIC_KEY?.trim())],
+];
+for (const [permission, enabled] of optional) {
+  if (!enabled) m = m.replace(new RegExp(`<uses-permission\\b[^>]*android:name="${permission.replaceAll(".", "\\.")}"[^>]*/>\\s*`, "g"), "");
+}
+for (const perm of [...optional.filter(([, enabled]) => enabled).map(([name]) => name), "android.permission.POST_NOTIFICATIONS", "android.permission.INTERNET", "android.permission.SCHEDULE_EXACT_ALARM", "android.permission.RECEIVE_BOOT_COMPLETED", "android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK", "android.permission.WAKE_LOCK"]) {
   if (!m.includes(perm)) m = m.replace(/<application/, `<uses-permission android:name="${perm}" />\n    <application`);
 }
 if (!m.includes("UpdateFileProvider")) {

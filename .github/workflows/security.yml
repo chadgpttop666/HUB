@@ -1,0 +1,44 @@
+name: Аудит зависимостей
+on:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '18 6 * * 1'
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Подготовить отчёты
+        run: mkdir audit
+      - name: npm и состав зависимостей
+        run: |
+          npm ci
+          npm sbom --sbom-format cyclonedx > audit/npm-sbom.json
+          npm audit --json > audit/npm-audit.json
+        continue-on-error: true
+      - name: RustSec и состав зависимостей
+        run: |
+          cargo metadata --format-version 1 --locked --manifest-path src-tauri/Cargo.toml > audit/cargo-metadata.json
+          cargo install cargo-audit --version 0.21.2 --locked
+          cargo audit --file src-tauri/Cargo.lock --json > audit/cargo-audit.json
+        continue-on-error: true
+      - name: Go и rclone
+        run: |
+          version=$(node -e 'import("./scripts/fetch-rclone.mjs").then(m => console.log(m.RCLONE_VERSION))')
+          git clone --quiet --depth 1 --branch "$version" https://github.com/rclone/rclone.git "$RUNNER_TEMP/rclone-audit"
+          go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+          (
+            cd "$RUNNER_TEMP/rclone-audit"
+            "$(go env GOPATH)/bin/govulncheck" -mode source -scan module -json ./...
+          ) > audit/rclone-audit.json
+        continue-on-error: true
+      - name: Сохранить отчёты
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dependency-audit-${{ github.sha }}
+          path: audit/
