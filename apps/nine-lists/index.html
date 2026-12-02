@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>9 списков</title>
+  <link rel="stylesheet" href="lists.css">
+  <script defer src="lists.js"></script>
+</head>
+<body>
+<main class="lists">
+  <header class="lists-header">
+    <h1 class="hub-page-title">9 списков</h1>
+    <button class="hub-btn hub-btn--sm lists-trash" id="trash" type="button" aria-pressed="false"><i data-icon="trash-2"></i>Мусор</button>
+  </header>
+  <nav class="lists-nav" aria-label="Списки" id="tabs"></nav>
+  <section class="lists-section" aria-labelledby="list-title">
+    <header class="lists-header">
+      <div>
+        <h2 class="hub-section-title" id="list-title">Бэклог</h2>
+        <p class="hub-muted" id="list-description"></p>
+      </div>
+      <button class="hub-btn hub-btn--primary hub-btn--sm" id="add" type="button"><i data-icon="plus"></i>Добавить</button>
+    </header>
+    <p class="hub-hint hub-hint--error" id="status" role="status" hidden></p>
+    <div class="hub-empty lists-empty" id="empty" hidden>
+      <span class="hub-empty__icon" id="empty-icon"></span>
+      <p class="hub-empty__title" id="empty-title"></p>
+    </div>
+    <ul class="lists-records" id="records"></ul>
+  </section>
+</main>
+<dialog class="hub-dialog lists-dialog" id="editor" aria-labelledby="editor-title">
+  <form id="edit-form">
+    <h2 class="hub-dialog__title" id="editor-title">Новая запись</h2>
+    <label class="hub-field"><span class="hub-label">Список</span><select class="hub-input" name="list" id="list-picker"></select></label>
+    <label class="hub-field"><span class="hub-label">Запись</span><textarea class="hub-input" name="text" rows="3" maxlength="4000"></textarea></label>
+    <label class="hub-field" id="who-field" hidden><span class="hub-label">От кого ждём</span><input class="hub-input" name="who" maxlength="160"></label>
+    <div class="lists-project-fields" id="project-fields" hidden>
+      <label class="hub-field"><span class="hub-label">Результат проекта</span><input class="hub-input" name="outcome" maxlength="240"></label>
+      <label class="hub-field"><span class="hub-label">Первый шаг</span><input class="hub-input" name="nextStep" maxlength="240"></label>
+    </div>
+    <p class="hub-hint hub-hint--error" id="edit-error" role="alert" hidden></p>
+    <div class="hub-dialog__actions">
+      <button class="hub-btn hub-btn--quiet" id="cancel" type="button">Отмена</button>
+      <button class="hub-btn hub-btn--primary" type="submit">Сохранить</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

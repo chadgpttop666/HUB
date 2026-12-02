@@ -182,6 +182,12 @@
       drainItems();
     }
   };
+  if (appId === "nine-lists") inbox.trash = {
+    list: function () { return call("inbox.trash.list", {}); },
+    restore: function (id) { return call("inbox.trash.restore", { id: id }); },
+    file: function (id, index) { return call("inbox.trash.file", { id: id, index: index }); },
+    watch: function (fn) { return on("inbox.trash-changed", fn); }
+  };
 
   /* ───────── тема ───────── */
   var theme = boot.theme || { id: "forest", base: "dark", tokens: {} };
