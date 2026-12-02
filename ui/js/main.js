@@ -256,7 +256,7 @@ function openApp(id, action, event) {
   showScreen("shell"); $("#settings").hidden = true;
   if (target === "repetition" && !action) host.show(target, { open: "library" }, "app.open");
   else if (target === "statistics" && !action) host.show(target, { open: "overview" }, "app.open");
-  else host.show(target, action, event);
+  else host.show(target, action, event, screen);
   $("#appbar-title").textContent = host.name(id);
   renderRail(); remember();
   requestAnimationFrame(() => host.focus(target));
@@ -1217,7 +1217,7 @@ core.onDataChanged(async ({ namespaces = [], keys = {} } = {}) => {
   }
   for (const ns of namespaces) {
     if (ns === "hub" || !host.frames.has(ns)) continue;
-    const shown = view.name === "app" && view.app === ns;
+    const shown = view.name === "app" && host.active === ns;
     const watching = host.frames.get(ns).watching;
     void host.refreshData(ns, keys[ns]);
     if (shown && !watching) toast(`Пришли изменения с другого устройства — «${host.name(ns)}» обновлено`, { icon: "refresh-cw" });

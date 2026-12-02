@@ -636,11 +636,14 @@ function setDB(parts) {
 // загрузка: новая база → иначе перенос из прежней версии → иначе пусто
 function loadDB() {
   const meta = readKey(KEYS.meta);
+  const plan = readKey(KEYS.plan);
+  const savedLog = readKey(KEYS.log);
+  const log = Array.isArray(savedLog) ? savedLog : null;
   const recordKeys = storedRecordKeys();
   const records = loadRecords(recordKeys);
   if ((meta && meta.version === 2) || records.length || recordKeys.length) {
     setDB({ records, people: readKey(KEYS.people) || [],
-            schools: readKey(KEYS.schools) || [], log: readKey(KEYS.log) || [], meta, plan: readKey(KEYS.plan) });
+            schools: readKey(KEYS.schools) || [], log, meta, plan });
     savedRecords = new Map(db.records.map(record => [recordKey(record.id), JSON.stringify({ record })]));
     for (const k of Object.keys(KEYS)) if (k !== "records") savedParts.set(k, JSON.stringify(db[k]));
     if (!db.meta.inboxMarked) {
@@ -652,11 +655,12 @@ function loadDB() {
   }
   const items = readKey(OLD.items), mats = readKey(OLD.mats), stats = readKey(OLD.stats);
   if ((Array.isArray(items) && items.length) || (Array.isArray(mats) && mats.length)) {
-    setDB(migrateOld({ items: items || [], mats: mats || [], stats }));
+    const migrated = migrateOld({ items: items || [], mats: mats || [], stats });
+    setDB({ ...migrated, ...(plan ? { plan } : {}), ...(log ? { log } : {}) });
     saveDB();   // старые ключи не трогаем — они остаются резервной копией
     return `Данные прежней версии перенесены: записей — ${db.records.length}. Старые данные сохранены в браузере как резервная копия.`;
   }
-  setDB({});
+  setDB({ meta, log, plan });
   return null;
 }
 
@@ -3598,7 +3602,7 @@ async function importData(input) {
 
 // ---------- отрисовка и события ----------
 let renderedDay;
-let statisticsScreen = "";
+let statisticsScreen = window.hub?.stats?.initialScreen || "";
 function renderStatisticsScreen() {
   const planner = statisticsScreen === "planner";
   $("statistics-section-title").textContent = planner ? "Дневник плана" : "Подробно о повторении";

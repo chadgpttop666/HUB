@@ -1455,7 +1455,13 @@ await test("Статистика: обзор по трём источникам,
     const repetition = overview.frameLocator("iframe[data-app=repetition]");
     await repetition.getByRole("heading", { name: "Дневник плана", exact: true }).waitFor();
     await repetition.getByText("Учебные блоки", { exact: true }).first().waitFor();
-    eq(await repetition.locator("[data-pv-min='blocks|2026-12-02']").inputValue(), "50", "сохранённый учебный блок доступен из плана");
+    const blockMinutes = repetition.locator("[data-pv-min='blocks|2026-12-02']");
+    eq(await blockMinutes.inputValue(), "50", "сохранённый учебный блок доступен из плана");
+    await repetition.getByRole("button", { name: "+ блок", exact: true }).click();
+    eq(await blockMinutes.inputValue(), "100", "дневник можно редактировать из Статистики");
+    await overview.evaluate(async () => { await window.__hubShell.host.reload("repetition"); });
+    await repetition.getByRole("heading", { name: "Дневник плана", exact: true }).waitFor();
+    eq(await blockMinutes.inputValue(), "100", "после загрузки остаётся открытым тот же раздел");
     await overview.evaluate(() => window.__hubShell.openApp("repetition"));
     await repetition.getByRole("heading", { name: "Теории и повторение" }).waitFor();
     assert(!(await repetition.locator("#section-plan").isVisible()), "в обычном Повторении дневник скрыт");

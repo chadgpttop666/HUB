@@ -418,4 +418,4 @@ hub.data.watch("categories/", () => { void loadCategories().then(render).catch(s
 hub.data.watch("assignments/", render);
 setInterval(() => { if (hub.visible && records.some(record => record.endedAt === null)) render(); }, 60000);
 H.icons(document.body);
-void loadCategories().then(() => { render(); void refresh(); }).catch(showError);
+void loadCategories().then(() => { showScreen(hub.stats.initialScreen === "categories" ? "categories" : "overview"); void refresh(); }).catch(showError);

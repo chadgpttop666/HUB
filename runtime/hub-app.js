@@ -227,6 +227,7 @@
       remove: function (id) { return call("calendar.remove", { id: id }); }
     },
     stats: {
+      initialScreen: boot.statisticsScreen || "",
       activity: function () { return call("stats.activity", {}); },
       report: function (first, after) { return call("stats.report", { first: first, after: after }); },
       screen: function (open) { return call("stats.screen", { open: open }); }

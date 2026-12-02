@@ -127,7 +127,7 @@ export class AppHost {
     f.watching = false;
     f.patches = new Map();
     f.patchId = 0;
-    const boot = { appId: id, session, platform: document.documentElement.dataset.platform || "pc", data: dump.json, blobs: dump.blobs, theme: this.getTheme(), shortcuts: this.getShortcuts(), visible: this.active === id };
+    const boot = { appId: id, session, platform: document.documentElement.dataset.platform || "pc", data: dump.json, blobs: dump.blobs, theme: this.getTheme(), shortcuts: this.getShortcuts(), visible: this.active === id, statisticsScreen: f.statisticsScreen };
     const network = (app.manifest.permissions && app.manifest.permissions.network) || [];
     const prelude =
       `<meta http-equiv="Content-Security-Policy" content="${escAttr(buildCsp(base, appBase, network))}">` +
@@ -172,7 +172,7 @@ export class AppHost {
   }
   visible(id) { const f = this.frames.get(id); return !!(f && !f.iframe.hidden); }
 
-  show(id, action, event = "today.action") {
+  show(id, action, event = "today.action", statisticsScreen) {
     const previous = this.frames.get(this.active);
     const changed = this.active !== id;
     if (previous && changed) {
@@ -182,6 +182,7 @@ export class AppHost {
     this.active = id;
     if (!id) return;
     const f = this.ensure(id);
+    f.statisticsScreen = statisticsScreen;
     f.iframe.hidden = false;
     if (changed && f.loaded) this.post(id, "app.visibility", true);
     if (action) {
