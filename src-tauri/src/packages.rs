@@ -413,13 +413,20 @@ pub fn install(pkg: &Package, store: &Store) -> Result<String, String> {
     }
     match pkg.kind {
         Kind::App => {
-            remove_prefix(store, &format!("apps/{}/files/", p.id))?;
-            for (rel, bytes) in &pkg.files {
-                store.set_blob(NS, &format!("apps/{}/files/{rel}", p.id), "", bytes)?;
-            }
-            let mut m = pkg.manifest.clone();
-            m["installedAt"] = json!(crate::store::now_ms());
-            store.set_json(NS, &format!("apps/{}/manifest", p.id), &m)?;
+            let revision = format!("{:032x}", rand::random::<u128>());
+            let base = format!("apps/{}/releases/{revision}/", p.id);
+            let result = (|| {
+                for (relative, bytes) in &pkg.files {
+                    store.set_blob(NS, &format!("{base}{relative}"), "", bytes)?;
+                }
+                let mut manifest = pkg.manifest.clone();
+                manifest["installedAt"] = json!(crate::store::now_ms());
+                manifest["packageRevision"] = json!(revision);
+                store.set_json(NS, &format!("apps/{}/manifest", p.id), &manifest)
+            })();
+            if result.is_err() { let _ = remove_prefix(store, &base); }
+            result?;
+
         }
         Kind::Theme => {
             let mut m = pkg.manifest.clone();
@@ -475,7 +482,12 @@ pub fn installed_apps(store: &Store) -> Vec<(String, Value)> {
 
 /// Файл установленного приложения для hubapp://
 pub fn app_file(store: &Store, id: &str, rel: &str) -> Option<Vec<u8>> {
-    store.get_blob(NS, &format!("apps/{id}/files/{rel}")).ok().flatten()
+    let manifest = store.get_json(NS, &format!("apps/{id}/manifest")).ok().flatten()?;
+    let key = if let Some(revision) = manifest["packageRevision"].as_str() {
+        if revision.len() != 32 || !revision.bytes().all(|byte| byte.is_ascii_hexdigit()) { return None; }
+        format!("apps/{id}/releases/{revision}/{rel}")
+    } else { format!("apps/{id}/files/{rel}") };
+    store.get_blob(NS, &key).ok().flatten()
 }
 
 #[cfg(test)]
