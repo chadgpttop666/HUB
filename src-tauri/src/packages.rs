@@ -605,7 +605,7 @@ mod tests {
     #[test]
     fn template_and_calendar_follow_spec() {
         let (_d, st) = store();
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         for dir in ["templates/app", "apps/calendar"] {
             let p = check(&read(&root.join(dir)).unwrap(), &st);
             let expected = if dir == "apps/calendar" { vec!["Этот идентификатор зарезервирован встроенным приложением"] } else { vec![] };
