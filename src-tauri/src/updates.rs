@@ -1,5 +1,5 @@
-//! Обновления из стабильных релизов этого репозитория. Источник версии, URL и SHA-256
-//! один: API GitHub. Установщик запускается только после проверки загруженных байтов.
+//! Обновления из стабильных релизов. Запуск допускается только после проверки
+//! независимой подписи и контрольной суммы скачанного установщика.
 
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
@@ -9,6 +9,7 @@ const RELEASES: &str = "https://api.github.com/repos/chadgpttop666/HUB/releases/
 const DOWNLOADS: &str = "https://github.com/chadgpttop666/HUB/releases/download";
 const MAX_INSTALLER: u64 = 128 * 1024 * 1024;
 const CACHE: &str = "hub-updates";
+const UPDATE_KEY: Option<&str> = option_env!("HUB_UPDATE_PUBLIC_KEY");
 
 pub const SUPPORTED: bool = cfg!(any(windows, target_os = "android"));
 
@@ -23,6 +24,8 @@ pub struct Update {
     url: String,
     #[serde(skip)]
     sha256: String,
+    #[serde(skip)]
+    signature: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -103,6 +106,7 @@ fn select_update(release: Release, current: &str, suffix: &str) -> Result<Option
         filename,
         url,
         sha256: sha256.to_lowercase(),
+        signature: Vec::new(),
     }))
 }
 
@@ -137,8 +141,27 @@ fn client() -> Result<reqwest::blocking::Client, String> {
         .map_err(|_| "Не удалось подготовить подключение к GitHub".into())
 }
 
+fn update_key() -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    let encoded = UPDATE_KEY.filter(|key| !key.trim().is_empty()).ok_or("В сборке не настроен доверенный ключ обновлений. Установите проверенный выпуск вручную")?;
+    let key = base64::engine::general_purpose::STANDARD.decode(encoded.trim()).map_err(|_| "Неверный формат ключа обновлений")?;
+    if key.len() != 32 { return Err("Неверный размер ключа обновлений".into()); }
+    Ok(key)
+}
+
+fn signed_description(update: &Update) -> String {
+    format!("HUB-update-v1\n{}\n{}\n{}\n{}\n", update.version, update.filename, update.size, update.sha256)
+}
+
+fn verify_signature(update: &Update, key: &[u8]) -> Result<(), String> {
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
+        .verify(signed_description(update).as_bytes(), &update.signature)
+        .map_err(|_| "Подпись установщика не прошла проверку".into())
+}
+
 fn find_update(current: &str, suffix: &str) -> Result<Option<Update>, String> {
     use std::{io::Read, time::Duration};
+    let key = update_key()?;
     let response = client()?
         .get(RELEASES)
         .header(reqwest::header::ACCEPT, "application/vnd.github+json")
@@ -154,7 +177,15 @@ fn find_update(current: &str, suffix: &str) -> Result<Option<Update>, String> {
         })?;
     let release = serde_json::from_reader(response.take(1024 * 1024))
         .map_err(|_| "Не удалось прочитать выпуск GitHub")?;
-    select_update(release, current, suffix)
+    let Some(mut update) = select_update(release, current, suffix)? else { return Ok(None) };
+    let signature = client()?
+        .get(format!("{}.sig", update.url))
+        .timeout(Duration::from_secs(25))
+        .send().map_err(|_| "Не удалось получить подпись установщика")?
+        .error_for_status().map_err(|_| "Релиз не содержит независимую подпись установщика")?;
+    signature.take(65).read_to_end(&mut update.signature).map_err(|_| "Не удалось прочитать подпись")?;
+    verify_signature(&update, &key)?;
+    Ok(Some(update))
 }
 
 fn verify_and_copy(
@@ -187,15 +218,12 @@ fn verify_and_copy(
     Ok(())
 }
 
-fn download(update: &Update, cache: std::path::PathBuf) -> Result<std::path::PathBuf, String> {
+fn download(update: &Update, cache: std::path::PathBuf) -> Result<(tempfile::TempDir, std::path::PathBuf), String> {
     use std::{fs, time::Duration};
+    verify_signature(update, &update_key()?)?;
     fs::create_dir_all(&cache).map_err(|e| format!("Не удалось открыть кэш обновлений: {e}"))?;
-    let file = cache.join(&update.filename);
-    if let Ok(cached) = fs::File::open(&file) {
-        if verify_and_copy(cached, std::io::sink(), update).is_ok() {
-            return Ok(file);
-        }
-    }
+    let stage = tempfile::tempdir_in(&cache).map_err(|e| format!("Не удалось создать каталог обновления: {e}"))?;
+    let path = stage.path().join(&update.filename);
     let response = client()?
         .get(&update.url)
         .timeout(Duration::from_secs(180))
@@ -203,12 +231,10 @@ fn download(update: &Update, cache: std::path::PathBuf) -> Result<std::path::Pat
         .map_err(|_| "Не удалось скачать установщик с GitHub")?
         .error_for_status()
         .map_err(|_| "Установщик временно недоступен на GitHub")?;
-    let mut temp = tempfile::NamedTempFile::new_in(&cache)
-        .map_err(|e| format!("Не удалось создать файл установщика: {e}"))?;
-    verify_and_copy(response, &mut temp, update)?;
-    temp.persist(&file)
-        .map_err(|e| format!("Не удалось сохранить установщик: {e}"))?;
-    Ok(file)
+    let mut file = fs::OpenOptions::new().create_new(true).write(true).open(&path).map_err(|e| e.to_string())?;
+    verify_and_copy(response, &mut file, update)?;
+    file.sync_all().map_err(|e| e.to_string())?;
+    Ok((stage, path))
 }
 
 fn main_window(window: &WebviewWindow) -> Result<(), String> {
@@ -261,11 +287,29 @@ pub async fn update_install(
         .app_cache_dir()
         .map_err(|e| e.to_string())?
         .join(CACHE);
-    let file = tauri::async_runtime::spawn_blocking(move || download(&update, cache))
+    let verification = update.clone();
+    let (stage, file) = tauri::async_runtime::spawn_blocking(move || download(&update, cache))
         .await
         .map_err(|e| e.to_string())??;
     main_window(&window)?;
-    install(app, file)
+    #[cfg(windows)]
+    let _locked_stage = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(3).custom_flags(0x02200000)
+            .open(stage.path()).map_err(|e| e.to_string())?
+    };
+    #[cfg(windows)]
+    let locked_file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(1).custom_flags(0x00200000)
+            .open(&file).map_err(|e| e.to_string())?
+    };
+    #[cfg(not(windows))]
+    let locked_file = crate::safe_files::open(&file, false).map_err(|e| e.to_string())?;
+    verify_and_copy(&locked_file, std::io::sink(), &verification)?;
+    let result = install(app, file);
+    if result.is_ok() { let _ = stage.keep(); }
+    result
 }
 
 #[cfg(windows)]
@@ -366,6 +410,19 @@ mod tests {
         let mut unsigned = release();
         unsigned["assets"][0]["digest"] = serde_json::Value::Null;
         assert!(select_update(parse(unsigned), "0.1.2", WIN).is_err());
+    }
+
+    #[test]
+    fn signature_covers_release_platform_and_digest() {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let rng = ring::rand::SystemRandom::new();
+        let private = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let pair = Ed25519KeyPair::from_pkcs8(private.as_ref()).unwrap();
+        let mut update = select_update(parse(release()), "0.1.0", WIN).unwrap().unwrap();
+        update.signature = pair.sign(signed_description(&update).as_bytes()).as_ref().to_vec();
+        assert!(verify_signature(&update, pair.public_key().as_ref()).is_ok());
+        update.filename = "Hub-0.1.10-android-arm64.apk".into();
+        assert!(verify_signature(&update, pair.public_key().as_ref()).is_err());
     }
 
     #[test]

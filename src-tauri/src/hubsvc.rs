@@ -547,9 +547,8 @@ pub async fn setup_create(app: AppHandle, hub: State<'_, Hub>, store: State<'_, 
     }
     check_password(&password)?;
     let c = crypto::create(&password)?;
-    store.set_key(Some(c.key.clone()));
-    store.encrypt_all()?;
     hub.write_keys(&c.file)?;
+    store.open_with_key(c.key.clone(), true)?;
     hub.open_runtime(&store, &c.key)?;
     hub.opened(&app, &store);
     Ok(c.recovery)
@@ -575,7 +574,7 @@ async fn derive_password_key(file: KeyFile, password: String) -> Result<DataKey,
 pub async fn unlock(app: AppHandle, hub: State<'_, Hub>, store: State<'_, Store>, password: String) -> Result<(), String> {
     let kf = hub.read_keys().ok_or("Хаб ещё не настроен")?;
     let key = derive_password_key(kf, password).await?;
-    store.set_key(Some(key.clone()));
+    store.open_with_key(key.clone(), false)?;
     hub.open_runtime(&store, &key)?;
     hub.opened(&app, &store);
     let _ = app.emit("hub://sync", hub.status(&store));
@@ -592,7 +591,7 @@ pub async fn unlock_with_recovery(app: AppHandle, hub: State<'_, Hub>, store: St
     let key = crypto::unlock_recovery(&kf, &code)?;
     let kf2 = crypto::change_password(&kf, &key, &new_password)?;
     hub.write_keys(&kf2)?;
-    store.set_key(Some(key.clone()));
+    store.open_with_key(key.clone(), false)?;
     hub.open_runtime(&store, &key)?;
     hub.opened(&app, &store);
     hub.rt().keys_pending = true;
@@ -657,6 +656,7 @@ pub fn lock(_app: AppHandle, hub: State<'_, Hub>, store: State<'_, Store>) -> Re
         *rt = Runtime { generation: rt.generation + 1, ..Runtime::default() };
     }
     store.set_key(None);
+    crate::clear_package_sessions(&_app);
     #[cfg(desktop)]
     let _ = _app.emit_to(crate::desktop::CHRONOS_POPUP, "hub://chronos-store", ());
     Ok(())
@@ -781,8 +781,7 @@ pub async fn setup_join(app: AppHandle, hub: State<'_, Hub>, store: State<'_, St
     let kf = remote_keys(&target)?.ok_or("Хаб не видит существующую папку «Hub». Войдите в тот же аккаунт Google с Client ID и Client Secret с первого устройства. На первом устройстве дождитесь синхронизации.")?;
     let key = crypto::unlock_password(&kf, &password)?;
     hub.write_keys(&kf)?;
-    store.set_key(Some(key.clone()));
-    store.encrypt_all()?;
+    store.open_with_key(key.clone(), false)?;
     hub.open_runtime(&store, &key)?;
     hub.opened(&app, &store);
     {

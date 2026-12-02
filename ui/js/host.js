@@ -7,7 +7,8 @@ import { core } from "./core.js";
 import { affectsStatistics, statisticsReport } from "./statistics-data.js";
 import { calendarAction, reminderAction, confirmAppAlarm, checkedFiles, pickFiles } from "./app-api.js";
 
-const SANDBOX = "allow-scripts allow-forms allow-downloads allow-modals allow-pointer-lock";
+const SANDBOX = "allow-scripts allow-downloads allow-modals";
+const randomToken = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
 const DELIVERY_DELAY = 4500;   // столько живёт «Отменить» после переноса
 
 const LS_CHARS = new RegExp("[" + String.fromCharCode(0x2028) + String.fromCharCode(0x2029) + "]", "g");
@@ -17,10 +18,16 @@ const escAttr = s => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").re
 export function buildCsp(base, appBase, network) {
   const hub = base;                     // папка с hub.css, шрифтами и hub-app.js
   const own = appBase;                  // папка самого приложения
-  const net = (network || []).filter(h => /^https:\/\/[a-z0-9.-]+(:\d+)?(\/.*)?$/i.test(h));
+  const net = (Array.isArray(network) ? network.slice(0, 32) : []).flatMap(value => {
+    if (typeof value !== "string" || value.length > 200 || !/^https:\/\/[a-z0-9.-]+(?::[0-9]+)?(?:\/[a-z0-9._~/-]*)?$/i.test(value)) return [];
+    try {
+      const url = new URL(value);
+      return url.hostname && !url.pathname.includes("//") ? [url.origin + url.pathname] : [];
+    } catch { return []; }
+  });
   return [
     "default-src 'none'",
-    `script-src 'unsafe-inline' 'unsafe-eval' ${hub}_hub/ ${own}`,
+    `script-src 'unsafe-inline' ${hub}_hub/ ${own}`,
     `style-src 'unsafe-inline' ${hub}_hub/ ${own}`,
     `font-src ${hub}_hub/ ${own} data:`,
     `img-src ${own} ${hub}_hub/ data: blob:`,
@@ -35,11 +42,8 @@ export function buildCsp(base, appBase, network) {
 }
 
 export function injectPrelude(html, prelude) {
-  const head = html.match(/<head(\s[^>]*)?>/i);
-  if (head) return html.slice(0, head.index + head[0].length) + prelude + html.slice(head.index + head[0].length);
-  const root = html.match(/<html(\s[^>]*)?>/i);
-  if (root) return html.slice(0, root.index + root[0].length) + "<head>" + prelude + "</head>" + html.slice(root.index + root[0].length);
-  return "<!doctype html><head>" + prelude + "</head>" + html;
+  // Парсер встречает политику до любого байта пакета, включая его теги html/head.
+  return "<!doctype html><html><head>" + prelude + html;
 }
 
 export class AppHost {
@@ -112,17 +116,20 @@ export class AppHost {
     const load = f.load = Symbol();
     f.loaded = false;
     const base = core.appBase();
-    const appBase = `${base}${encodeURIComponent(id)}/`;
+    const nativeFrames = core.nativeAppFrames?.();
+    const ticket = nativeFrames ? randomToken() : null;
+    const appBase = ticket ? `${base}_frames/${ticket}/` : `${base}${encodeURIComponent(id)}/`;
     const entry = app.manifest.entry || "index.html";
-    const res = await fetch(appBase + entry);
-    if (!res.ok) throw new Error(`нет файла ${entry} (${res.status})`);
-    const html = await res.text();
+    const html = ticket ? await core.appEntry(id, entry) : await fetch(appBase + entry).then(response => {
+      if (!response.ok) throw new Error(`нет файла ${entry} (${response.status})`);
+      return response.text();
+    });
     const current = () => this.frames.get(id) === f && f.load === load;
     if (!current()) return;
     await f.queue;
     const dump = await core.dump(id);
     if (!current()) return;
-    const session = ++f.session;
+    const session = f.session = randomToken();
     f.basis = new Map(Object.entries(dump.basis || {}));
     f.keys = new Set([...Object.keys(dump.json), ...Object.keys(dump.blobs)]);
     f.watching = false;
@@ -130,8 +137,9 @@ export class AppHost {
     f.patchId = 0;
     const boot = { appId: id, session, platform: document.documentElement.dataset.platform || "pc", data: dump.json, blobs: dump.blobs, theme: this.getTheme(), shortcuts: this.getShortcuts(), visible: this.active === id, statisticsScreen: f.statisticsScreen };
     const network = (app.manifest.permissions && app.manifest.permissions.network) || [];
+    const csp = buildCsp(base, appBase, network);
     const prelude =
-      `<meta http-equiv="Content-Security-Policy" content="${escAttr(buildCsp(base, appBase, network))}">` +
+      `<meta http-equiv="Content-Security-Policy" content="${escAttr(csp)}">` +
       `<base href="${escAttr(appBase)}">` +
       `<link rel="stylesheet" href="${escAttr(base)}_hub/tokens.css">` +
       `<link rel="stylesheet" href="${escAttr(base)}_hub/hub.css">` +
@@ -140,6 +148,12 @@ export class AppHost {
       `<script src="${escAttr(base)}_hub/hub-keys.js"></script>` +
       `<script src="${escAttr(base)}_hub/hub-app.js"></script>` +
       `<script src="${escAttr(base)}_hub/hub-ui.js"></script>`;
+    const document = injectPrelude(html, prelude);
+    if (ticket) {
+      await core.appDocument(id, ticket, document, csp);
+      if (!current()) { void core.appDocumentClose(ticket).catch(() => {}); return; }
+      f.ticket = ticket;
+    }
     f.inboxReady = false; f.sent.clear();
     f.iframe.addEventListener("load", () => {
       if (!current()) return;
@@ -155,11 +169,13 @@ export class AppHost {
         f.pendingAction = null;
       }
     }, { once: true });
-    f.iframe.srcdoc = injectPrelude(html, prelude);
+    if (ticket) f.iframe.src = appBase + "__document";
+    else f.iframe.srcdoc = document;
   }
 
   remove(id) {
     const f = this.frames.get(id);
+    if (f?.ticket) void core.appDocumentClose(f.ticket).catch(() => {});
     if (f) f.iframe.remove();
     this.frames.delete(id);
     clearTimeout(this.timers.get(id));

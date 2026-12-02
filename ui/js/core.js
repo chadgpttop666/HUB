@@ -32,6 +32,13 @@ const tauriCore = {
     return new Blob([bytes], { type: mime || "application/octet-stream" });
   },
   appBase() { return T.core.convertFileSrc("", "hubapp"); },
+  nativeAppFrames() {
+    const url = new URL(this.appBase());
+    return url.protocol === "hubapp:" || url.hostname === "hubapp.localhost";
+  },
+  appEntry: (id, entry) => T.core.invoke("app_entry", { id, entry }),
+  appDocument: (id, token, html, csp) => T.core.invoke("app_document", { id, token, html, csp }),
+  appDocumentClose: token => T.core.invoke("app_document_close", { token }),
   async notify(title, body) { try { await T.core.invoke("notify", { title, body }); } catch (e) { console.warn(e); } },
   async info() { return T.core.invoke("hub_info"); },
   setLauncherIcon: (variant, image, pin = false) => T.core.invoke("set_launcher_icon", { variant, image, pin }),
@@ -84,7 +91,7 @@ const tauriCore = {
   onDataChanged(cb) { T.event.listen("hub://data-changed", e => cb(e.payload)); },
   /* пакеты: приложения и темы из папки или zip */
   inspectPackage: path => T.core.invoke("package_inspect", { path }),
-  installPackage: path => T.core.invoke("package_install", { path }),
+  installPackage: token => T.core.invoke("package_install", { token }),
   uninstallApp: (id, data) => T.core.invoke("app_uninstall", { id, data }),
   removeTheme: id => T.core.invoke("theme_remove", { id }),
   async pickPackage(kind) {

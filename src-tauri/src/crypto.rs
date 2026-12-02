@@ -10,7 +10,7 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
 use base64::Engine;
-use chacha20poly1305::aead::{Aead, KeyInit};
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
 use rand::RngCore;
@@ -53,28 +53,48 @@ impl DataKey {
     }
 }
 
-/// HUB1 | nonce(24) | шифртекст с меткой
+/// HUB1 сохраняется для служебных форматов и для чтения старых записей при миграции.
 pub fn seal(key: &DataKey, plain: &[u8]) -> Vec<u8> {
+    seal_with(key, MAGIC, b"", plain)
+}
+
+pub const RECORD_MAGIC: &[u8; 4] = b"HUB2";
+
+pub fn seal_record(key: &DataKey, context: &[u8], plain: &[u8]) -> Vec<u8> {
+    seal_with(key, RECORD_MAGIC, context, plain)
+}
+
+fn seal_with(key: &DataKey, magic: &[u8; 4], context: &[u8], plain: &[u8]) -> Vec<u8> {
     let mut nonce = [0u8; NONCE];
     rand::rngs::OsRng.fill_bytes(&mut nonce);
-    let ct = key.cipher().encrypt(XNonce::from_slice(&nonce), plain).expect("шифрование в памяти не падает");
-    let mut out = Vec::with_capacity(MAGIC.len() + NONCE + ct.len());
-    out.extend_from_slice(MAGIC);
+    let ct = key.cipher().encrypt(XNonce::from_slice(&nonce), Payload { msg: plain, aad: context })
+        .expect("шифрование в памяти не падает");
+    let mut out = Vec::with_capacity(magic.len() + NONCE + ct.len());
+    out.extend_from_slice(magic);
     out.extend_from_slice(&nonce);
     out.extend_from_slice(&ct);
     out
 }
 
 pub fn is_sealed(bytes: &[u8]) -> bool {
-    bytes.len() >= MAGIC.len() + NONCE + 16 && &bytes[..4] == MAGIC
+    bytes.len() >= MAGIC.len() + NONCE + 16 && (bytes.starts_with(MAGIC) || bytes.starts_with(RECORD_MAGIC))
 }
 
 pub fn open(key: &DataKey, bytes: &[u8]) -> Result<Vec<u8>, String> {
-    if !is_sealed(bytes) {
-        return Err("файл не зашифрован хабом".into());
+    open_with(key, MAGIC, b"", bytes)
+}
+
+pub fn open_record(key: &DataKey, context: &[u8], bytes: &[u8]) -> Result<Vec<u8>, String> {
+    open_with(key, RECORD_MAGIC, context, bytes)
+}
+
+fn open_with(key: &DataKey, magic: &[u8; 4], context: &[u8], bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if bytes.len() < magic.len() + NONCE + 16 || !bytes.starts_with(magic) {
+        return Err("файл имеет неподдерживаемый формат шифрования Хаба".into());
     }
-    let (nonce, ct) = bytes[4..].split_at(NONCE);
-    key.cipher().decrypt(XNonce::from_slice(nonce), ct).map_err(|_| "файл не расшифровывается: другой ключ или файл повреждён".to_string())
+    let (nonce, ct) = bytes[magic.len()..].split_at(NONCE);
+    key.cipher().decrypt(XNonce::from_slice(nonce), Payload { msg: ct, aad: context })
+        .map_err(|_| "файл не расшифровывается: изменён ключ записи, другой ключ данных или файл повреждён".into())
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
