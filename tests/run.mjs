@@ -499,6 +499,11 @@ await test("мини-окно: мысль при запертом хабе по�
   await mini.keyboard.type("позвонить в деканат #учёба");
   assert((await mini.locator("#mini-note").innerText()).includes("#учёба"), "метка видна в подсказке");
   await mini.screenshot({ path: join(out, "20-mini.png") });
+  const chooser = mini.waitForEvent("filechooser");
+  await mini.getByRole("button", { name: "Прикрепить файлы" }).click();
+  await (await chooser).setFiles({ name: "деканат.txt", mimeType: "text/plain", buffer: Buffer.from("123") });
+  assert((await mini.locator("#mini-note").innerText()).includes("деканат.txt"), "файл выбран через кнопку с плюсом");
+  await mini.locator("#mini-input").focus();
   await mini.keyboard.press("Enter");
   await mini.waitForSelector("#mini-note.is-ok");
   assert((await mini.locator("#mini-note").innerText()).includes("после входа"), "заперто до входа");
@@ -517,6 +522,8 @@ await test("мини-окно: мысль при запертом хабе по�
   assert(await has(), "после входа — в корзине");
   const item = await page.evaluate(() => window.__hubShell.state.items.find(i => i.text.startsWith("позвонить в деканат")));
   eq(item.tags, ["учёба"], "метка сохранилась");
+  eq(item.attachments[0].name, "деканат.txt");
+  eq(await page.evaluate(async item => (await window.__hubShell.state.readAttachments(item))[0].text(), item), "123");
 });
 
 await test("на «Сегодня» открывается вся карточка, а неизменившаяся карточка сохраняется", async () => {
@@ -1104,7 +1111,7 @@ await test("сочетания переназначаются в Хабе и в 
     await save.click();
     await dialog.waitFor({ state: "detached" });
     eq(await pc.evaluate(() => window.__chronosAttempts), ["Ctrl+Alt+Shift+KeyJ"], "системная клавиша Хроноса передана отдельно");
-    await pc.evaluate(() => window.__hotkeyListeners["hub://chronos-quick"]());
+    await pc.evaluate(() => window.__hubShell.core.openChronosPopup());
     eq(await pc.evaluate(() => window.__popupOpens), 1, "после входа запрашивается отдельное окно");
     eq(await pc.locator("html").getAttribute("data-view"), "settings", "основное окно сохраняет экран");
 
@@ -1355,6 +1362,21 @@ await test("Хронос: импорт без дублей, таймер, ста
     });
     await app.getByRole("button", { name: "Быстрые занятия" }).click();
     await quick.getByRole("button", { name: "Разрабатываю Хронос", exact: true }).waitFor();
+    await quick.getByRole("button", { name: "Разрабатываю Хронос", exact: true }).click();
+    await app.getByRole("heading", { name: "Разрабатываю Хронос" }).waitFor();
+    const activeRecord = () => chronos.evaluate(async () =>
+      Object.values((await window.__hubShell.core.dump("chronos")).json).find(record => record.endedAt === null));
+    const beforeEdit = await activeRecord();
+    await chronos.clock.setFixedTime(new Date("2026-12-01T08:10:00Z"));
+    await app.locator("#adjust-start").click();
+    await app.locator("#record-end").waitFor({ state: "hidden" });
+    await app.locator('#record-form [name="startedAt"]').fill("2026-12-01T13:00");
+    await app.getByRole("button", { name: "Сохранить", exact: true }).click();
+    await app.locator("#record-dialog").waitFor({ state: "hidden" });
+    const afterEdit = await activeRecord();
+    eq(afterEdit.id, beforeEdit.id, "правка начала сохраняет тот же таймер");
+    eq(afterEdit.startedAt, Date.parse("2026-12-01T08:00:00Z"));
+    eq(afterEdit.endedAt, null);
   } finally { await c.close(); }
 });
 

@@ -157,11 +157,18 @@ impl Hub {
         Ok(())
     }
     /// После входа: ключ корзины на месте, мысли из мини-окна, оставленные при запертом хабе, — в корзине.
-    fn opened(&self, store: &Store) {
+    fn opened(&self, _app: &AppHandle, store: &Store) {
         match self.quick().after_unlock(store) {
             Ok(n) if n > 0 => eprintln!("[хаб] из мини-окна в корзину: {n}"),
             Ok(_) => {}
             Err(e) => eprintln!("[хаб] мысли из мини-окна не забраны: {e}"),
+        }
+        #[cfg(desktop)]
+        {
+            let quick = _app.state::<crate::chronos_quick::ChronosQuick>();
+            quick.changed();
+            if let Err(error) = quick.view(store) { eprintln!("[хаб] очередь Хроноса не перенесена: {error}"); }
+            let _ = _app.emit_to(crate::desktop::CHRONOS_POPUP, "hub://chronos-store", ());
         }
     }
     pub fn poke(&self) {
@@ -336,6 +343,8 @@ impl Hub {
                 app.state::<crate::reminders::Reminders>().changed();
             }
             if !report.changed.is_empty() {
+                #[cfg(desktop)]
+                if report.changed.contains("chronos") { app.state::<crate::chronos_quick::ChronosQuick>().changed(); }
                 let _ = app.emit("hub://data-changed", json!({ "namespaces": report.changed, "keys": report.changed_keys }));
             }
             exchange?;
@@ -496,7 +505,7 @@ fn check_password(p: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn setup_create(hub: State<'_, Hub>, store: State<'_, Store>, password: String) -> Result<String, String> {
+pub async fn setup_create(app: AppHandle, hub: State<'_, Hub>, store: State<'_, Store>, password: String) -> Result<String, String> {
     if hub.read_keys().is_some() {
         return Err("Хаб уже настроен".into());
     }
@@ -506,7 +515,7 @@ pub async fn setup_create(hub: State<'_, Hub>, store: State<'_, Store>, password
     store.encrypt_all()?;
     hub.write_keys(&c.file)?;
     hub.open_runtime(&store, &c.key)?;
-    hub.opened(&store);
+    hub.opened(&app, &store);
     Ok(c.recovery)
 }
 
@@ -532,7 +541,7 @@ pub async fn unlock(app: AppHandle, hub: State<'_, Hub>, store: State<'_, Store>
     let key = derive_password_key(kf, password).await?;
     store.set_key(Some(key.clone()));
     hub.open_runtime(&store, &key)?;
-    hub.opened(&store);
+    hub.opened(&app, &store);
     let _ = app.emit("hub://sync", hub.status(&store));
     hub.poke();
     #[cfg(windows)]
@@ -549,7 +558,7 @@ pub async fn unlock_with_recovery(app: AppHandle, hub: State<'_, Hub>, store: St
     hub.write_keys(&kf2)?;
     store.set_key(Some(key.clone()));
     hub.open_runtime(&store, &key)?;
-    hub.opened(&store);
+    hub.opened(&app, &store);
     hub.rt().keys_pending = true;
     hub.poke();
     #[cfg(windows)]
@@ -574,6 +583,10 @@ pub async fn change_password(hub: State<'_, Hub>, store: State<'_, Store>, old_p
 
 #[tauri::command]
 pub fn lock(_app: AppHandle, hub: State<'_, Hub>, store: State<'_, Store>) -> Result<(), String> {
+    #[cfg(desktop)]
+    if let Err(error) = _app.state::<crate::chronos_quick::ChronosQuick>().view(&store) {
+        eprintln!("[хаб] снимок Хроноса не сохранён: {error}");
+    }
     {
         let mut rt = hub.rt();
         if store.is_open() {
@@ -583,7 +596,7 @@ pub fn lock(_app: AppHandle, hub: State<'_, Hub>, store: State<'_, Store>) -> Re
     }
     store.set_key(None);
     #[cfg(desktop)]
-    crate::desktop::close_chronos_popup(&_app);
+    let _ = _app.emit_to(crate::desktop::CHRONOS_POPUP, "hub://chronos-store", ());
     Ok(())
 }
 
@@ -709,7 +722,7 @@ pub async fn setup_join(app: AppHandle, hub: State<'_, Hub>, store: State<'_, St
     store.set_key(Some(key.clone()));
     store.encrypt_all()?;
     hub.open_runtime(&store, &key)?;
-    hub.opened(&store);
+    hub.opened(&app, &store);
     {
         let mut rt = hub.rt();
         rt.target = Some(target);

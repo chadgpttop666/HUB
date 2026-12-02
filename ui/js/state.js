@@ -87,9 +87,22 @@ export class HubState extends EventTarget {
   dropItem(id) { return this.save(`inbox/${id}`, undefined); }
 
   /* корзина */
+  applyCapture({ item, revision }) {
+    if (!item?.id || this.items.some(existing => existing.id === item.id)) return;
+    if (revision) this.revisions.set(`inbox/${item.id}`, revision);
+    this.items.push(item);
+    this.changed("inbox");
+  }
   visibleItems(now = Date.now()) {
     return this.items.filter(i => !i.snoozeUntil || Date.parse(i.snoozeUntil) <= now)
       .sort((a, b) => Date.parse(a.created) - Date.parse(b.created));
+  }
+  visibleCount(now = Date.now()) {
+    let count = 0;
+    for (const item of this.items) {
+      if (!item.snoozeUntil || Date.parse(item.snoozeUntil) <= now) count++;
+    }
+    return count;
   }
   nextSnoozeEnd(now = Date.now()) {
     const t = this.items.map(i => i.snoozeUntil && Date.parse(i.snoozeUntil)).filter(x => x && x > now);

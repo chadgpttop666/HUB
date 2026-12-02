@@ -42,7 +42,7 @@ export function injectPrelude(html, prelude) {
 }
 
 export class AppHost {
-  constructor({ state, container, getTheme, getShortcuts, toast, onHotkey, onCard, onActivity, onOpenApp, closePopup }) {
+  constructor({ state, container, getTheme, getShortcuts, toast, onHotkey, onCard, onActivity, onOpenApp }) {
     this.state = state;
     this.container = container;
     this.getTheme = getTheme;
@@ -52,7 +52,6 @@ export class AppHost {
     this.onCard = onCard;
     this.onActivity = onActivity || (() => {});
     this.onOpenApp = onOpenApp;
-    this.closePopup = closePopup;
     this.apps = new Map();     // id → { id, manifest, source }
     this.frames = new Map();   // id → { iframe, loaded, inboxReady, sent:Set, queue:Promise }
     this.timers = new Map();
@@ -127,7 +126,7 @@ export class AppHost {
     f.watching = false;
     f.patches = new Map();
     f.patchId = 0;
-    const boot = { appId: id, session, platform: document.documentElement.dataset.platform || "pc", data: dump.json, blobs: dump.blobs, theme: this.getTheme(), shortcuts: this.getShortcuts(), visible: this.active === id, popup: !!this.closePopup };
+    const boot = { appId: id, session, platform: document.documentElement.dataset.platform || "pc", data: dump.json, blobs: dump.blobs, theme: this.getTheme(), shortcuts: this.getShortcuts(), visible: this.active === id };
     const network = (app.manifest.permissions && app.manifest.permissions.network) || [];
     const prelude =
       `<meta http-equiv="Content-Security-Policy" content="${escAttr(buildCsp(base, appBase, network))}">` +
@@ -456,10 +455,6 @@ export class AppHost {
           reply(true);
           break;
         }
-        case "app.closePopup":
-          active();
-          if (this.closePopup) await this.closePopup();
-          break;
         case "hotkey": this.onHotkey(String(p.key || "")); break;
         case "activity": this.onActivity(); break;
         default: reply(undefined, new Error(`нет такой функции: ${m.method}`));

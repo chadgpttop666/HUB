@@ -11,17 +11,54 @@
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use crypto_box::{PublicKey, SecretKey};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::store::{now_ms, Store};
+use crate::store::{now_ms, write_atomic, Store};
+use crate::sync::Clock;
 
 const SECRET_KEY: &str = "device/inbox-secret";
 
 pub struct Quick {
     pending: PathBuf,
     public: PathBuf,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureFile {
+    name: String,
+    #[serde(rename = "type")]
+    mime: String,
+    last_modified: u64,
+    data: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Pending {
+    item: Value,
+    files: Vec<CaptureFile>,
+}
+
+pub struct Captured {
+    pub status: &'static str,
+    pub saved: Option<(Value, Option<Clock>)>,
+}
+
+impl Pending {
+    fn save(&self, store: &Store) -> Result<Option<Clock>, String> {
+        let id = self.item["id"].as_str().filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .ok_or("Мысль из мини-окна повреждена")?;
+        let key = format!("inbox/{id}");
+        if store.get_json("hub", &key)?.is_some() { return Ok(None); }
+        for (index, file) in self.files.iter().enumerate() {
+            let bytes = B64.decode(&file.data).map_err(|_| "Вложение повреждено")?;
+            store.set_blob("hub", &format!("inbox-files/{id}/{index}"), &file.mime, &bytes)?;
+        }
+        store.set_json_from("hub", &key, &self.item, None)
+    }
 }
 
 impl Quick {
@@ -51,14 +88,17 @@ impl Quick {
         let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().map(|x| x == "bin").unwrap_or(false)).collect();
         files.sort();
         for f in files {
-            let opened = fs::read(&f).ok().and_then(|b| secret.unseal(&b).ok()).and_then(|plain| serde_json::from_slice::<Value>(&plain).ok());
+            let opened = fs::read(&f).ok().and_then(|b| secret.unseal(&b).ok()).and_then(|plain| {
+                serde_json::from_slice::<Pending>(&plain).ok().or_else(|| {
+                    let item: Value = serde_json::from_slice(&plain).ok()?;
+                    item["id"].as_str()?;
+                    Some(Pending { item, files: Vec::new() })
+                })
+            });
             match opened {
-                Some(item) => {
-                    let id = item["id"].as_str().unwrap_or("").to_string();
-                    if !id.is_empty() {
-                        store.set_json("hub", &format!("inbox/{id}"), &item)?;
-                        n += 1;
-                    }
+                Some(pending) => {
+                    pending.save(store)?;
+                    n += 1;
                     let _ = fs::remove_file(&f);
                 }
                 None => eprintln!("[хаб] мысль из мини-окна не открылась и оставлена: {}", f.display()),
@@ -68,27 +108,45 @@ impl Quick {
     }
 
     /// Сохранить мысль: в корзину или, если хаб заперт, запертым файлом. Возвращает "saved" или "sealed".
-    pub fn capture(&self, store: &Store, text: &str, device: &str) -> Result<&'static str, String> {
+    pub fn capture(&self, store: &Store, text: &str, device: &str, mut files: Vec<CaptureFile>) -> Result<Captured, String> {
         let text = text.trim();
-        if text.is_empty() {
-            return Err("Напишите мысль и нажмите Enter".into());
+        if text.is_empty() && files.is_empty() {
+            return Err("Напишите мысль или добавьте файл".into());
         }
-        let item = make_item(text, device);
+        const LIMIT: usize = 24 * 1024 * 1024;
+        if files.len() > 8 || files.iter().map(|file| file.data.len()).sum::<usize>() > LIMIT / 3 * 4 + 8 * 4 {
+            return Err("До 8 файлов общим размером до 24 МиБ".into());
+        }
+        let mut item = make_item(text, device);
+        if !files.is_empty() {
+            let mut size = 0;
+            let mut attachments = Vec::new();
+            for file in &mut files {
+                let bytes = B64.decode(&file.data).map_err(|_| "Вложение повреждено")?;
+                file.name = file.name.chars().take(200).collect();
+                file.mime = file.mime.chars().take(120).collect();
+                size += bytes.len();
+                attachments.push(json!({"name": file.name, "type": file.mime, "lastModified": file.last_modified, "size": bytes.len()}));
+            }
+            if size > LIMIT { return Err("Суммарный размер вложений превышает 24 МиБ".into()); }
+            item["attachments"] = json!(attachments);
+        }
+        let pending = Pending { item, files };
         if store.is_open() {
-            store.set_json("hub", &format!("inbox/{}", item["id"].as_str().unwrap_or("")), &item)?;
-            return Ok("saved");
+            match pending.save(store) {
+                Ok(revision) => return Ok(Captured { status: "saved", saved: Some((pending.item, revision)) }),
+                Err(error) if error == crate::store::LOCKED => {}
+                Err(error) => return Err(error),
+            }
         }
         let public = fs::read_to_string(&self.public).map_err(|_| "Хаб ещё не настроен — войдите в него хотя бы раз".to_string())?;
         let bytes: [u8; 32] = B64.decode(public.trim()).map_err(|e| e.to_string())?.try_into().map_err(|_| "ключ корзины повреждён")?;
         let sealed = PublicKey::from(bytes)
-            .seal(&mut rand::rngs::OsRng, &serde_json::to_vec(&item).map_err(|e| e.to_string())?)
+            .seal(&mut rand::rngs::OsRng, &serde_json::to_vec(&pending).map_err(|e| e.to_string())?)
             .map_err(|_| "мысль не запечаталась")?;
-        fs::create_dir_all(&self.pending).map_err(|e| e.to_string())?;
-        let name = format!("{}-{}.bin", now_ms(), &item["id"].as_str().unwrap_or("x"));
-        let tmp = self.pending.join(format!("{name}.tmp"));
-        fs::write(&tmp, sealed).map_err(|e| e.to_string())?;
-        fs::rename(&tmp, self.pending.join(name)).map_err(|e| e.to_string())?;
-        Ok("sealed")
+        let name = format!("{}-{}.bin", now_ms(), &pending.item["id"].as_str().unwrap_or("x"));
+        write_atomic(&self.pending.join(name), &sealed)?;
+        Ok(Captured { status: "sealed", saved: None })
     }
 
     pub fn pending_count(&self) -> usize {
@@ -162,12 +220,13 @@ mod tests {
         let key = DataKey::random();
         let q = Quick::new(d.path());
         // до первого входа ключа корзины нет — запечатать нечем
-        assert!(q.capture(&store, "мысль", "pc").is_err());
+        assert!(q.capture(&store, "мысль", "pc", vec![]).is_err());
         store.set_key(Some(key.clone()));
         assert_eq!(q.after_unlock(&store).unwrap(), 0);
-        assert_eq!(q.capture(&store, "открыто #Учёба", "pc").unwrap(), "saved");
+        assert_eq!(q.capture(&store, "открыто #Учёба", "pc", vec![]).unwrap().status, "saved");
         store.set_key(None);
-        assert_eq!(q.capture(&store, "секретная мысль при запертом хабе #идея", "pc").unwrap(), "sealed");
+        let file = CaptureFile { name: "заметка.txt".into(), mime: "text/plain".into(), last_modified: 5, data: B64.encode(b"saved bytes") };
+        assert_eq!(q.capture(&store, "секретная мысль при запертом хабе #идея", "pc", vec![file]).unwrap().status, "sealed");
         assert_eq!(q.pending_count(), 1);
         let raw = fs::read_dir(d.path().join("pending")).unwrap().flatten().next().unwrap().path();
         assert!(!String::from_utf8_lossy(&fs::read(&raw).unwrap()).contains("секрет"), "на диске не читается");
@@ -178,6 +237,8 @@ mod tests {
         assert_eq!(inbox.len(), 2);
         let sealed = inbox.iter().find(|i| i["text"].as_str().unwrap().starts_with("секретная")).unwrap();
         assert_eq!(sealed["tags"], json!(["идея"]));
+        assert_eq!(sealed["attachments"][0]["name"], "заметка.txt");
+        assert_eq!(store.get_blob("hub", &format!("inbox-files/{}/0", sealed["id"].as_str().unwrap())).unwrap().unwrap(), b"saved bytes");
         assert!(sealed["created"].as_str().unwrap().ends_with('Z'));
     }
 

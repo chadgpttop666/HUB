@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -15,6 +16,7 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 use crate::hubsvc::Hub;
+use crate::chronos_quick::ChronosQuick;
 use crate::store::Store;
 
 pub const MINI: &str = "mini";
@@ -47,14 +49,15 @@ pub struct Desktop {
     file: PathBuf,
     prefs: Mutex<Prefs>,
     shortcut_change: Mutex<()>,
-    chronos_popup_open: Mutex<()>,
+    quick_windows: Mutex<()>,
+    mini_picking: AtomicBool,
 }
 
 impl Desktop {
     pub fn new(base: PathBuf) -> Self {
         let file = base.join("prefs.json");
         let prefs = fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Desktop { file, prefs: Mutex::new(prefs), shortcut_change: Mutex::new(()), chronos_popup_open: Mutex::new(()) }
+        Desktop { file, prefs: Mutex::new(prefs), shortcut_change: Mutex::new(()), quick_windows: Mutex::new(()), mini_picking: AtomicBool::new(false) }
     }
     fn get(&self) -> Prefs {
         self.prefs.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -91,7 +94,7 @@ fn capture_hotkey(app: &AppHandle) {
     if app.state::<Store>().is_open() && main_in_front(app) {
         let _ = app.emit_to("main", "hub://capture", ());
     } else {
-        show_mini(app);
+        open_mini_in_background(app);
     }
 }
 
@@ -147,32 +150,38 @@ pub fn register_saved_shortcuts(app: &AppHandle) {
     }
 }
 
-pub fn show_mini(app: &AppHandle) {
-    let w = match app.get_webview_window(MINI) {
-        Some(w) => w,
-        None => match WebviewWindowBuilder::new(app, MINI, WebviewUrl::App("mini.html".into()))
-            .title("Мысль в корзину")
-            .inner_size(MINI_W, MINI_H)
-            .resizable(false)
-            .decorations(false)
-            .transparent(true)
-            .shadow(false)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .visible(false)
-            .build()
-        {
-            Ok(w) => w,
-            Err(e) => {
-                eprintln!("[хаб] мини-окно не открылось: {e}");
-                return bring_to_front(app);
+fn ensure_mini(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
+    let desktop = app.state::<Desktop>();
+    let _opening = desktop.quick_windows.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(window) = app.get_webview_window(MINI) { return Ok(window); }
+    WebviewWindowBuilder::new(app, MINI, WebviewUrl::App("mini.html".into()))
+        .title("Мысль в корзину")
+        .inner_size(MINI_W, MINI_H)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .visible(false)
+        .build()
+}
+
+fn open_mini_in_background(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let w = match ensure_mini(&app) {
+            Ok(window) => window,
+            Err(error) => {
+                eprintln!("[хаб] мини-окно не открылось: {error}");
+                return bring_to_front(&app);
             }
-        },
-    };
-    position_popup(app, &w, MINI_W, MINI_H);
-    let _ = w.show();
-    let _ = w.set_focus();
-    let _ = app.emit_to(MINI, "mini://shown", ());
+        };
+        position_popup(&app, &w, MINI_W, MINI_H);
+        let _ = w.show();
+        let _ = w.set_focus();
+        let _ = app.emit_to(MINI, "mini://shown", ());
+    });
 }
 
 fn position_popup(app: &AppHandle, window: &tauri::WebviewWindow, width: f64, height: f64) {
@@ -197,39 +206,41 @@ fn open_chronos_in_background(app: &AppHandle) {
     });
 }
 
-fn show_chronos_popup(app: &AppHandle) -> Result<(), String> {
+fn ensure_chronos_popup(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     let desktop = app.state::<Desktop>();
-    let _opening = desktop.chronos_popup_open.lock().unwrap_or_else(|error| error.into_inner());
-    if !app.state::<Store>().is_open() {
-        bring_to_front(app);
-        let _ = app.emit_to("main", "hub://chronos-quick", ());
-        return Ok(());
-    }
-    let window = if let Some(window) = app.get_webview_window(CHRONOS_POPUP) {
-        window
-    } else {
-        let window = WebviewWindowBuilder::new(app, CHRONOS_POPUP, WebviewUrl::App("chronos-popup.html".into()))
-            .title("Хронос — быстрые занятия")
-            .inner_size(CHRONOS_W, CHRONOS_H)
-            .min_inner_size(340.0, 340.0)
-            .decorations(false)
-            .transparent(true)
-            .shadow(false)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .visible(false)
-            .build().map_err(|error| error.to_string())?;
-        position_popup(app, &window, CHRONOS_W, CHRONOS_H);
-        window
-    };
-    if !app.state::<Store>().is_open() {
-        close_chronos_popup(app);
-        return Ok(());
-    }
+    let _opening = desktop.quick_windows.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(window) = app.get_webview_window(CHRONOS_POPUP) { return Ok(window); }
+    let window = WebviewWindowBuilder::new(app, CHRONOS_POPUP, WebviewUrl::App("chronos-popup.html".into()))
+        .title("Хронос — быстрые занятия")
+        .inner_size(CHRONOS_W, CHRONOS_H)
+        .min_inner_size(340.0, 340.0)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .visible(false)
+        .build()?;
+    position_popup(app, &window, CHRONOS_W, CHRONOS_H);
+    Ok(window)
+}
+
+#[cfg(windows)]
+pub fn prewarm_quick_windows(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = ensure_mini(&app);
+        let _ = ensure_chronos_popup(&app);
+    });
+}
+
+fn show_chronos_popup(app: &AppHandle) -> Result<(), String> {
+    let window = ensure_chronos_popup(app).map_err(|error| error.to_string())?;
     let _ = window.unminimize();
     window.show().map_err(|error| error.to_string())?;
     let _ = window.set_focus();
     let _ = app.emit_to("main", "hub://chronos-popup-activity", ());
+    let _ = app.emit_to(CHRONOS_POPUP, "hub://chronos-shown", ());
     Ok(())
 }
 
@@ -240,6 +251,7 @@ pub fn close_chronos_popup(app: &AppHandle) {
 }
 
 pub fn chronos_data_changed(window: &tauri::WebviewWindow, key: &str) {
+    window.state::<ChronosQuick>().changed();
     let target = if window.label() == CHRONOS_POPUP { "main" } else { CHRONOS_POPUP };
     let _ = window.emit_to(target, "hub://data-changed", json!({
         "namespaces": ["chronos"], "keys": { "chronos": [key] }
@@ -252,6 +264,7 @@ pub async fn desktop_chronos_popup(app: AppHandle) -> Result<(), String> {
 }
 
 pub fn hide_mini(app: &AppHandle) {
+    app.state::<Desktop>().mini_picking.store(false, Ordering::Release);
     if let Some(w) = app.get_webview_window(MINI) {
         let _ = w.hide();
     }
@@ -264,6 +277,7 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
         ("main", WindowEvent::CloseRequested { api, .. }) => {
             let d = app.state::<Desktop>();
             if !d.get().close_to_tray {
+                let _ = app.state::<ChronosQuick>().view(&app.state::<Store>());
                 let _ = app.state::<Hub>().flush(&app.state::<Store>());
                 // спрятанное мини-окно не должно держать хаб запущенным
                 if let Some(m) = app.get_webview_window(MINI) {
@@ -290,6 +304,10 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
             let _ = window.hide();
         }
         (MINI, WindowEvent::Focused(false)) => {
+            if !app.state::<Desktop>().mini_picking.load(Ordering::Acquire) { let _ = window.hide(); }
+        }
+        (CHRONOS_POPUP, WindowEvent::CloseRequested { api, .. }) => {
+            api.prevent_close();
             let _ = window.hide();
         }
         _ => {}
@@ -311,7 +329,7 @@ pub fn tray(app: &AppHandle) -> tauri::Result<()> {
     }
     b.on_menu_event(|app, e| match e.id().as_ref() {
         "open" => bring_to_front(app),
-        "capture" => show_mini(app),
+        "capture" => open_mini_in_background(app),
         "chronos" => open_chronos_in_background(app),
         "lock" => {
             // запирает оболочка: она закрывает приложения и сама вызывает lock
@@ -330,6 +348,7 @@ pub fn tray(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn quit(app: &AppHandle) {
+    let _ = app.state::<ChronosQuick>().view(&app.state::<Store>());
     let _ = app.state::<Hub>().flush(&app.state::<Store>());
     app.exit(0);
 }
@@ -341,20 +360,23 @@ fn quit(app: &AppHandle) {
 pub struct CaptureResult {
     /// saved — в корзине; sealed — заперто до входа
     status: &'static str,
-    /// сколько в корзине (когда хаб открыт)
-    count: Option<usize>,
 }
 
 #[tauri::command]
-pub fn quick_capture(app: AppHandle, hub: State<'_, Hub>, store: State<'_, Store>, text: String) -> Result<CaptureResult, String> {
-    let status = hub.quick().capture(&store, &text, &hub.device())?;
-    let mut count = None;
-    if status == "saved" {
-        count = store.keys("hub").ok().map(|k| k.iter().filter(|(k, _)| k.starts_with("inbox/")).count());
-        let _ = app.emit_to("main", "hub://data-changed", json!({ "namespaces": ["hub"] }));
+pub async fn quick_capture(app: AppHandle, hub: State<'_, Hub>, store: State<'_, Store>, text: String, files: Option<Vec<crate::quick::CaptureFile>>) -> Result<CaptureResult, String> {
+    let captured = hub.quick().capture(&store, &text, &hub.device(), files.unwrap_or_default())?;
+    if let Some((item, revision)) = captured.saved {
+        let _ = app.emit_to("main", "hub://inbox-captured", json!({ "item": item, "revision": revision }));
         hub.poke();
     }
-    Ok(CaptureResult { status, count })
+    Ok(CaptureResult { status: captured.status })
+}
+
+#[tauri::command]
+pub fn mini_picking(window: tauri::WebviewWindow, desktop: State<'_, Desktop>, active: bool) -> Result<(), String> {
+    if window.label() != MINI { return Err("Доступно из окна записи мысли".into()); }
+    desktop.mini_picking.store(active, Ordering::Release);
+    Ok(())
 }
 
 #[tauri::command]

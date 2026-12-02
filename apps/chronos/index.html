@@ -30,6 +30,7 @@
       </form>
       <div id="running-info" class="chronos-actions" hidden>
         <span id="started" class="hub-muted"></span>
+        <button id="adjust-start" class="hub-btn hub-btn--sm hub-btn--quiet" type="button">Изменить время начала</button>
         <button id="correct" class="hub-btn hub-btn--sm hub-btn--quiet" type="button">Указать время окончания</button>
       </div>
       <div id="continue-row" class="continue-row" hidden>
@@ -68,6 +69,7 @@
     <button type="button" id="quick-continue" class="hub-btn hub-btn--primary hub-btn--sm" aria-describedby="quick-name" hidden><i data-icon="play"></i>Продолжить</button>
     <button type="button" id="quick-pause" class="hub-btn hub-btn--sm" hidden><i data-icon="pause"></i>Пауза</button>
     <button type="button" id="quick-stop" class="hub-btn hub-btn--sm" hidden>Стоп</button>
+    <button type="button" id="quick-adjust-start" class="hub-btn hub-btn--sm hub-btn--quiet" hidden>Изменить время начала</button>
   </div>
   <form id="quick-form" class="quick-form" autocomplete="off">
     <input class="hub-input" id="quick-input" aria-label="Название занятия" placeholder="Название занятия" maxlength="180" required>
@@ -86,7 +88,7 @@
     <h2 class="hub-dialog__title" id="record-title">Запись</h2>
     <label class="hub-field"><span class="hub-label">Занятие</span><input class="hub-input" name="name" maxlength="180" required></label>
     <label class="hub-field"><span class="hub-label">Начало</span><input class="hub-input" name="startedAt" type="datetime-local" step="1" required></label>
-    <label class="hub-field"><span class="hub-label">Окончание</span><input class="hub-input" name="endedAt" type="datetime-local" step="1" required></label>
+    <label class="hub-field" id="record-end"><span class="hub-label">Окончание</span><input class="hub-input" name="endedAt" type="datetime-local" step="1" required></label>
     <p id="record-error" class="hub-hint hub-hint--error" role="alert" hidden></p>
     <div class="hub-dialog__actions">
       <button id="delete" class="hub-btn hub-btn--danger" type="button">Удалить</button>

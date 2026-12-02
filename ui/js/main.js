@@ -172,7 +172,7 @@ function renderTitlebar() {
 function renderNavbar() {
   const nav = $("#navbar");
   if (!nav || !unlocked) { if (nav) nav.innerHTML = ""; return; }
-  const n = state.visibleItems().length;
+  const n = state.visibleCount();
   const item = (go, icon, label, badge) => `<button class="hub-navbar__item" type="button" data-go="${go}"${view.name === go ? ' aria-current="page"' : ""}>
     <span class="hub-navbar__icon"><i data-icon="${icon}"></i>${badge ? `<span class="hub-navbar__badge">${badge > 99 ? "99+" : badge}</span>` : ""}</span>${label}</button>`;
   nav.innerHTML = item("today", "house", "Сегодня") + item("triage", "inbox", "Корзина", n) + item("apps", "layout-grid", "Приложения") + item("settings", "settings", "Настройки");
@@ -299,7 +299,7 @@ function inboxCard() {
              note: snoozed === 1 ? "1 отложена — вернётся сама" : snoozed ? `${plural(snoozed, ["отложена", "отложены", "отложено"])} — вернутся сами` : "всё разобрано" };
   }
   return { key: "inbox", icon: "inbox", name: "Корзина", main: plural(items.length, UNSORTED),
-           note: `последнее: «${short(last.text)}»${snoozed ? ` · ещё ${snoozed} отложено` : ""}`,
+           note: `последнее: «${short(last.text || last.attachments?.[0]?.name || "Файл")}»${snoozed ? ` · ещё ${snoozed} отложено` : ""}`,
            action: { label: "Разобрать" } };
 }
 function appCard(a) {
@@ -342,22 +342,22 @@ function renderToday() {
 
 function bumpInboxCard() {
   const el = document.querySelector('[data-card="inbox"]');
-  if (!el) return;
-  el.classList.remove("is-bumped"); void el.offsetWidth; el.classList.add("is-bumped");
+  if (!el || el.classList.contains("is-bumped")) return;
+  el.classList.add("is-bumped");
   el.addEventListener("animationend", () => el.classList.remove("is-bumped"), { once: true });
 }
 
 /* ───────── строка ввода ───────── */
 let lastAdded = null;
-let captureFiles = [];
+const captureFiles = new Map();
 function setupCapture(form) {
   const input = form.querySelector(".hub-capture__input");
   const send = form.querySelector(".hub-capture__send");
   const note = form.querySelector(".hub-capture__note");
   const compact = form.classList.contains("hub-capture--compact");
   const attach = form.querySelector("[data-capture-files]");
-  const files = () => attach ? captureFiles : [];
-  let saving = false;
+  const files = () => captureFiles.get(form) || [];
+  let saving = false, picking = false;
   const idle = () => compact ? "" : `${shortcutLabel(getShortcut("submit"))} — сохранить, разобрать можно потом`;
   let okTimer = null;
   function showIdle() {
@@ -368,17 +368,27 @@ function setupCapture(form) {
     if (files().length) note.innerHTML = `<span>${files().map(file => esc(file.name)).join(", ")}</span><button class="hub-btn hub-btn--quiet hub-btn--sm" type="button" data-capture-clear>Убрать файлы</button>`;
   }
   attach?.addEventListener("click", async () => {
+    picking = true;
     try {
       const picked = await pickFiles("Корзина", { multiple: true });
       if (!unlocked || !picked.length) return;
-      captureFiles = picked;
+      captureFiles.set(form, picked);
       send.disabled = false;
       showIdle();
     } catch (error) { toast(error.message, { tone: "danger" }); }
+    finally {
+      picking = false;
+      if (compact && html.dataset.topPeek && unlocked && !form.closest("[hidden]")) input.focus({ preventScroll: true });
+    }
+  });
+  if (compact) form.addEventListener("focusout", () => {
+    setTimeout(() => {
+      if (!picking && !form.contains(document.activeElement)) delete html.dataset.topPeek;
+    }, 150);
   });
   note.addEventListener("click", event => {
     if (!event.target.closest("[data-capture-clear]")) return;
-    captureFiles = [];
+    captureFiles.delete(form);
     send.disabled = !input.value.trim();
     showIdle();
   });
@@ -398,13 +408,14 @@ function setupCapture(form) {
       try { item = await state.addWithFiles(text, {}, files(), () => { if (!unlocked) throw new Error("Хаб заперт"); }); }
       catch (error) { toast(`Не удалось прикрепить файлы — ${error.message || error}`, { tone: "danger" }); }
       finally { saving = false; attach.disabled = false; input.readOnly = false; send.disabled = !input.value.trim() && !files().length; }
-      if (item) captureFiles = [];
+      if (item) captureFiles.delete(form);
     } else item = state.add(text);
     if (!item) return;
     lastAdded = item.id;
     input.value = ""; send.disabled = true;
-    const n = state.visibleItems().length;
+    const n = state.visibleCount();
     if (compact) {
+      showIdle();
       toast(`В корзине — ${plural(n, UNSORTED)}`, { icon: "check", tone: "accent", action: "Отменить", onAction: undoCapture, timeout: 2600 });
       return;
     }
@@ -443,17 +454,14 @@ function focusCapture() {
   if (view.name !== "today" && !(state.local && state.local.top)) {
     // строка ввода спрятана — показать на время ввода
     html.dataset.topPeek = "1";
-    const input = $("#capture-compact .hub-capture__input");
-    input.addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== input) delete html.dataset.topPeek; }, 150), { once: true });
   }
   const input = view.name === "today" ? $("#capture-main .hub-capture__input") : $("#capture-compact .hub-capture__input");
-  const delay = view.name === "today" && !H.reducedMotion() ? 30 : 0;
-  setTimeout(() => input.focus(), delay);
+  input.focus({ preventScroll: true });
 }
 
 /* ───────── панель приложений ───────── */
 function renderRail() {
-  const n = state.visibleItems().length;
+  const n = state.visibleCount();
   const cur = (name, app) => (view.name === name && (!app || view.app === app) ? ' aria-current="page"' : "");
   $("#rail").innerHTML = `
     <button class="hub-rail__item" type="button" data-go="today" title="Сегодня" aria-label="Сегодня"><i data-icon="house"></i></button>
@@ -866,13 +874,10 @@ async function saveShortcut(id, value) {
   toast("Сочетание сохранено", { icon: "check" });
 }
 
-let chronosPending = false;
 function openChronosQuick() {
-  if (!unlocked) { chronosPending = true; return; }
-  chronosPending = false;
   if (inTauri && platform !== "phone") {
     void core.openChronosPopup().catch(error => toast(error.message || String(error), { tone: "danger" }));
-  } else if (host?.apps.has("chronos") && !$("dialog[open]")) openApp("chronos", { open: "quick" }, "app.open");
+  } else if (unlocked && host?.apps.has("chronos") && !$("dialog[open]")) openApp("chronos", { open: "quick" }, "app.open");
 }
 function handleHotkey(k) {
   if ($("dialog[aria-labelledby=shortcut-title][open]")) return;
@@ -1085,10 +1090,11 @@ async function lockNow() {
   if (!unlocked || locking) return;
   locking = true;
   unlocked = false;
-  captureFiles = [];
-  const capture = $("#capture-main");
-  capture.reset();
-  capture.querySelector(".hub-capture__input").dispatchEvent(new Event("input"));
+  captureFiles.clear();
+  for (const capture of [$("#capture-main"), $("#capture-compact")]) {
+    capture.reset();
+    capture.querySelector(".hub-capture__input").dispatchEvent(new Event("input"));
+  }
   html.dataset.view = "none"; renderNavbar();
   closeSnoozeMenu();
   document.querySelectorAll("dialog").forEach(d => d.close());
@@ -1102,6 +1108,10 @@ async function lockNow() {
   locking = false;
   await enterHub();
 }
+
+core.onQuickCapture?.(capture => {
+  if (unlocked) state.applyCapture(capture);
+});
 
 /* синхронизация: статус и чужие правки */
 core.onSync(st => {
@@ -1215,7 +1225,6 @@ async function enterHub() {
   phoneCapture();
   document.querySelector(".hub-backdrop").setAttribute("data-scene", "open");
   go("today");
-  if (chronosPending) openChronosQuick();
 }
 start().catch(e => {
   console.error(e);

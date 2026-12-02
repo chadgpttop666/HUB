@@ -18,8 +18,40 @@
       <button id="pin-window" class="hub-btn hub-btn--icon hub-btn--sm hub-btn--quiet" type="button" title="Поверх других окон" aria-label="Поверх других окон" aria-pressed="true"><i data-icon="layers"></i></button>
       <button id="close-window" class="hub-btn hub-btn--icon hub-btn--sm hub-btn--quiet" type="button" title="Закрыть окно" aria-label="Закрыть окно"><i data-icon="x"></i></button>
     </header>
-    <p id="status" class="hub-hint" role="status">Открываю таймер…</p>
-    <div id="frames"></div>
+    <div class="popup-content">
+      <section class="popup-timer" aria-label="Таймер">
+        <div class="popup-clock"><i data-icon="clock"></i></div>
+        <div class="popup-current"><b id="timer-name">Таймер свободен</b><output id="elapsed" aria-live="off">00:00:00</output></div>
+        <div class="popup-actions">
+          <button type="button" class="hub-btn hub-btn--sm hub-btn--primary" data-action="resume" hidden><i data-icon="play"></i>Продолжить</button>
+          <button type="button" class="hub-btn hub-btn--sm" data-action="pause" hidden><i data-icon="pause"></i>Пауза</button>
+          <button type="button" class="hub-btn hub-btn--sm" data-action="stop" hidden>Стоп</button>
+        </div>
+        <button id="edit-start" class="hub-btn hub-btn--sm hub-btn--quiet" type="button" hidden>Изменить время начала</button>
+      </section>
+      <form class="popup-form" id="quick-form" autocomplete="off">
+        <input id="quick-input" class="hub-input" aria-label="Название занятия" placeholder="Название занятия" maxlength="180" required autofocus>
+        <button id="quick-start" class="hub-btn hub-btn--sm hub-btn--primary" type="submit" value="start" disabled>Старт</button>
+        <button class="hub-btn hub-btn--sm" type="submit" value="pin" disabled><i data-icon="plus"></i>Закрепить</button>
+      </form>
+      <section aria-labelledby="pins-title">
+        <h2 class="hub-section-title" id="pins-title">Закреплённые занятия</h2>
+        <ul class="popup-pins" id="pinned"></ul>
+        <p id="empty-pins" class="hub-muted">Закрепите занятие, чтобы запускать его одним нажатием.</p>
+      </section>
+      <p id="status" class="hub-hint hub-hint--error" role="status" hidden></p>
+    </div>
   </main>
+  <dialog class="hub-dialog" id="start-dialog" aria-labelledby="start-title">
+    <form id="start-form">
+      <h2 class="hub-dialog__title" id="start-title">Время начала</h2>
+      <label class="hub-field"><span class="hub-label">Дата и время</span><input id="started-at" class="hub-input" type="datetime-local" step="1" required></label>
+      <p id="start-error" class="hub-hint hub-hint--error" role="alert" hidden></p>
+      <div class="hub-dialog__actions">
+        <button id="cancel-start" class="hub-btn hub-btn--quiet" type="button">Отмена</button>
+        <button class="hub-btn hub-btn--primary" type="submit">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

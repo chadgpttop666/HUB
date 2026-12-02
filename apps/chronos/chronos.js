@@ -35,14 +35,9 @@ function lastActivity() {
   return latest;
 }
 let selected = today(), pinned = [];
-let editing = null, importBatch = [], busy = false, importBusy = false, loaded = false;
+let editing = null, startOnly = false, importBatch = [], busy = false, importBusy = false, loaded = false;
 let displayedTimer, precedingTime = 0;
 const quick = $("quick-dialog");
-if (hub.popup) {
-  document.documentElement.dataset.chronosPopup = "";
-  document.querySelector("main").hidden = true;
-  quick.open = true;
-}
 
 function shiftDay(day, offset) {
   const d = new Date(day + "T12:00");
@@ -105,7 +100,7 @@ function earlierTime(record) {
 function tick() {
   if (!displayedTimer) return;
   const time = elapsed(precedingTime + Date.now() - displayedTimer.startedAt);
-  if (!hub.popup) $("timer").textContent = time;
+  $("timer").textContent = time;
   if (quick.open) $("quick-elapsed").textContent = time;
 }
 
@@ -146,11 +141,9 @@ function render() {
   const current = active(), latest = lastActivity();
   displayedTimer = current;
   precedingTime = earlierTime(current);
-  if (!hub.popup) {
-    renderTimer(current, latest);
-    renderJournal();
-    card(current);
-  }
+  renderTimer(current, latest);
+  renderJournal();
+  card(current);
   if (quick.open) renderQuick(current, latest);
 }
 
@@ -179,7 +172,7 @@ function resume(errorId, close = false) {
     const previous = lastActivity();
     if (active() || !previous) return;
     await begin(previous.name, previous);
-    if (close && !hub.popup) quick.close();
+    if (close) quick.close();
   }, errorId);
 }
 $("continue").onclick = () => resume("timer-error");
@@ -187,7 +180,7 @@ $("quick-continue").onclick = () => resume("quick-error", true);
 $("quick-pause").onclick = () => void run(() => finish(active()), "quick-error");
 $("quick-stop").onclick = () => void run(async () => {
   await finish(active());
-  if (!hub.popup) quick.close();
+  quick.close();
 }, "quick-error");
 
 function readPins(value) {
@@ -204,6 +197,7 @@ function renderQuick(current, latest) {
   $("quick-elapsed").textContent = shown ? elapsed(earlierTime(shown) + (shown.endedAt ?? Date.now()) - shown.startedAt) : "";
   $("quick-pause").hidden = !current;
   $("quick-stop").hidden = !current;
+  $("quick-adjust-start").hidden = !current;
   $("quick-continue").hidden = !!current || !latest;
   $("quick-start").textContent = current ? "Следующее" : "Старт";
   $("pins-empty").hidden = !!pinned.length;
@@ -236,7 +230,7 @@ $("quick-form").onsubmit = event => {
       await savePins([...pinned, name]);
     } else {
       await begin(name);
-      if (!hub.popup) quick.close();
+      quick.close();
     }
     input.value = "";
   }, "quick-error");
@@ -254,16 +248,11 @@ $("pinned").onclick = event => {
       const previous = lastActivity();
       const resume = !active() && sameName(name, previous?.name) ? previous : undefined;
       await begin(name, resume);
-      if (!hub.popup) quick.close();
+      quick.close();
     }, "quick-error");
   }
 };
 quick.addEventListener("keydown", event => {
-  if (hub.popup && event.key === "Escape" && !busy) {
-    event.preventDefault();
-    hub.apps.closePopup();
-    return;
-  }
   if (!["ArrowDown", "ArrowUp"].includes(event.key) || event.target === $("quick-input")) return;
   const choices = [...$("pinned").querySelectorAll(".quick-choice")];
   if (!choices.length) return;
@@ -273,19 +262,24 @@ quick.addEventListener("keydown", event => {
   choices[next].focus();
 });
 
-function edit(record, correction = false) {
+function edit(record, mode) {
   if ($("record-dialog").open) return;
   editing = record || null;
+  startOnly = mode === "start";
   const now = Date.now(), currentDay = selected === today();
   const finish = record?.endedAt ?? (record || currentDay ? now : +startOfDay(selected) + 12 * 3600000);
   const start = record?.startedAt ?? Math.max(+startOfDay(selected), finish - 30 * 60000);
   const form = $("record-form");
-  if (correction) $("record-title").textContent = "Завершить занятие";
+  if (startOnly) $("record-title").textContent = "Время начала";
+  else if (mode === "finish") $("record-title").textContent = "Завершить занятие";
   else $("record-title").textContent = record ? "Изменить занятие" : "Добавить занятие";
   form.elements.name.value = record?.name || "";
+  form.elements.name.readOnly = startOnly;
   form.elements.startedAt.value = localInput(start);
   form.elements.endedAt.value = localInput(finish);
-  $("delete").hidden = !record || correction;
+  form.elements.endedAt.disabled = startOnly;
+  $("record-end").hidden = startOnly;
+  $("delete").hidden = !record || !!mode;
   showMessage("record-error", "");
   $("record-dialog").showModal();
 }
@@ -297,7 +291,12 @@ $("record-form").onsubmit = event => {
   void run(async () => {
     verifyEditing();
     const f = $("record-form").elements;
-    const record = normalize({ id: editing?.id ?? newId(), name: f.name.value, startedAt: +new Date(f.startedAt.value), endedAt: +new Date(f.endedAt.value), seriesId: editing?.seriesId });
+    const startedAt = +new Date(f.startedAt.value);
+    if (startOnly && editing.seriesId && [...records.values()].some(part => part.id !== editing.id &&
+      (part.id === editing.seriesId || part.seriesId === editing.seriesId) && part.endedAt > startedAt)) {
+      throw Error("Начало пересекается с предыдущим отрезком занятия");
+    }
+    const record = normalize({ id: editing?.id ?? newId(), name: f.name.value, startedAt, endedAt: startOnly ? null : +new Date(f.endedAt.value), seriesId: editing?.seriesId });
     await save(record);
     selected = dateKey(new Date(record.startedAt));
     $("record-dialog").close();
@@ -310,7 +309,10 @@ $("delete").onclick = () => void run(async () => {
   records.delete(editing.id);
   $("record-dialog").close();
 }, "record-error");
-$("correct").onclick = () => { const current = active(); if (current) edit(current, true); };
+$("correct").onclick = () => { const current = active(); if (current) edit(current, "finish"); };
+for (const id of ["adjust-start", "quick-adjust-start"]) {
+  $(id).onclick = () => { const current = active(); if (current) edit(current, "start"); };
+}
 $("add").onclick = () => edit();
 $("journal-date").onchange = e => { if (e.target.value) { selected = e.target.value; renderJournal(); } };
 $("previous-day").onclick = () => { selected = shiftDay(selected, -1); renderJournal(); };
@@ -402,7 +404,6 @@ const ready = (async () => {
   loaded = true;
   H.icons(document.body);
   render();
-  if (hub.popup) $("quick-input").focus();
 })();
 hub.data.watch(prefix, async (changes, { source }) => {
   if (source !== "external") return;
@@ -430,4 +431,4 @@ hub.on("app.visibility", visible => { if (visible && loaded) render(); });
 setInterval(() => {
   if (hub.visible) tick();
 }, 1000);
-if (!hub.popup) setInterval(() => { if (loaded) card(active()); }, 60000);
+setInterval(() => { if (loaded) card(active()); }, 60000);

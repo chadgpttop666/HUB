@@ -43,7 +43,6 @@ const tauriCore = {
   async openDataDir() { return T.core.invoke("open_data_dir"); },
   onHotkey(cb) {
     T.event.listen("hub://capture", () => cb("capture"));
-    T.event.listen("hub://chronos-quick", () => cb("globalChronos"));
   },
   async windowFocused() { try { return await T.core.invoke("window_focused"); } catch { return true; } },
 
@@ -99,7 +98,9 @@ const tauriCore = {
     T.event.listen("tauri://drag-drop", e => drop(e.payload));
   },
   /* ПК: мини-окно, трей, автозапуск */
-  quickCapture: text => T.core.invoke("quick_capture", { text }),
+  quickCapture: (text, files) => T.core.invoke("quick_capture", { text, files }),
+  onQuickCapture(cb) { T.event.listen("hub://inbox-captured", event => cb(event.payload)); },
+  miniPicking: active => T.core.invoke("mini_picking", { active }),
   miniHide: () => T.core.invoke("mini_hide"),
   desktopPrefs: () => T.core.invoke("desktop_prefs"),
   desktopSet: (prefs) => T.core.invoke("desktop_set", prefs),
@@ -128,8 +129,15 @@ function devGuard() { if (!devOpen) throw new Error("Хаб заперт"); }
 function devDrain() {
   let list = [];
   try { list = JSON.parse(localStorage.getItem("hubdev-pending") || "[]"); } catch { /* пусто */ }
-  for (const item of list) localStorage.setItem(`${LSP}hub:inbox/${item.id}`, JSON.stringify(item));
+  for (const { item, files = [] } of list.map(entry => entry.item ? entry : { item: entry })) devSaveCapture(item, files);
   localStorage.removeItem("hubdev-pending");
+}
+function devSaveCapture(item, files) {
+  for (const [index, file] of files.entries()) {
+    const bytes = Uint8Array.from(atob(file.data), char => char.charCodeAt(0));
+    blobs.set(`${LSP}hub:inbox-files/${item.id}/${index}`, new Blob([bytes], { type: file.type }));
+  }
+  localStorage.setItem(`${LSP}hub:inbox/${item.id}`, JSON.stringify(item));
 }
 const devCore = {
   async apps() {
@@ -230,17 +238,18 @@ const devCore = {
   async removeTheme(id) { await devCore.remove("hub", `themes/${id}`); await devCore.remove("hub", `themes/${id}/photo`); },
   async pickPackage() { return null; },
   onDragDrop() {},
-  async quickCapture(text) {
+  async quickCapture(text, files = []) {
     text = String(text).trim();
-    if (!text) throw new Error("Напишите мысль и нажмите Enter");
+    if (!text && !files.length) throw new Error("Напишите мысль или прикрепите файл");
     if (!devKeys()) throw new Error("Хаб ещё не настроен — войдите в него хотя бы раз");
     const tags = [...new Set((text.match(/(^|\s)#([\p{L}\p{N}_-]+)/gu) || []).map(t => t.trim().slice(1).toLowerCase()))];
     const item = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8), text, created: new Date().toISOString(), device: "pc", tags };
-    if (devOpen) { localStorage.setItem(`${LSP}hub:inbox/${item.id}`, JSON.stringify(item)); return { status: "saved", count: Object.keys(localStorage).filter(k => k.startsWith(`${LSP}hub:inbox/`)).length }; }
+    if (files.length) item.attachments = files.map(({ name, type, lastModified, data }) => ({ name, type, lastModified, size: atob(data).length }));
+    if (devOpen) { devSaveCapture(item, files); return { status: "saved" }; }
     let list = [];
     try { list = JSON.parse(localStorage.getItem("hubdev-pending") || "[]"); } catch { /* пусто */ }
-    list.push(item); localStorage.setItem("hubdev-pending", JSON.stringify(list));
-    return { status: "sealed", count: null };
+    list.push({ item, files }); localStorage.setItem("hubdev-pending", JSON.stringify(list));
+    return { status: "sealed" };
   },
   async miniHide() {},
   async desktopPrefs() { return { closeToTray: true, autostart: false, pending: 0, dev: true }; },

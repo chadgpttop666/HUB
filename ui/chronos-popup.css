@@ -2,7 +2,7 @@ html, body { height: 100%; margin: 0; overflow: hidden; background: transparent;
 [hidden] { display: none !important; }
 .popup {
   display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   height: 100%;
   overflow: hidden;
   border: 1px solid var(--line);
@@ -29,6 +29,27 @@ html, body { height: 100%; margin: 0; overflow: hidden; background: transparent;
 }
 .popup-bar h1 .hub-icon { color: var(--accent); pointer-events: none; }
 .popup-bar #pin-window[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
-#status { margin: var(--space-4); }
-#frames { grid-row: 3; min-height: 0; }
-#frames iframe { display: block; width: 100%; height: 100%; border: 0; }
+.popup-content { display: grid; align-content: start; gap: var(--space-3); padding: var(--space-3); overflow: auto; }
+.popup-timer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--line-soft); border-radius: var(--radius-xl); background: var(--surface); }
+.popup-clock { display: grid; place-items: center; width: var(--control-lg); aspect-ratio: 1; border-radius: 50%; color: var(--accent); background: var(--accent-soft); }
+.popup-current { display: grid; flex: 1; min-width: 6rem; overflow-wrap: anywhere; }
+.popup-current output { color: var(--accent); font-variant-numeric: tabular-nums; font-size: var(--font-size-lg); }
+.popup-actions { display: flex; gap: var(--space-2); }
+#edit-start { margin-inline-start: calc(var(--control-lg) + var(--space-2)); }
+.popup-form { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--space-2); }
+.popup-form input { min-width: 0; }
+.popup-form .hub-btn { white-space: nowrap; }
+#pins-title { margin: 0 0 var(--space-2); }
+.popup-pins { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--space-2); }
+.popup-pins li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: var(--space-1); border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line-soft); }
+.popup-pins li[data-active="true"] { border-color: var(--accent); }
+.popup-choice { display: flex; align-items: center; gap: var(--space-3); min-height: var(--control-md); border-radius: var(--radius-md); border: 0; background: transparent; padding: var(--space-1) var(--space-2); color: var(--text); font: inherit; text-align: start; cursor: pointer; min-width: 0; }
+.popup-choice:hover { background: var(--accent-soft); }
+.popup-choice span { overflow-wrap: anywhere; }
+.popup-choice .hub-icon { color: var(--accent); flex: none; }
+#start-dialog { width: min(23rem, calc(100% - 24px)); }
+#status, #empty-pins { margin: 0; }
+@media (max-width: 350px) {
+  .popup-form { grid-template-columns: 1fr 1fr; }
+  .popup-form input { grid-column: 1 / -1; }
+}

@@ -2,6 +2,8 @@
 //! список приложений, протокол hubapp:// для песочниц, уведомления, Ctrl+Alt+Пробел.
 
 mod branding;
+#[cfg(desktop)]
+mod chronos_quick;
 pub mod crypto;
 #[cfg(desktop)]
 pub mod desktop;
@@ -479,6 +481,8 @@ pub fn run() {
             app.manage(hubsvc::Hub::new(base.clone()));
             #[cfg(desktop)]
             app.manage(desktop::Desktop::new(base.clone()));
+            #[cfg(desktop)]
+            app.manage(chronos_quick::ChronosQuick::new(&base));
             app.manage(paths);
             hubsvc::Hub::spawn_worker(app.handle().clone());
             reminders::start(app.handle().clone());
@@ -495,6 +499,8 @@ pub fn run() {
                 desktop::bring_to_front(app.handle());
                 #[cfg(windows)]
                 desktop::refresh_autostart(app.handle());
+                #[cfg(windows)]
+                desktop::prewarm_quick_windows(app.handle());
             }
             Ok(())
         })
@@ -556,6 +562,8 @@ pub fn run() {
             #[cfg(desktop)]
             desktop::mini_hide,
             #[cfg(desktop)]
+            desktop::mini_picking,
+            #[cfg(desktop)]
             desktop::mini_open_hub,
             #[cfg(desktop)]
             desktop::desktop_prefs,
@@ -565,6 +573,10 @@ pub fn run() {
             desktop::desktop_chronos_shortcut,
             #[cfg(desktop)]
             desktop::desktop_chronos_popup,
+            #[cfg(desktop)]
+            chronos_quick::chronos_quick_view,
+            #[cfg(desktop)]
+            chronos_quick::chronos_quick_action,
             #[cfg(desktop)]
             desktop::desktop_set
         ])

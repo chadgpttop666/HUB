@@ -1,0 +1,584 @@
+//! Проекция таймера и очередь отдельного окна для работы при запертом Хабе.
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tauri::{Emitter, State, WebviewWindow};
+
+use crate::store::{now_ms, write_atomic, Store};
+use crate::sync::Clock;
+
+const APP: &str = "chronos";
+const PINS: &str = "settings/pinned";
+const PREFIX: &str = "records/r-";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Record {
+    id: String,
+    name: String,
+    started_at: u64,
+    ended_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    series_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Timer {
+    #[serde(flatten)]
+    record: Record,
+    preceding_ms: u64,
+    earliest_start: u64,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct QuickView {
+    active: Option<Timer>,
+    latest: Option<Timer>,
+    pins: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Edit {
+    value: Value,
+    basis: Clock,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Local {
+    view: QuickView,
+    basis: BTreeMap<String, Clock>,
+    pending: BTreeMap<String, Edit>,
+}
+
+pub struct ChronosQuick {
+    file: PathBuf,
+    state: Mutex<Option<Local>>,
+    dirty: AtomicBool,
+}
+
+fn record_key(id: &str) -> String {
+    format!("{PREFIX}{id}")
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 90
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+}
+
+fn name(value: String) -> Result<String, String> {
+    let value = value.trim();
+    if value.is_empty() || value.encode_utf16().count() > 180 {
+        return Err("Проверьте название занятия".into());
+    }
+    Ok(value.into())
+}
+
+fn new_id() -> String {
+    let mut random = [0; 16];
+    rand::rngs::OsRng.fill_bytes(&mut random);
+    random.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn projection(store: &Store) -> Result<Local, String> {
+    let data = store.dump(APP)?;
+    let entries: Vec<Record> = data
+        .json
+        .iter()
+        .filter_map(|(key, value)| {
+            let id = key.strip_prefix(PREFIX)?;
+            let record: Record = serde_json::from_value(value.clone()).ok()?;
+            if id != record.id
+                || !valid_id(id)
+                || record.started_at == 0
+                || record.name.is_empty()
+                || record.ended_at.is_some_and(|end| end <= record.started_at)
+            {
+                return None;
+            }
+            Some(record)
+        })
+        .collect();
+    let timer = |entry: &Record| {
+        let (mut preceding_ms, mut earliest_start) = (0u64, 0u64);
+        if let Some(series) = &entry.series_id {
+            for part in entries.iter().filter(|part| {
+                part.id != entry.id
+                    && (&part.id == series || part.series_id.as_ref() == Some(series))
+            }) {
+                if let Some(end) = part.ended_at {
+                    preceding_ms = preceding_ms.saturating_add(end.saturating_sub(part.started_at));
+                    earliest_start = earliest_start.max(end);
+                }
+            }
+        }
+        Timer {
+            record: entry.clone(),
+            preceding_ms,
+            earliest_start,
+        }
+    };
+    let active = entries
+        .iter()
+        .filter(|r| r.ended_at.is_none())
+        .max_by(|a, b| {
+            a.started_at
+                .cmp(&b.started_at)
+                .then_with(|| b.id.cmp(&a.id))
+        })
+        .map(timer);
+    let latest = entries
+        .iter()
+        .filter(|r| r.ended_at.is_some())
+        .max_by(|a, b| a.ended_at.cmp(&b.ended_at).then_with(|| b.id.cmp(&a.id)))
+        .map(timer);
+    let pins = data
+        .json
+        .get(PINS)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|value| name(value.into()).ok())
+        .collect();
+    let mut basis = BTreeMap::new();
+    for key in [active.as_ref(), latest.as_ref()]
+        .into_iter()
+        .flatten()
+        .map(|t| record_key(&t.record.id))
+        .chain([PINS.into()])
+    {
+        if let Some(clock) = data.basis.get(&key) {
+            basis.insert(key, clock.clone());
+        }
+    }
+    Ok(Local {
+        view: QuickView {
+            active,
+            latest,
+            pins,
+        },
+        basis,
+        pending: BTreeMap::new(),
+    })
+}
+
+impl ChronosQuick {
+    pub fn new(base: &Path) -> Self {
+        Self {
+            file: base.join("chronos-quick").join("state.bin"),
+            state: Mutex::new(None),
+            dirty: AtomicBool::new(true),
+        }
+    }
+
+    pub fn changed(&self) {
+        self.dirty.store(true, Ordering::Release);
+    }
+
+    fn load(&self) -> Result<Local, String> {
+        match fs::read(&self.file) {
+            Ok(bytes) => {
+                serde_json::from_slice(&protect(&bytes, false)?).map_err(|error| error.to_string())
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Local::default()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn persist(&self, local: &Local) -> Result<(), String> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            let dir = self.file.parent().ok_or("Нет папки Хроноса")?;
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .map_err(|error| error.to_string())?;
+        }
+        let data = serde_json::to_vec(local).map_err(|error| error.to_string())?;
+        write_atomic(&self.file, &protect(&data, true)?)
+    }
+
+    fn current<'a>(&self, state: &'a mut Option<Local>) -> Result<&'a mut Local, String> {
+        if state.is_none() {
+            *state = Some(self.load()?);
+        }
+        Ok(state.as_mut().expect("состояние загружено"))
+    }
+
+    fn refresh(&self, local: &mut Local, store: &Store) -> Result<(), String> {
+        if !store.is_open() {
+            return Ok(());
+        }
+        let dirty = self.dirty.swap(false, Ordering::AcqRel);
+        if !dirty && local.pending.is_empty() {
+            return Ok(());
+        }
+        let result = (|| {
+            for (key, edit) in &local.pending {
+                if store.get_json(APP, key)?.as_ref() != Some(&edit.value) {
+                    store.set_json_from(APP, key, &edit.value, Some(edit.basis.clone()))?;
+                }
+            }
+            let next = projection(store)?;
+            self.persist(&next)?;
+            *local = next;
+            Ok(())
+        })();
+        if result.is_err() {
+            self.changed();
+        }
+        result
+    }
+
+    pub fn view(&self, store: &Store) -> Result<QuickView, String> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let local = self.current(&mut state)?;
+        self.refresh(local, store)?;
+        Ok(local.view.clone())
+    }
+
+    fn apply(
+        &self,
+        store: &Store,
+        action: Action,
+        now: u64,
+    ) -> Result<(QuickView, Vec<String>), String> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let local = self.current(&mut state)?;
+        self.refresh(local, store)?;
+        let mut next = local.clone();
+        if !next.apply(action, now)? {
+            return Ok((local.view.clone(), Vec::new()));
+        }
+        let changed = next.pending.keys().cloned().collect();
+        self.persist(&next)?;
+        *local = next;
+        self.refresh(local, store)?;
+        Ok((local.view.clone(), changed))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Action {
+    Start { name: String },
+    Resume,
+    Stop,
+    SetStart { id: String, started_at: u64 },
+    Pin { name: String },
+    Unpin { name: String },
+}
+
+impl Local {
+    fn set(&mut self, key: String, value: Value) {
+        let basis = self.basis.get(&key).cloned().unwrap_or_default();
+        self.pending
+            .entry(key)
+            .and_modify(|edit| edit.value = value.clone())
+            .or_insert(Edit { value, basis });
+    }
+
+    fn record(&mut self, record: &Record) {
+        self.set(record_key(&record.id), json!(record));
+    }
+
+    fn finish(&mut self, now: u64) -> bool {
+        let Some(mut active) = self.view.active.take() else {
+            return false;
+        };
+        active.record.ended_at = Some(now.max(active.record.started_at + 1));
+        self.record(&active.record);
+        self.view.latest = Some(active);
+        true
+    }
+
+    fn begin(&mut self, value: String, resume: Option<Timer>, now: u64) -> bool {
+        if self
+            .view
+            .active
+            .as_ref()
+            .is_some_and(|active| active.record.name == value)
+        {
+            return false;
+        }
+        self.finish(now);
+        let (series_id, preceding_ms, earliest_start) = match resume {
+            Some(timer) => {
+                let end = timer.record.ended_at.unwrap_or(now);
+                (
+                    Some(timer.record.series_id.unwrap_or(timer.record.id)),
+                    timer
+                        .preceding_ms
+                        .saturating_add(end.saturating_sub(timer.record.started_at)),
+                    end.max(timer.earliest_start),
+                )
+            }
+            None => (None, 0, 0),
+        };
+        let record = Record {
+            id: new_id(),
+            name: value,
+            started_at: now.max(earliest_start),
+            ended_at: None,
+            series_id,
+        };
+        self.record(&record);
+        self.view.active = Some(Timer {
+            record,
+            preceding_ms,
+            earliest_start,
+        });
+        true
+    }
+
+    fn apply(&mut self, action: Action, now: u64) -> Result<bool, String> {
+        match action {
+            Action::Start { name: value } => {
+                let value = name(value)?;
+                let resume = self.view.latest.clone().filter(|t| {
+                    self.view.active.is_none()
+                        && t.record.name.to_lowercase() == value.to_lowercase()
+                });
+                Ok(self.begin(value, resume, now))
+            }
+            Action::Resume => match self.view.latest.clone() {
+                Some(timer) if self.view.active.is_none() => {
+                    Ok(self.begin(timer.record.name.clone(), Some(timer), now))
+                }
+                _ => Ok(false),
+            },
+            Action::Stop => Ok(self.finish(now)),
+            Action::SetStart { id, started_at } => {
+                let timer = self
+                    .view
+                    .active
+                    .as_mut()
+                    .filter(|t| t.record.id == id)
+                    .ok_or("Текущее занятие изменилось")?;
+                if started_at == 0 || started_at > now {
+                    return Err("Укажите время начала в прошлом".into());
+                }
+                if started_at < timer.earliest_start {
+                    return Err("Начало пересекается с предыдущим отрезком занятия".into());
+                }
+                if timer.record.started_at == started_at {
+                    return Ok(false);
+                }
+                timer.record.started_at = started_at;
+                let record = timer.record.clone();
+                self.record(&record);
+                Ok(true)
+            }
+            Action::Pin { name: value } => {
+                let value = name(value)?;
+                if self
+                    .view
+                    .pins
+                    .iter()
+                    .any(|pin| pin.to_lowercase() == value.to_lowercase())
+                {
+                    return Err("Это занятие уже закреплено".into());
+                }
+                self.view.pins.push(value);
+                self.set(PINS.into(), json!(self.view.pins));
+                Ok(true)
+            }
+            Action::Unpin { name } => {
+                let len = self.view.pins.len();
+                self.view.pins.retain(|pin| pin != &name);
+                if self.view.pins.len() == len {
+                    return Ok(false);
+                }
+                self.set(PINS.into(), json!(self.view.pins));
+                Ok(true)
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows::Win32::Security::Cryptography::{
+        CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: bytes
+            .len()
+            .try_into()
+            .map_err(|_| "Хранилище слишком велико")?,
+        pbData: bytes.as_ptr().cast_mut(),
+    };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    unsafe {
+        let result = if encrypt {
+            CryptProtectData(
+                &input,
+                PCWSTR::null(),
+                None,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        } else {
+            CryptUnprotectData(
+                &input,
+                None,
+                None,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        };
+        result.map_err(|error| format!("Не удалось открыть хранилище Хроноса Windows. {error}"))?;
+        let bytes = if output.cbData == 0 {
+            Vec::new()
+        } else {
+            std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec()
+        };
+        let _ = LocalFree(Some(HLOCAL(output.pbData.cast())));
+        Ok(bytes)
+    }
+}
+
+#[cfg(not(windows))]
+fn protect(bytes: &[u8], _: bool) -> Result<Vec<u8>, String> {
+    Ok(bytes.to_vec())
+}
+
+fn popup(window: &WebviewWindow) -> Result<(), String> {
+    if window.label() == crate::desktop::CHRONOS_POPUP {
+        Ok(())
+    } else {
+        Err("Доступно из отдельного окна Хроноса".into())
+    }
+}
+
+#[tauri::command]
+pub async fn chronos_quick_view(
+    window: WebviewWindow,
+    quick: State<'_, ChronosQuick>,
+    store: State<'_, Store>,
+) -> Result<QuickView, String> {
+    popup(&window)?;
+    quick.view(&store)
+}
+
+#[tauri::command]
+pub async fn chronos_quick_action(
+    window: WebviewWindow,
+    quick: State<'_, ChronosQuick>,
+    store: State<'_, Store>,
+    action: Action,
+) -> Result<QuickView, String> {
+    popup(&window)?;
+    let (view, changed) = quick.apply(&store, action, now_ms())?;
+    if !changed.is_empty() && store.is_open() {
+        let _ = window.emit_to(
+            "main",
+            "hub://data-changed",
+            json!({"namespaces": [APP], "keys": {"chronos": changed}}),
+        );
+    }
+    Ok(view)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::DataKey;
+
+    #[test]
+    fn locked_edits_survive_restart_and_resume_without_counting_pause() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("data"));
+        let key = DataKey::random();
+        store.set_key(Some(key.clone()));
+        store
+            .set_json(
+                APP,
+                &record_key("first"),
+                &json!({
+                    "id": "first", "name": "Учёба", "startedAt": 2000, "endedAt": null
+                }),
+            )
+            .unwrap();
+        store.set_json(APP, PINS, &json!(["Учёба"])).unwrap();
+        ChronosQuick::new(dir.path()).view(&store).unwrap();
+        store.set_key(None);
+
+        let quick = ChronosQuick::new(dir.path());
+        assert_eq!(quick.view(&store).unwrap().pins, ["Учёба"]);
+        let (view, _) = quick
+            .apply(
+                &store,
+                Action::SetStart {
+                    id: "first".into(),
+                    started_at: 1000,
+                },
+                4000,
+            )
+            .unwrap();
+        let active = view.active.unwrap().record;
+        assert_eq!(active.id, "first");
+        assert_eq!(active.started_at, 1000);
+        assert_eq!(active.ended_at, None);
+        quick.apply(&store, Action::Stop, 5000).unwrap();
+        let (view, _) = quick.apply(&store, Action::Resume, 9000).unwrap();
+        let resumed = view.active.unwrap();
+        assert_eq!(resumed.preceding_ms, 4000);
+        assert_eq!(resumed.record.started_at, 9000);
+        assert!(quick
+            .apply(
+                &store,
+                Action::SetStart {
+                    id: resumed.record.id.clone(),
+                    started_at: 4999
+                },
+                9000
+            )
+            .is_err());
+        assert_eq!(
+            store.get_json(APP, &record_key("first")).unwrap_err(),
+            crate::store::LOCKED
+        );
+        drop(quick);
+
+        let quick = ChronosQuick::new(dir.path());
+        let active = quick.view(&store).unwrap().active.unwrap();
+        assert_eq!(active.record.id, resumed.record.id);
+        store.set_key(Some(key));
+        assert_eq!(
+            quick.view(&store).unwrap().active.unwrap().preceding_ms,
+            4000
+        );
+        let records = store.dump(APP).unwrap().json;
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[&record_key("first")]["endedAt"], 5000);
+        assert_eq!(
+            records[&record_key(&active.record.id)]["endedAt"],
+            Value::Null
+        );
+        assert!(quick.view(&store).unwrap().active.is_some());
+        assert_eq!(store.dump(APP).unwrap().json.len(), 3);
+    }
+}
