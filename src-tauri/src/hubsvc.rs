@@ -448,7 +448,7 @@ impl Hub {
         &self, app: &AppHandle, store: &Store, generation: u64, r: &Rclone, st: &mut sync::State,
     ) -> Result<Option<SyncError>, SyncError> {
         self.phase(app, generation, st, "snapshot", String::new())?;
-        let mut warning = sync::snapshot(r, st, "hub", "hub").err();
+        let mut warning = sync::archive_hub(r, st).err();
         let wd = self.sync_dir().join("bisync");
         for def in Self::folder_defs(store) {
             let folder = self.rt().folders.get(&def.id).cloned();

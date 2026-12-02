@@ -9,7 +9,8 @@
 //! со стоп-краном против массового удаления, пробным прогоном перед первой синхронизацией и
 //! копиями обеих версий при конфликте (`…sync-conflict1`, `…sync-conflict2`).
 //!
-//! Ежедневно — снимок каждой папки и данных хаба в `snapshots/<id>/<дата>`, хранится 30 последних.
+//! Журналы и вложения хаба копируются в единый архив `snapshots/hub/archive`.
+//! Для помеченных папок создаются отдельные ежедневные снимки, хранятся 30 последних.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -53,7 +54,7 @@ pub struct State {
     pub key_upload_pending: bool,
     #[serde(default)]
     pub last_received: Option<Transfer>,
-    /// папка (или "hub") → день последнего снимка
+    /// архив или помеченная папка → день последнего успешного копирования
     pub snapshot_days: BTreeMap<String, String>,
 }
 
@@ -530,6 +531,22 @@ fn apply(store: &Store, r: &Rclone, st: &mut State, op: Op, rep: &mut Report) ->
     Ok(true)
 }
 
+fn upload_blob(r: &Rclone, sha: &str, bytes: &[u8]) -> Result<(), SyncError> {
+    let path = crypt(&format!("hub/blobs/{sha}"));
+    let stat = r.run(&["lsjson", "--stat", "--no-mimetype", "--no-modtime", &path], None);
+    if stat.ok {
+        let item: serde_json::Value = serde_json::from_slice(&stat.stdout).map_err(|e| SyncError::msg(e.to_string()))?;
+        if item["IsDir"] == false && item["Size"].as_u64() == Some(bytes.len() as u64) {
+            return Ok(());
+        }
+    } else if !stat.not_found() {
+        return Err(SyncError::from_output(&stat));
+    }
+    let size = bytes.len().to_string();
+    let put = r.run(&["rcat", "--size", &size, &path], Some(bytes));
+    if put.ok { Ok(()) } else { Err(SyncError::from_output(&put)) }
+}
+
 fn push(
     store: &Store, r: &Rclone, st: &mut State, rep: &mut Report,
     reserve_sequence: impl FnOnce(&State) -> Result<(), SyncError>,
@@ -546,8 +563,7 @@ fn push(
         };
         if let (Some(sha), Some(bytes)) = (&op.blob, bytes) {
             if !st.blobs.contains(sha) {
-                let o = r.run(&["rcat", &crypt(&format!("hub/blobs/{sha}"))], Some(&bytes));
-                if !o.ok { return Err(SyncError::from_output(&o)); }
+                upload_blob(r, sha, &bytes)?;
                 st.blobs.insert(sha.clone());
             }
         }
@@ -590,6 +606,21 @@ pub(crate) fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// Журналы и вложения хаба неизменяемы: один архив хранит версии всех дней.
+pub fn archive_hub(r: &Rclone, st: &mut State) -> Result<bool, SyncError> {
+    const NAME: &str = "hub-archive";
+    let day = today();
+    if st.snapshot_days.get(NAME) == Some(&day) {
+        return Ok(false);
+    }
+    let result = r.run(&["copy", "--ignore-existing", &crypt("hub"), &crypt("snapshots/hub/archive")], None);
+    if !result.ok {
+        return if result.not_found() { Ok(false) } else { Err(SyncError::from_output(&result)) };
+    }
+    st.snapshot_days.insert(NAME.into(), day);
+    Ok(true)
 }
 
 /// Снимок `src` (путь внутри crypt) в `snapshots/<name>/<сегодня>`, не чаще раза в день; хранится 30.
@@ -965,11 +996,45 @@ mod tests {
         let rep = sync_hub(&pc.store, &r, &mut pc.st).unwrap();
         assert_eq!((rep.pushed, rep.applied), (0, 0));
 
-        // снимок раз в день и не больше
-        assert!(snapshot(&r, &mut pc.st, "hub", "hub").unwrap());
-        assert!(!snapshot(&r, &mut pc.st, "hub", "hub").unwrap());
-        let o = r.run(&["lsf", "--dirs-only", &crypt("snapshots/hub/")], None);
+        assert!(snapshot(&r, &mut pc.st, "folder-test", "hub").unwrap());
+        assert!(!snapshot(&r, &mut pc.st, "folder-test", "hub").unwrap());
+        let o = r.run(&["lsf", "--dirs-only", &crypt("snapshots/folder-test/")], None);
         assert_eq!(o.text().trim(), format!("{}/", today()));
+    }
+
+    #[test]
+    fn hub_archive_reuses_files_and_keeps_old_daily_snapshots() {
+        let drive = tempfile::tempdir().unwrap();
+        let key = DataKey::random();
+        let Some(r) = rc(drive.path(), &key) else { return };
+        let mut pc = dev("pc", &key);
+        let mut phone = dev("phone", &key);
+        let payload = vec![b'a'; 2 * 1024 * 1024];
+        pc.store.set_blob("repetition", "attachments/first", "text/plain", &payload).unwrap();
+        sync_hub(&pc.store, &r, &mut pc.st).unwrap();
+        assert!(snapshot(&r, &mut pc.st, "hub", "hub").unwrap());
+        assert!(archive_hub(&r, &mut pc.st).unwrap(), "переход в тот же день после старого снимка");
+        assert!(!archive_hub(&r, &mut pc.st).unwrap());
+
+        let list = || {
+            let listing = r.run(&["lsf", "--recursive", "--files-only", &crypt("snapshots/hub/archive")], None);
+            assert!(listing.ok, "{}", listing.err());
+            listing.text().lines().map(str::to_owned).collect::<BTreeSet<_>>()
+        };
+        let first = list();
+        assert_eq!(first.len(), 2, "в архиве журнал и бинарное вложение");
+
+        // Другой компьютер передаёт те же байты под новым ключом. В хранилище общий хеш.
+        phone.store.set_blob("repetition", "attachments/second", "text/plain", &payload).unwrap();
+        sync_hub(&phone.store, &r, &mut phone.st).unwrap();
+        assert!(archive_hub(&r, &mut phone.st).unwrap());
+        let second = list();
+        assert!(first.is_subset(&second));
+        assert_eq!(second.len(), first.len() + 1, "добавился только новый сегмент журнала");
+        assert_eq!(second.iter().filter(|name| name.starts_with("blobs/")).count(), 1);
+        let dirs = r.run(&["lsf", "--dirs-only", &crypt("snapshots/hub")], None);
+        assert!(dirs.ok, "{}", dirs.err());
+        assert!(dirs.text().lines().any(|name| name == format!("{}/", today())), "старый снимок остался");
     }
 
     #[test]
