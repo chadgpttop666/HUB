@@ -1,6 +1,6 @@
 [package]
 name = "hub"
-version = "0.1.20"
+version = "0.1.21"
 description = "Личный хаб: оболочка, корзина, приложения в песочницах"
 edition = "2021"
 publish = false
@@ -30,7 +30,11 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 crypto_box = { version = "0.9", features = ["seal"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-webpki-roots"] }
 semver = "1"
+ring = "0.17"
 tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(any(windows, target_os = "android"))'.dependencies]
 jiff = { version = "0.2", features = ["serde", "tzdb-bundle-always"] }

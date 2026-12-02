@@ -971,11 +971,12 @@ function renderDesktopPrefs(el, desk) {
       <div style="display:grid;gap:var(--space-4)">
         <label class="hub-switch"><input type="checkbox" role="switch" id="pc-autostart"${desk.autostart ? " checked" : ""}><span>Открывать хаб при входе в Windows</span></label>
         <label class="hub-switch"><input type="checkbox" role="switch" id="pc-tray"${desk.closeToTray ? " checked" : ""}><span>Крестик прячет хаб в трей</span></label>
+        <label class="hub-switch"><input type="checkbox" role="switch" id="pc-chronos-locked"${desk.chronosWhenLocked ? " checked" : ""}><span>Быстрые занятия Хроноса при заблокированном Хабе</span></label>
       </div>
       <p class="hub-hint" style="margin-top:var(--space-3)">${desk.closeToTray ? "Хаб остаётся в трее после закрытия окна." : "Крестик завершает работу Хаба."}
         ${desk.captureAvailable === false ? "" : `${shortcutKbd(getShortcut("globalCapture"))} открывает мини-окно поверх других программ.`}</p>
 `;
-  for (const [sel, key] of [["#pc-autostart", "autostart"], ["#pc-tray", "closeToTray"]]) {
+  for (const [sel, key] of [["#pc-autostart", "autostart"], ["#pc-tray", "closeToTray"], ["#pc-chronos-locked", "chronosWhenLocked"]]) {
     const sw = el.querySelector(sel);
     sw.addEventListener("change", async () => {
       sw.disabled = true;

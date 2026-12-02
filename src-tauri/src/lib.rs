@@ -13,7 +13,8 @@ pub mod quick;
 pub mod rclone;
 mod reminders;
 pub mod sync;
-pub mod store;
+pub mod safe_files;
+mod store;
 #[cfg(target_os = "android")]
 mod system_bars;
 #[cfg(target_os = "android")]
@@ -50,7 +51,11 @@ async fn data_dump_keys(store: State<'_, Store>, ns: String, keys: Vec<String>) 
 }
 
 #[tauri::command]
-async fn data_get(store: State<'_, Store>, ns: String, key: String) -> Result<Option<Value>, String> {
+async fn data_get(window: WebviewWindow, store: State<'_, Store>, ns: String, key: String) -> Result<Option<Value>, String> {
+    if window.label() != "main" && !(window.label() == "chronos-popup" && ns == "hub"
+        && (key == "settings" || key.strip_prefix("themes/").is_some_and(store::valid_ns))) {
+        return Err("Эта запись недоступна в данном окне".into());
+    }
     store.get_json(&ns, &key)
 }
 
@@ -130,46 +135,33 @@ fn valid_app_id(id: &str) -> bool {
     store::valid_ns(id) && id != "hub"
 }
 
-/// Встроенные — внутри хаба (apps/index.json в собранном интерфейсе); свои — папки в <данные хаба>/apps.
-/// Своё приложение с тем же id заменяет встроенное.
+/// Встроенное приложение всегда сохраняет свой идентификатор и источник.
 #[tauri::command]
 async fn apps_list(app: AppHandle, paths: State<'_, Paths>) -> Result<Vec<AppEntry>, String> {
     let resolver = app.asset_resolver();
     let mut out: Vec<AppEntry> = Vec::new();
-    let builtin: Vec<String> = resolver
-        .get("/apps/index.json".into())
-        .and_then(|a| serde_json::from_slice(&a.bytes).ok())
-        .unwrap_or_default();
-    for id in builtin.into_iter().filter(|id| valid_app_id(id)) {
-        if let Some(m) = resolver.get(format!("/apps/{id}/manifest.json")).and_then(|a| serde_json::from_slice::<Value>(&a.bytes).ok()) {
-            out.push(AppEntry { id, source: "builtin", manifest: m });
+    for &id in packages::BUILTIN_IDS {
+        if let Some(manifest) = resolver.get(format!("/apps/{id}/manifest.json")).and_then(|a| serde_json::from_slice::<Value>(&a.bytes).ok()) {
+            out.push(AppEntry { id: id.into(), source: "builtin", manifest });
         }
     }
-    // установленные из папки или zip (лежат в данных хаба — видны, только когда хаб открыт)
     let store = app.state::<Store>();
-    if store.is_open() {
-        for (id, m) in packages::installed_apps(&store) {
-            if valid_app_id(&id) {
-                out.retain(|a| a.id != id);
-                out.push(AppEntry { id, source: "installed", manifest: m });
-            }
+    if !store.is_open() { return Ok(out); }
+    for (id, manifest) in packages::installed_apps(&store) {
+        if valid_app_id(&id) && !out.iter().any(|a| a.id == id) {
+            out.push(AppEntry { id, source: "installed", manifest });
         }
     }
     if let Ok(rd) = fs::read_dir(&paths.apps) {
-        let mut dirs: Vec<_> = rd.flatten().filter(|e| e.path().is_dir()).collect();
+        let mut dirs: Vec<_> = rd.flatten().collect();
         dirs.sort_by_key(|e| e.file_name());
-        for e in dirs {
-            let id = e.file_name().to_string_lossy().to_string();
-            if !valid_app_id(&id) {
-                continue;
-            }
-            let Ok(bytes) = fs::read(e.path().join("manifest.json")) else { continue };
-            match serde_json::from_slice::<Value>(&bytes) {
-                Ok(m) => {
-                    out.retain(|a| a.id != id);
-                    out.push(AppEntry { id, source: "user", manifest: m });
-                }
-                Err(err) => eprintln!("[хаб] {}: manifest.json не читается: {err}", e.path().display()),
+        for entry in dirs {
+            let id = entry.file_name().to_string_lossy().to_string();
+            if !valid_app_id(&id) || out.iter().any(|a| a.id == id) { continue; }
+            let Ok(file) = safe_files::open(&entry.path().join("manifest.json"), false) else { continue };
+            let Ok(bytes) = safe_files::bounded_read(file, 64 * 1024) else { continue };
+            if let Ok(manifest) = serde_json::from_slice::<Value>(&bytes) {
+                if manifest["id"].as_str() == Some(id.as_str()) { out.push(AppEntry { id, source: "user", manifest }); }
             }
         }
     }
@@ -224,7 +216,7 @@ fn mime_of(path: &str) -> &'static str {
 
 /// относительный путь без «..», корня и обратных косых
 fn safe_rel(path: &str) -> Option<PathBuf> {
-    if path.is_empty() || path.contains('\\') || path.contains('\0') {
+    if path.is_empty() || path.contains(['\\', '\0', ':']) {
         return None;
     }
     let p = Path::new(path);
@@ -249,37 +241,117 @@ fn serve(app: &AppHandle, uri_path: &str) -> Option<(Vec<u8>, String)> {
     if !valid_app_id(first) {
         return None;
     }
+    if packages::BUILTIN_IDS.contains(&first) {
+        let asset = resolver.get(format!("/apps/{first}/{rest}"))?;
+        return Some((asset.bytes, mime_of(&rest).to_string()));
+    }
     let store = app.state::<Store>();
-    if store.is_open() {
-        if let Some(bytes) = packages::app_file(&store, first, &rest) {
-            return Some((bytes, mime_of(&rest).to_string()));
-        }
-        if store.get_json("hub", &format!("apps/{first}/manifest")).ok().flatten().is_some() {
-            return None; // установлено, но такого файла нет
-        }
+    if !store.is_open() { return None; }
+    if store.get_json("hub", &format!("apps/{first}/manifest")).ok()?.is_some() {
+        return packages::app_file(&store, first, &rest).map(|bytes| (bytes, mime_of(&rest).to_string()));
     }
     let paths = app.state::<Paths>();
     let own = paths.apps.join(first);
-    if own.join("manifest.json").is_file() {
-        let file = own.join(&rel);
-        return fs::read(&file).ok().map(|b| (b, mime_of(&rest).to_string()));
+    safe_files::open(&own.join("manifest.json"), false).ok()?;
+    let file = safe_files::open(&own.join(rel), false).ok()?;
+    let bytes = safe_files::bounded_read(file, packages::MAX_TOTAL).ok()?;
+    Some((bytes, mime_of(&rest).to_string()))
+}
+
+#[derive(Default)]
+struct AppDocuments(std::sync::Mutex<std::collections::BTreeMap<String, AppDocument>>);
+struct AppDocument {
+    app_id: String,
+    html: Option<String>,
+    csp: String,
+    session: u64,
+}
+
+fn trusted_shell(window: &WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" || !window.state::<Store>().is_open() {
+        return Err("Действие доступно в открытом главном окне Хаба".into());
     }
-    let a = resolver.get(format!("/apps/{first}/{rest}"))?;
-    Some((a.bytes, mime_of(&rest).to_string()))
+    Ok(())
+}
+
+#[tauri::command]
+fn app_entry(window: WebviewWindow, id: String, entry: String) -> Result<String, String> {
+    trusted_shell(&window)?;
+    let relative = safe_rel(&entry).ok_or("Недопустимый путь страницы")?;
+    if !valid_app_id(&id) || !matches!(relative.extension().and_then(|e| e.to_str()), Some("html" | "htm")) {
+        return Err("Ожидалась HTML-страница приложения".into());
+    }
+    let path = format!("/{id}/{entry}");
+    let (bytes, _) = serve(window.app_handle(), &path).ok_or("Страница приложения не найдена")?;
+    String::from_utf8(bytes).map_err(|_| "Ожидалась страница UTF-8".into())
+}
+
+#[tauri::command]
+fn app_document(window: WebviewWindow, frames: State<'_, AppDocuments>, id: String, token: String, html: String, csp: String) -> Result<(), String> {
+    trusted_shell(&window)?;
+    if !valid_app_id(&id) || token.len() != 32 || !token.bytes().all(|c| c.is_ascii_hexdigit())
+        || html.len() as u64 > packages::MAX_TOTAL || csp.len() > 8192
+        || tauri::http::HeaderValue::from_str(&csp).is_err() {
+        return Err("Страница приложения не прошла проверку".into());
+    }
+    let mut frames = frames.0.lock().map_err(|e| e.to_string())?;
+    frames.retain(|_, frame| frame.app_id != id);
+    if frames.len() >= 128 { return Err("Слишком много открытых приложений".into()); }
+    frames.insert(token, AppDocument { app_id: id, html: Some(html), csp, session: window.state::<Store>().session() });
+    Ok(())
+}
+
+#[tauri::command]
+fn app_document_close(window: WebviewWindow, frames: State<'_, AppDocuments>, token: String) -> Result<(), String> {
+    trusted_shell(&window)?;
+    frames.0.lock().map_err(|e| e.to_string())?.remove(&token);
+    Ok(())
+}
+
+pub(crate) fn clear_package_sessions(app: &AppHandle) {
+    if let Ok(mut frames) = app.state::<AppDocuments>().0.lock() { frames.clear(); }
+    if let Ok(mut pending) = app.state::<PackageStaging>().0.lock() { *pending = None; }
 }
 
 fn hubapp_response(app: &AppHandle, request: &tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
-    let builder = tauri::http::Response::builder()
-        .header("Access-Control-Allow-Origin", "*")
-        .header("Cache-Control", "no-cache")
+    let mut builder = tauri::http::Response::builder()
+        .header("Cache-Control", "no-store")
         .header("X-Content-Type-Options", "nosniff");
-    if request.method() == tauri::http::Method::OPTIONS {
-        return builder.status(204).header("Access-Control-Allow-Headers", "*").body(Vec::new()).unwrap();
+    let path = request.uri().path();
+    let origin = request.headers().get("origin").and_then(|value| value.to_str().ok());
+    if request.method() == tauri::http::Method::GET {
+        if path.starts_with("/_hub/") {
+            builder = builder.header("Access-Control-Allow-Origin", "*");
+            if let Some((bytes, mime)) = serve(app, path) {
+                return builder.status(200).header("Content-Type", mime).body(bytes).unwrap();
+            }
+        } else if let Some((token, relative)) = path.strip_prefix("/_frames/").and_then(|path| path.split_once('/')) {
+            let store = app.state::<Store>();
+            let session = store.session();
+            if store.is_open() && matches!(origin, None | Some("null")) {
+                let frames = app.state::<AppDocuments>();
+                let frame = frames.0.lock().ok().and_then(|mut frames| {
+                    let frame = frames.get_mut(token)?;
+                    if frame.session != session { return None; }
+                    if relative == "__document" {
+                        Some((frame.app_id.clone(), frame.html.take(), Some(frame.csp.clone())))
+                    } else { Some((frame.app_id.clone(), None, None)) }
+                });
+                if let Some((id, html, csp)) = frame.filter(|_| store.session() == session) {
+                    if let Some(csp) = csp {
+                        if let Some(html) = html {
+                            return builder.status(200).header("Content-Type", "text/html; charset=utf-8")
+                                .header("Content-Security-Policy", csp).body(html.into_bytes()).unwrap();
+                        }
+                    } else if let Some((bytes, mime)) = serve(app, &format!("/{id}/{relative}")) {
+                        return builder.status(200).header("Access-Control-Allow-Origin", "null")
+                            .header("Content-Type", mime).body(bytes).unwrap();
+                    }
+                }
+            }
+        }
     }
-    match serve(app, request.uri().path()) {
-        Some((bytes, mime)) => builder.status(200).header("Content-Type", mime).body(bytes).unwrap(),
-        None => builder.status(404).header("Content-Type", "text/plain; charset=utf-8").body("не найдено".as_bytes().to_vec()).unwrap(),
-    }
+    builder.status(404).header("Content-Type", "text/plain; charset=utf-8").body("не найдено".as_bytes().to_vec()).unwrap()
 }
 
 /* ───────── пакеты: приложения и темы из папки или zip ───────── */
@@ -290,17 +362,49 @@ fn hub_changed(app: &AppHandle) {
     let _ = app.emit("hub://data-changed", serde_json::json!({ "namespaces": ["hub"] }));
 }
 
-#[tauri::command]
-async fn package_inspect(store: State<'_, Store>, path: String) -> Result<packages::Preview, String> {
-    store.data_key()?;
-    let pkg = packages::read(Path::new(&path))?;
-    Ok(packages::check(&pkg, &store))
+#[derive(Default)]
+struct PackageStaging(std::sync::Mutex<Option<StagedPackage>>);
+struct StagedPackage {
+    token: String,
+    at: std::time::Instant,
+    pkg: packages::Package,
 }
 
 #[tauri::command]
-async fn package_install(app: AppHandle, store: State<'_, Store>, hub: State<'_, hubsvc::Hub>, path: String) -> Result<String, String> {
-    let pkg = packages::read(Path::new(&path))?;
-    let id = packages::install(&pkg, &store)?;
+async fn package_inspect(window: WebviewWindow, store: State<'_, Store>, pending: State<'_, PackageStaging>, path: String) -> Result<Value, String> {
+    trusted_shell(&window)?;
+    let session = store.session();
+    let pkg = tauri::async_runtime::spawn_blocking(move || packages::read(Path::new(&path))).await.map_err(|e| e.to_string())??;
+    trusted_shell(&window)?;
+    if session != store.session() { return Err("Сеанс установки уже завершён".into()); }
+    let preview = packages::check(&pkg, &store);
+    let mut output = serde_json::to_value(&preview).map_err(|e| e.to_string())?;
+    if preview.errors.is_empty() {
+        let token = format!("{:032x}", rand::random::<u128>());
+        output["token"] = serde_json::json!(&token);
+        *pending.0.lock().map_err(|e| e.to_string())? = Some(StagedPackage { token, at: std::time::Instant::now(), pkg });
+    }
+    Ok(output)
+}
+
+#[tauri::command]
+async fn package_install(window: WebviewWindow, store: State<'_, Store>, hub: State<'_, hubsvc::Hub>, pending: State<'_, PackageStaging>, token: String) -> Result<String, String> {
+    trusted_shell(&window)?;
+    let pkg = {
+        let mut staged = pending.0.lock().map_err(|e| e.to_string())?;
+        if !staged.as_ref().is_some_and(|entry| entry.token == token && entry.at.elapsed().as_secs() < 300) {
+            return Err("Откройте предварительный просмотр пакета заново".into());
+        }
+        staged.take().expect("снимок проверен").pkg
+    };
+    let session = store.session();
+    let app = window.app_handle().clone();
+    let worker = app.clone();
+    let id = tauri::async_runtime::spawn_blocking(move || {
+        let store = worker.state::<Store>();
+        if session != store.session() { return Err("Сеанс установки уже завершён".into()); }
+        packages::install(&pkg, &store)
+    }).await.map_err(|e| e.to_string())??;
     hub_changed(&app);
     hub.poke();
     Ok(id)
@@ -458,6 +562,8 @@ pub fn run() {
         .manage(updates::Updates::default())
         .manage(hubsvc::DriveAuth::default())
         .manage(DroppedFiles::default())
+        .manage(AppDocuments::default())
+        .manage(PackageStaging::default())
         .manage(reminders::Reminders::default())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::DragDrop(drop) = event {
@@ -536,6 +642,9 @@ pub fn run() {
             notify,
             reminders::calendar_permissions,
             window_focused,
+            app_entry,
+            app_document,
+            app_document_close,
             package_inspect,
             read_dropped_file,
             dropped_package,

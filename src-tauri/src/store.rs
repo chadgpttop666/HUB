@@ -27,6 +27,7 @@ use std::sync::{Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct Store {
+    session: AtomicU64,
     root: PathBuf,
     lock: Mutex<()>,
     key: RwLock<Option<DataKey>>,
@@ -177,16 +178,10 @@ fn with_ext(base: &Path, ext: &str) -> PathBuf {
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = path.parent().ok_or("нет папки")?;
     fs::create_dir_all(dir).map_err(|e| format!("папка {}: {e}", dir.display()))?;
-    let tmp = with_ext(path, ".tmp");
-    {
-        let mut f = fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        f.write_all(bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        f.sync_all().map_err(|e| format!("{}: {e}", tmp.display()))?;
-    }
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("{}: {e}", path.display())
-    })
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    tmp.write_all(bytes).map_err(|e| e.to_string())?;
+    tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+    tmp.persist(path).map(|_| ()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn remove_if_exists(path: &Path) -> Result<(), String> {
@@ -199,7 +194,7 @@ fn remove_if_exists(path: &Path) -> Result<(), String> {
 
 impl Store {
     pub fn new(root: PathBuf) -> Self {
-        Store { root, lock: Mutex::new(()), key: RwLock::new(None), outbox: None, changes: Mutex::default(), last_change: AtomicU64::new(0), mutation: Mutex::default(), revisions: Mutex::default() }
+        Store { session: AtomicU64::new(0), root, lock: Mutex::new(()), key: RwLock::new(None), outbox: None, changes: Mutex::default(), last_change: AtomicU64::new(0), mutation: Mutex::default(), revisions: Mutex::default() }
     }
 
     pub fn with_outbox(root: PathBuf, outbox: PathBuf) -> Self {
@@ -232,7 +227,10 @@ impl Store {
 
     pub fn set_key(&self, key: Option<DataKey>) {
         *self.key.write().unwrap_or_else(|e| e.into_inner()) = key;
+        self.session.fetch_add(1, Ordering::SeqCst);
     }
+
+    pub fn session(&self) -> u64 { self.session.load(Ordering::SeqCst) }
 
     pub fn is_open(&self) -> bool {
         self.key.read().unwrap_or_else(|e| e.into_inner()).is_some()
@@ -242,17 +240,10 @@ impl Store {
         self.key.read().unwrap_or_else(|e| e.into_inner()).clone().ok_or_else(|| LOCKED.to_string())
     }
 
-    fn seal(&self, plain: &[u8]) -> Result<Vec<u8>, String> {
-        Ok(crypto::seal(&self.data_key()?, plain))
-    }
-
-    fn unseal(&self, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
-        let key = self.data_key()?;
-        if crypto::is_sealed(&bytes) {
-            crypto::open(&key, &bytes)
-        } else {
-            Ok(bytes) // файл этапа 1, ещё не зашифрован
-        }
+    pub fn open_with_key(&self, key: DataKey, new_store: bool) -> Result<(), String> {
+        self.migrate_records(&key, new_store)?;
+        self.set_key(Some(key));
+        Ok(())
     }
 
     pub(crate) fn mutation_guard(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -321,7 +312,7 @@ impl Store {
         changes.insert(id.clone(), change.clone());
         if let Some(dir) = &self.outbox {
             let bytes = serde_json::to_vec(&change).map_err(|e| e.to_string())?;
-            write_atomic(&dir.join(format!("{id}.sealed")), &self.seal(&bytes)?)?;
+            write_atomic(&dir.join(format!("{id}.sealed")), &crypto::seal(&self.data_key()?, &bytes))?;
         }
         Ok(Some(clock))
     }
@@ -400,7 +391,7 @@ impl Store {
         let compact = serde_json::to_vec(value).map_err(|e| e.to_string())?;
         // маленькие файлы — с отступами, чтобы их было удобно читать глазами
         let bytes = if compact.len() < 64 * 1024 { serde_json::to_vec_pretty(value).map_err(|e| e.to_string())? } else { compact };
-        let bytes = self.seal(&bytes)?;
+        let bytes = crypto::seal_record(&self.data_key()?, &record_context(ns, key, "json"), &bytes);
         let _g = self.guard();
         write_atomic(&with_ext(&base, ".json"), &bytes)?;
         remove_if_exists(&with_ext(&base, ".bin"))?;
@@ -421,10 +412,12 @@ impl Store {
 
     pub fn set_blob_quiet(&self, ns: &str, key: &str, mime: &str, bytes: &[u8]) -> Result<(), String> {
         let base = self.key_base(ns, key)?;
-        let sealed = self.seal(bytes)?;
+        let data_key = self.data_key()?;
+        let sealed = crypto::seal_record(&data_key, &record_context(ns, key, "bin"), bytes);
+        let mime = crypto::seal_record(&data_key, &record_context(ns, key, "type"), mime.as_bytes());
         let _g = self.guard();
         write_atomic(&with_ext(&base, ".bin"), &sealed)?;
-        write_atomic(&with_ext(&base, ".type"), mime.as_bytes())?;
+        write_atomic(&with_ext(&base, ".type"), &mime)?;
         remove_if_exists(&with_ext(&base, ".json"))?;
         Ok(())
     }
@@ -432,7 +425,7 @@ impl Store {
     pub fn get_json(&self, ns: &str, key: &str) -> Result<Option<Value>, String> {
         let path = with_ext(&self.key_base(ns, key)?, ".json");
         match fs::read(&path) {
-            Ok(b) => serde_json::from_slice(&self.unseal(b)?).map(Some).map_err(|e| format!("{}: {e}", path.display())),
+            Ok(b) => serde_json::from_slice(&crypto::open_record(&self.data_key()?, &record_context(ns, key, "json"), &b)?).map(Some).map_err(|e| format!("{}: {e}", path.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(format!("{}: {e}", path.display())),
         }
@@ -441,7 +434,7 @@ impl Store {
     pub fn get_blob(&self, ns: &str, key: &str) -> Result<Option<Vec<u8>>, String> {
         let path = with_ext(&self.key_base(ns, key)?, ".bin");
         match fs::read(&path) {
-            Ok(b) => Ok(Some(self.unseal(b)?)),
+            Ok(b) => Ok(Some(crypto::open_record(&self.data_key()?, &record_context(ns, key, "bin"), &b)?)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(format!("{}: {e}", path.display())),
         }
@@ -449,12 +442,12 @@ impl Store {
 
     pub fn stat(&self, ns: &str, key: &str) -> Result<Option<Stat>, String> {
         let base = self.key_base(ns, key)?;
-        if let Ok(m) = fs::metadata(with_ext(&base, ".json")) {
-            return Ok(Some(Stat { kind: "json", mime: None, size: m.len() }));
+        let dkey = self.data_key()?;
+        if let Some(size) = record_size(&with_ext(&base, ".json"))? {
+            return Ok(Some(Stat { kind: "json", mime: None, size }));
         }
-        if let Ok(m) = fs::metadata(with_ext(&base, ".bin")) {
-            let mime = fs::read_to_string(with_ext(&base, ".type")).unwrap_or_default();
-            return Ok(Some(Stat { kind: "blob", mime: Some(mime), size: plain_size(m.len()) }));
+        if let Some(meta) = blob_meta(&base, ns, key, &dkey)? {
+            return Ok(Some(Stat { kind: "blob", mime: Some(meta.mime), size: meta.size }));
         }
         Ok(None)
     }
@@ -524,7 +517,7 @@ impl Store {
         };
         let mut out = Dump::default();
         let _g = self.guard();
-        if dir.exists() { walk(&dir, &mut parts, &mut out, &key)?; }
+        if dir.exists() { walk(&dir, ns, &mut parts, &mut out, &key)?; }
         if let Some(revisions) = self.revisions.lock().unwrap_or_else(|e| e.into_inner()).namespaces.get(ns) {
             let prefix = prefix.map(|p| format!("{p}/"));
             out.basis = revisions.iter().filter(|(key, _)| prefix.as_ref().is_none_or(|p| key.starts_with(p)))
@@ -569,41 +562,98 @@ impl Store {
         Ok(out)
     }
 
-    /// Зашифровать всё, что осталось открытым с этапа 1. Возвращает число переписанных файлов.
-    pub fn encrypt_all(&self) -> Result<usize, String> {
-        let key = self.data_key()?;
-        let _g = self.guard();
-        let mut n = 0;
-        let mut stack = vec![self.root.clone()];
-        while let Some(dir) = stack.pop() {
-            let Ok(rd) = fs::read_dir(&dir) else { continue };
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    stack.push(p);
-                    continue;
-                }
-                let name = e.file_name().to_string_lossy().to_string();
-                if !(name.ends_with(".json") || name.ends_with(".bin")) {
-                    continue;
-                }
-                let bytes = fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-                if !crypto::is_sealed(&bytes) {
-                    write_atomic(&p, &crypto::seal(&key, &bytes))?;
-                    n += 1;
-                }
-            }
+    // Отметка защищена ключом. При прерывании записи HUB2 проверяются, а оставшиеся HUB1
+    // обрабатываются снова. Открытый формат допустим только при первой настройке.
+    fn migrate_records(&self, key: &DataKey, new_store: bool) -> Result<(), String> {
+        let _mutation = self.mutation_guard();
+        let _files = self.guard();
+        let marker = self.root.join(".records-v2");
+        let context = b"HUB2:store-migration";
+        let allow_legacy = match fs::read(&marker) {
+            Ok(bytes) => match crypto::open_record(key, context, &bytes)?.as_slice() {
+                b"complete" => return Ok(()),
+                b"initial" => true,
+                _ => return Err("Не читается отметка миграции данных".into()),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => new_store,
+            Err(error) => return Err(error.to_string()),
+        };
+        fs::create_dir_all(&self.root).map_err(|e| e.to_string())?;
+        if allow_legacy {
+            write_atomic(&marker, &crypto::seal_record(key, context, b"initial"))?;
         }
-        Ok(n)
+        for ns in self.namespaces() {
+            migrate_dir(&self.ns_dir(&ns)?, &ns, &mut Vec::new(), key, allow_legacy)?;
+        }
+        write_atomic(&marker, &crypto::seal_record(key, context, b"complete"))
     }
 }
 
-/// размер открытого содержимого по размеру зашифрованного файла
-fn plain_size(sealed: u64) -> u64 {
-    sealed.saturating_sub((crypto::MAGIC.len() + 24 + 16) as u64)
+fn record_context(ns: &str, key: &str, kind: &str) -> Vec<u8> {
+    // JSON-массив даёт однозначное кодирование и для имён со специальными символами.
+    serde_json::to_vec(&["HUB2", "store-record", ns, key, kind]).expect("строки сериализуются в JSON")
 }
 
-fn walk(dir: &Path, prefix: &mut Vec<String>, out: &mut Dump, dkey: &DataKey) -> Result<(), String> {
+fn migrate_dir(dir: &Path, ns: &str, prefix: &mut Vec<String>, dkey: &DataKey, new_store: bool) -> Result<(), String> {
+    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let file_type = entry.file_type().map_err(|e| e.to_string())?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if file_type.is_dir() {
+            let Some(part) = decode_segment(&name) else { continue };
+            prefix.push(part);
+            migrate_dir(&path, ns, prefix, dkey, new_store)?;
+            prefix.pop();
+        } else if file_type.is_file() {
+            let Some((stem, kind)) = name.rsplit_once('.') else { continue };
+            if !matches!(kind, "json" | "bin" | "type") { continue; }
+            let Some(part) = decode_segment(stem) else { continue };
+            prefix.push(part);
+            let record = prefix.join("/");
+            prefix.pop();
+            let context = record_context(ns, &record, kind);
+            let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+            if bytes.starts_with(crypto::RECORD_MAGIC) {
+                crypto::open_record(dkey, &context, &bytes)?;
+                continue;
+            }
+            let plain = if bytes.starts_with(crypto::MAGIC) { crypto::open(dkey, &bytes)? }
+                else if new_store || kind == "type" { bytes }
+                else { return Err(format!("Обнаружена незашифрованная запись в {ns}. Проверьте резервную копию данных")); };
+            write_atomic(&path, &crypto::seal_record(dkey, &context, &plain))?;
+        }
+    }
+    Ok(())
+}
+
+fn record_size(path: &Path) -> Result<Option<u64>, String> {
+    use std::io::Read;
+    let mut file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut magic = [0; 4];
+    file.read_exact(&mut magic).map_err(|_| "Запись повреждена")?;
+    let size = file.metadata().map_err(|e| e.to_string())?.len();
+    if &magic != crypto::RECORD_MAGIC || size < 44 { return Err("Формат записи не прошёл проверку".into()); }
+    Ok(Some(size - 44))
+}
+
+fn blob_meta(base: &Path, ns: &str, key: &str, dkey: &DataKey) -> Result<Option<BlobMeta>, String> {
+    let Some(size) = record_size(&with_ext(base, ".bin"))? else { return Ok(None) };
+    let path = with_ext(base, ".type");
+    let mime = match fs::read(path) {
+        Ok(bytes) => String::from_utf8(crypto::open_record(dkey, &record_context(ns, key, "type"), &bytes)?)
+            .map_err(|_| "Некорректный тип файла")?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.to_string()),
+    };
+    Ok(Some(BlobMeta { size, mime }))
+}
+
+fn walk(dir: &Path, ns: &str, prefix: &mut Vec<String>, out: &mut Dump, dkey: &DataKey) -> Result<(), String> {
     let mut entries: Vec<_> = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?.flatten().collect();
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
@@ -616,7 +666,7 @@ fn walk(dir: &Path, prefix: &mut Vec<String>, out: &mut Dump, dkey: &DataKey) ->
         if ft.is_dir() {
             if let Some(seg) = decode_segment(&name) {
                 prefix.push(seg);
-                walk(&path, prefix, out, dkey)?;
+                walk(&path, ns, prefix, out, dkey)?;
                 prefix.pop();
             }
             continue;
@@ -630,21 +680,14 @@ fn walk(dir: &Path, prefix: &mut Vec<String>, out: &mut Dump, dkey: &DataKey) ->
         };
         let Some(seg) = decode_segment(stem) else { continue };
         let key = if prefix.is_empty() { seg } else { format!("{}/{}", prefix.join("/"), seg) };
+        if !ft.is_file() { continue; }
         if kind == "json" {
-            let read = fs::read(&path).map_err(|e| e.to_string()).and_then(|b| {
-                let plain = if crypto::is_sealed(&b) { crypto::open(dkey, &b)? } else { b };
-                serde_json::from_slice::<Value>(&plain).map_err(|e| e.to_string())
-            });
-            match read {
-                Ok(v) => {
-                    out.json.insert(key, v);
-                }
-                Err(e) => eprintln!("[хаб] файл данных не читается и пропущен: {}: {e}", path.display()),
-            }
-        } else {
-            let size = entry.metadata().map(|m| plain_size(m.len())).unwrap_or(0);
-            let mime = fs::read_to_string(with_ext(&path.with_extension(""), ".type")).unwrap_or_default();
-            out.blobs.insert(key, serde_json::json!({ "type": mime, "size": size }));
+            let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+            let plain = crypto::open_record(dkey, &record_context(ns, &key, "json"), &bytes)?;
+            let value = serde_json::from_slice::<Value>(&plain).map_err(|e| e.to_string())?;
+            out.json.insert(key, value);
+        } else if let Some(meta) = blob_meta(&path.with_extension(""), ns, &key, dkey)? {
+            out.blobs.insert(key, serde_json::json!({ "type": meta.mime, "size": meta.size }));
         }
     }
     Ok(())
@@ -752,15 +795,23 @@ mod tests {
     }
 
     #[test]
-    fn stage1_plaintext_is_read_and_encrypted() {
-        let (d, s) = store();
-        fs::create_dir_all(d.path().join("repetition/localstorage")).unwrap();
-        fs::write(d.path().join("repetition/localstorage/tb-meta.json"), br#"{"version":2}"#).unwrap();
-        assert_eq!(s.get_json("repetition", "localstorage/tb-meta").unwrap(), Some(json!({"version": 2})));
-        assert_eq!(s.encrypt_all().unwrap(), 1);
-        assert!(crypto::is_sealed(&fs::read(d.path().join("repetition/localstorage/tb-meta.json")).unwrap()));
-        assert_eq!(s.dump("repetition").unwrap().json.get("localstorage/tb-meta"), Some(&json!({"version": 2})));
-        assert_eq!(s.encrypt_all().unwrap(), 0);
+    fn legacy_migration_and_authenticated_context() {
+        let (dir, store) = store();
+        let key = store.data_key().unwrap();
+        let legacy = dir.path().join("hub").join("old.json");
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&legacy, crypto::seal(&key, b"{\"old\":true}")).unwrap();
+        assert!(store.get_json("hub", "old").is_err());
+        store.open_with_key(key.clone(), false).unwrap();
+        assert_eq!(store.get_json("hub", "old").unwrap(), Some(serde_json::json!({"old": true})));
+        let copy = dir.path().join("hub").join("copy.json");
+        fs::copy(&legacy, &copy).unwrap();
+        assert!(store.get_json("hub", "copy").is_err());
+        assert!(store.dump("hub").is_err());
+        fs::write(&copy, b"true").unwrap();
+        store.open_with_key(key, false).unwrap();
+        assert!(store.get_json("hub", "copy").is_err());
+        assert!(store.dump("hub").is_err());
     }
 
     #[test]

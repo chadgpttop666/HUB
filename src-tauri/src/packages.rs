@@ -12,13 +12,15 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Read;
 use std::path::{Component, Path};
 
 use crate::store::{valid_ns, Store};
+use crate::safe_files::{bounded_read, open};
 
+pub const BUILTIN_IDS: &[&str] = &["repetition", "calendar", "chronos", "statistics", "nine-lists"];
 pub const MAX_TOTAL: u64 = 64 * 1024 * 1024;
 pub const MAX_FILES: usize = 3000;
+const MAX_DEPTH: usize = 12;
 const NS: &str = "hub";
 
 #[derive(Debug, Clone)]
@@ -63,7 +65,8 @@ pub struct Preview {
 fn safe_rel(p: &str) -> Option<String> {
     let p = p.replace('\\', "/");
     let p = p.trim_start_matches("./");
-    if p.is_empty() || p.contains('\0') {
+    if p.is_empty() || p.len() > 350 || p.contains(['\0', ':'])
+        || p.split('/').count() > MAX_DEPTH || p.split('/').any(|part| part.is_empty() || part == "." || part == ".." || part.len() > 78) {
         return None;
     }
     let path = Path::new(p);
@@ -80,7 +83,8 @@ fn skip(rel: &str) -> bool {
 
 /// Отличить установочный ZIP от выгрузки приложения по оглавлению архива.
 pub fn is_package_zip(path: &Path) -> bool {
-    let Ok(file) = fs::File::open(path) else { return false };
+    let Ok(file) = open(path, false) else { return false };
+    if file.metadata().map_or(true, |m| m.len() > MAX_TOTAL) { return false; }
     let Ok(archive) = zip::ZipArchive::new(file) else { return false };
     if archive.len() > MAX_FILES {
         return false;
@@ -107,53 +111,53 @@ pub fn is_package_zip(path: &Path) -> bool {
 /// Прочитать папку или zip. В архиве допускается одна общая папка верхнего уровня.
 pub fn read(path: &Path) -> Result<Package, String> {
     let mut files = BTreeMap::new();
-    let mut total = 0u64;
-    let mut add = |rel: String, bytes: Vec<u8>| -> Result<(), String> {
+    let mut visited = 0;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut total = 0;
+    let mut add = |rel: String, size: u64, reader: &mut dyn std::io::Read| -> Result<(), String> {
+        if size > MAX_TOTAL - total { return Err("Пакет больше 64 МБ".into()); }
+        if !seen.insert(rel.to_lowercase()) { return Err(format!("Повторяющийся путь в пакете: {rel}")); }
+        let bytes = bounded_read(reader, MAX_TOTAL - total)?;
         total += bytes.len() as u64;
-        if total > MAX_TOTAL {
-            return Err(format!("пакет больше {} МБ", MAX_TOTAL / 1024 / 1024));
-        }
-        if files.len() >= MAX_FILES {
-            return Err(format!("в пакете больше {MAX_FILES} файлов"));
-        }
         files.insert(rel, bytes);
         Ok(())
     };
-    if path.is_dir() {
+    let root = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if root.is_dir() {
+        open(path, true).map_err(|e| e.to_string())?;
         let mut stack = vec![path.to_path_buf()];
-        while let Some(d) = stack.pop() {
-            for e in fs::read_dir(&d).map_err(|e| format!("{}: {e}", d.display()))?.flatten() {
-                let p = e.path();
-                let rel = p.strip_prefix(path).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
-                if skip(&rel) {
-                    continue;
-                }
-                if p.is_dir() {
+        while let Some(dir) = stack.pop() {
+            open(&dir, true).map_err(|e| e.to_string())?;
+            for entry in fs::read_dir(&dir).map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                visited += 1;
+                if visited > MAX_FILES { return Err("В пакете слишком много файлов и каталогов".into()); }
+                let p = entry.path();
+                let rel = p.strip_prefix(path).map_err(|e| e.to_string())?.to_str().ok_or("Имя файла не читается")?;
+                let rel = safe_rel(rel).ok_or("Недопустимый путь в пакете")?;
+                if skip(&rel) { continue; }
+                if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+                    open(&p, true).map_err(|e| e.to_string())?;
                     stack.push(p);
-                } else if let Some(rel) = safe_rel(&rel) {
-                    add(rel, fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?)?;
+                } else {
+                    let mut file = open(&p, false).map_err(|e| format!("{rel}: {e}"))?;
+                    let size = file.metadata().map_err(|e| e.to_string())?.len();
+                    add(rel, size, &mut file)?;
                 }
             }
         }
     } else {
-        let f = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut z = zip::ZipArchive::new(f).map_err(|e| format!("это не zip-архив: {e}"))?;
-        for i in 0..z.len() {
-            let mut entry = z.by_index(i).map_err(|e| e.to_string())?;
-            if entry.is_dir() {
-                continue;
-            }
-            let Some(name) = entry.enclosed_name().map(|p| p.to_string_lossy().replace('\\', "/")) else { continue };
-            if skip(&name) {
-                continue;
-            }
-            let Some(rel) = safe_rel(&name) else { continue };
-            if entry.size() > MAX_TOTAL {
-                return Err("файл в архиве слишком большой".into());
-            }
-            let mut buf = Vec::with_capacity(entry.size() as usize);
-            entry.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-            add(rel, buf)?;
+        let file = open(path, false).map_err(|e| e.to_string())?;
+        if file.metadata().map_err(|e| e.to_string())?.len() > MAX_TOTAL { return Err("ZIP больше 64 МБ".into()); }
+        let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("это не zip-архив: {e}"))?;
+        if archive.len() > MAX_FILES { return Err("В ZIP слишком много файлов и каталогов".into()); }
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+            let entry_kind = entry.unix_mode().unwrap_or_default() & 0o170000;
+            if !matches!(entry_kind, 0 | 0o100000 | 0o040000) { return Err("В пакете есть ссылка или специальный файл".into()); }
+            let name = entry.name().trim_end_matches('/');
+            let rel = safe_rel(name).ok_or("Недопустимый путь в ZIP")?;
+            if !entry.is_dir() && !skip(&rel) { add(rel, entry.size(), &mut entry)?; }
         }
     }
     // одна общая папка верхнего уровня (calendar/manifest.json) — снять её
@@ -201,6 +205,7 @@ pub fn check(pkg: &Package, store: &Store) -> Preview {
     let installed;
     match pkg.kind {
         Kind::App => {
+            if BUILTIN_IDS.contains(&id.as_str()) { errors.push("Этот идентификатор зарезервирован встроенным приложением".into()); }
             let entry = m.get("entry").and_then(Value::as_str).unwrap_or("index.html");
             if !pkg.files.contains_key(entry) {
                 errors.push(format!("нет файла страницы «{entry}»"));
@@ -224,15 +229,16 @@ pub fn check(pkg: &Package, store: &Store) -> Preview {
                     None => errors.push("«accepts» должен быть списком".to_string()),
                 }
             }
-            if let Some(list) = m.pointer("/permissions/network").and_then(Value::as_array) {
-                for h in list {
-                    let h = h.as_str().unwrap_or("").to_string();
-                    if !h.starts_with("https://") {
-                        errors.push(format!("адрес сети «{h}» — только https://…"));
-                    } else {
-                        network.push(h);
+            if let Some(value) = m.pointer("/permissions/network") {
+                if let Some(list) = value.as_array().filter(|list| list.len() <= 32) {
+                    for h in list {
+                        let source = h.as_str().unwrap_or("");
+                        match network_source(source) {
+                            Some(origin) => network.push(origin),
+                            None => errors.push(format!("Недопустимый сетевой адрес «{source}»")),
+                        }
                     }
-                }
+                } else { errors.push("«permissions.network» — список до 32 HTTPS-адресов".into()); }
             }
             for (field, label) in [
                 ("calendar", "Создание и обновление своих событий в календаре"),
@@ -308,6 +314,18 @@ pub fn check(pkg: &Package, store: &Store) -> Preview {
         errors,
         warnings,
     }
+}
+
+fn network_source(source: &str) -> Option<String> {
+    if source.len() > 200 { return None; }
+    let rest = source.strip_prefix("https://")?;
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    if !authority.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b':'))
+        || !path.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'~' | b'-' | b'/'))
+        || path.contains("//") { return None; }
+    let url = reqwest::Url::parse(source).ok()?;
+    url.host_str()?;
+    Some(url.origin().ascii_serialization() + url.path())
 }
 
 /// Правила оформления из APP_SPEC.md — по тексту файлов, без запуска.
@@ -395,13 +413,20 @@ pub fn install(pkg: &Package, store: &Store) -> Result<String, String> {
     }
     match pkg.kind {
         Kind::App => {
-            remove_prefix(store, &format!("apps/{}/files/", p.id))?;
-            for (rel, bytes) in &pkg.files {
-                store.set_blob(NS, &format!("apps/{}/files/{rel}", p.id), "", bytes)?;
-            }
-            let mut m = pkg.manifest.clone();
-            m["installedAt"] = json!(crate::store::now_ms());
-            store.set_json(NS, &format!("apps/{}/manifest", p.id), &m)?;
+            let revision = format!("{:032x}", rand::random::<u128>());
+            let base = format!("apps/{}/releases/{revision}/", p.id);
+            let result = (|| {
+                for (relative, bytes) in &pkg.files {
+                    store.set_blob(NS, &format!("{base}{relative}"), "", bytes)?;
+                }
+                let mut manifest = pkg.manifest.clone();
+                manifest["installedAt"] = json!(crate::store::now_ms());
+                manifest["packageRevision"] = json!(revision);
+                store.set_json(NS, &format!("apps/{}/manifest", p.id), &manifest)
+            })();
+            if result.is_err() { let _ = remove_prefix(store, &base); }
+            result?;
+
         }
         Kind::Theme => {
             let mut m = pkg.manifest.clone();
@@ -426,6 +451,7 @@ pub fn remove_prefix(store: &Store, prefix: &str) -> Result<usize, String> {
 
 /// Удалить приложение; с data = true — и его данные (карточку, доставки оставляем разбирать хабу).
 pub fn uninstall_app(store: &Store, id: &str, data: bool) -> Result<(), String> {
+    if !valid_ns(id) || id == NS || BUILTIN_IDS.contains(&id) { return Err("Это приложение нельзя удалить".into()); }
     remove_prefix(store, &format!("apps/{id}/"))?;
     let _ = store.remove(NS, &format!("cards/{id}"));
     if data && valid_ns(id) {
@@ -444,7 +470,7 @@ pub fn remove_theme(store: &Store, id: &str) -> Result<(), String> {
 
 /// Установленные приложения: (id, манифест)
 pub fn installed_apps(store: &Store) -> Vec<(String, Value)> {
-    let Ok(d) = store.dump(NS) else { return vec![] };
+    let Ok(d) = store.dump_prefix(NS, "apps") else { return vec![] };
     d.json
         .into_iter()
         .filter_map(|(k, v)| {
@@ -456,7 +482,12 @@ pub fn installed_apps(store: &Store) -> Vec<(String, Value)> {
 
 /// Файл установленного приложения для hubapp://
 pub fn app_file(store: &Store, id: &str, rel: &str) -> Option<Vec<u8>> {
-    store.get_blob(NS, &format!("apps/{id}/files/{rel}")).ok().flatten()
+    let manifest = store.get_json(NS, &format!("apps/{id}/manifest")).ok().flatten()?;
+    let key = if let Some(revision) = manifest["packageRevision"].as_str() {
+        if revision.len() != 32 || !revision.bytes().all(|byte| byte.is_ascii_hexdigit()) { return None; }
+        format!("apps/{id}/releases/{revision}/{rel}")
+    } else { format!("apps/{id}/files/{rel}") };
+    store.get_blob(NS, &key).ok().flatten()
 }
 
 #[cfg(test)]
@@ -482,27 +513,27 @@ mod tests {
     fn folder_install_serve_update_uninstall() {
         let (d, st) = store();
         let app = d.path().join("cal");
-        write_app(&app, "<h1 class=\"hub-page-title\">Календарь</h1>", json!({"id": "calendar", "name": "Календарь", "version": "0.1.0", "accepts": [{"type": "task", "label": "Событие"}]}));
+        write_app(&app, "<h1 class=\"hub-page-title\">Календарь</h1>", json!({"id": "user-calendar", "name": "Календарь", "version": "0.1.0", "accepts": [{"type": "task", "label": "Событие"}]}));
         let pkg = read(&app).unwrap();
         let p = check(&pkg, &st);
         assert!(p.errors.is_empty() && p.warnings.is_empty(), "{p:?}");
         assert_eq!((p.kind, p.accepts.clone(), p.installed.clone()), (Kind::App, vec!["Событие".to_string()], None));
         install(&pkg, &st).unwrap();
-        assert_eq!(installed_apps(&st)[0].0, "calendar");
-        assert!(String::from_utf8(app_file(&st, "calendar", "index.html").unwrap()).unwrap().contains("Календарь"));
+        assert_eq!(installed_apps(&st)[0].0, "user-calendar");
+        assert!(String::from_utf8(app_file(&st, "user-calendar", "index.html").unwrap()).unwrap().contains("Календарь"));
         // обновление: видна прежняя версия, лишние старые файлы уходят
         fs::write(app.join("old.js"), "1").unwrap();
         install(&read(&app).unwrap(), &st).unwrap();
         fs::remove_file(app.join("old.js")).unwrap();
-        write_app(&app, "<h1>v2</h1>", json!({"id": "calendar", "name": "Календарь", "version": "0.2.0"}));
+        write_app(&app, "<h1>v2</h1>", json!({"id": "user-calendar", "name": "Календарь", "version": "0.2.0"}));
         let pkg2 = read(&app).unwrap();
         assert_eq!(check(&pkg2, &st).installed.as_deref(), Some("0.1.0"));
         install(&pkg2, &st).unwrap();
-        assert!(app_file(&st, "calendar", "old.js").is_none());
-        st.set_json("calendar", "events/1", &json!({"t": 1})).unwrap();
-        uninstall_app(&st, "calendar", false).unwrap();
+        assert!(app_file(&st, "user-calendar", "old.js").is_none());
+        st.set_json("user-calendar", "events/1", &json!({"t": 1})).unwrap();
+        uninstall_app(&st, "user-calendar", false).unwrap();
         assert!(installed_apps(&st).is_empty());
-        assert!(st.get_json("calendar", "events/1").unwrap().is_some(), "данные остались");
+        assert!(st.get_json("user-calendar", "events/1").unwrap().is_some(), "данные остались");
     }
 
     #[test]
@@ -515,8 +546,6 @@ mod tests {
         z.write_all(json!({"id": "Cal!", "name": ""}).to_string().as_bytes()).unwrap();
         z.start_file("calendar/index.html", o).unwrap();
         z.write_all(b"<style>body{color:#ff0000;font-family:Arial}</style><script src=\"https://cdn.example.com/x.js\"></script><a href=\"https://site\">ok</a>").unwrap();
-        z.start_file("calendar/../evil.txt", o).unwrap();
-        z.write_all(b"x").unwrap();
         z.start_file("__MACOSX/._x", o).unwrap();
         z.finish().unwrap();
         assert!(is_package_zip(&zpath));
@@ -532,6 +561,27 @@ mod tests {
         assert_eq!(p.errors.len(), 2, "{:?}", p.errors);
         assert_eq!(p.warnings.len(), 3, "{:?}", p.warnings);
         assert!(install(&pkg, &st).is_err());
+    }
+
+    #[test]
+    fn rejects_duplicate_paths_and_folder_links() {
+        let d = tempfile::tempdir().unwrap();
+        let archive = d.path().join("app.zip");
+        let o = zip::write::SimpleFileOptions::default();
+        let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        for name in ["index.html", "INDEX.HTML"] {
+            zip.start_file(name, o).unwrap();
+            zip.write_all(b"test").unwrap();
+        }
+        zip.finish().unwrap();
+        assert!(read(&archive).unwrap_err().contains("Повторяющийся путь"));
+        #[cfg(unix)]
+        {
+            let folder = d.path().join("app");
+            write_app(&folder, "test", json!({"id":"example","name":"Example"}));
+            std::os::unix::fs::symlink(&archive, folder.join("linked.zip")).unwrap();
+            assert!(read(&folder).is_err());
+        }
     }
 
     #[test]
@@ -555,10 +605,12 @@ mod tests {
     #[test]
     fn template_and_calendar_follow_spec() {
         let (_d, st) = store();
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         for dir in ["templates/app", "apps/calendar"] {
             let p = check(&read(&root.join(dir)).unwrap(), &st);
-            assert!(p.errors.is_empty() && p.warnings.is_empty(), "{dir}: {:?} {:?}", p.errors, p.warnings);
+            let expected = if dir == "apps/calendar" { vec!["Этот идентификатор зарезервирован встроенным приложением"] } else { vec![] };
+            assert_eq!(p.errors, expected, "{dir}");
+            assert!(p.warnings.is_empty(), "{dir}: {:?}", p.warnings);
         }
     }
 
