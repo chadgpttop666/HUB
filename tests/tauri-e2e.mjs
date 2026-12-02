@@ -162,6 +162,40 @@ try {
     }, 40000, "ПК получил автоматически", t1);
   });
 
+  await test("9 списков: запись и мусор синхронизируются, восстановление доходит обратно", async () => {
+    const ids = await pc.js(async () => {
+      const { state, go } = window.__hubShell;
+      const discarded = state.add("Мусор с ПК");
+      await state.setTrashed(discarded.id, true);
+      const project = state.add("Проект с ПК");
+      go("triage");
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", code: "ArrowLeft", bubbles: true }));
+      if (document.querySelector("#triage-item")?.dataset.id !== project.id) throw new Error("Выбрана другая мысль");
+      document.querySelector('[data-target="5"]').click();
+      return { project: project.id, discarded: discarded.id };
+    });
+    await pc.until(async id => (await window.__hubShell.core.get("nine-lists", `records/${id}`))?.list === "projects",
+      12000, "проект принят из Корзины", ids.project);
+    await phone.js(async () => {
+      window.__hubShell.openApp("nine-lists");
+      return true;
+    });
+    const frame = await phone.js(async () => document.querySelector('iframe[data-app="nine-lists"]')?.title);
+    assert(frame === "9 списков", "на втором устройстве есть приложение");
+    await pc.js(async () => window.__hubShell.core.syncNow());
+    await phone.js(async () => window.__hubShell.core.syncNow());
+    await phone.until(async id => (await window.__hubShell.core.get("nine-lists", `records/${id}`))?.list === "projects",
+      30000, "проект получен", ids.project);
+    await phone.until(async id => window.__hubShell.state.trashItems.some(item => item.id === id),
+      30000, "мусор получен", ids.discarded);
+    assert(await phone.js(async id => !window.__hubShell.state.visibleItems().some(item => item.id === id), ids.discarded), "мусор не отображается во входящих");
+    assert(await phone.js(async id => window.__hubShell.state.setTrashed(id, false), ids.discarded), "запись восстановлена");
+    await phone.js(async () => window.__hubShell.core.syncNow());
+    await pc.js(async () => window.__hubShell.core.syncNow());
+    await pc.until(async id => window.__hubShell.state.visibleItems().some(item => item.id === id && item.text === "Мусор с ПК"),
+      30000, "на ПК вернулась та же запись", ids.discarded);
+  });
+
   await test("ПК: отдельное окно Хроноса запускает занятие и обновляет главное окно", async () => {
     const main = await pc.currentWindow();
     const before = await pc.windows();

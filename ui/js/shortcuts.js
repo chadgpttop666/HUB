@@ -18,10 +18,10 @@ const groups = [
   ["Открытие приложений по номеру", Array.from({ length: 9 }, (_, i) => [`app:${i + 1}`, `Открыть приложение №${i + 1}`, `Alt+Digit${i + 1}`])],
   ["Разбор корзины", [
     ["snooze", "Отложить мысль", "KeyS"],
-    ["delete", "Удалить мысль", "Delete"],
+    ["delete", "Переместить мысль в мусор", "Delete"],
     ["previous", "Предыдущая мысль", "ArrowLeft"],
     ["next", "Следующая мысль", "ArrowRight"],
-    ...Array.from({ length: 9 }, (_, i) => [`target:${i + 1}`, `Перенести в приложение №${i + 1}`, `Digit${i + 1}`]),
+    ...Array.from({ length: 9 }, (_, i) => [`target:${i + 1}`, `Перенести в пункт №${i + 1}`, `Digit${i + 1}`]),
   ]],
 ];
 const entries = groups.flatMap(([, rows], scope) => rows.map(([id, label, value]) => ({ id, label, value, scope })));

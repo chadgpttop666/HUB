@@ -202,6 +202,9 @@ export class AppHost {
   }
   broadcastTheme() { const t = this.getTheme(); for (const id of this.frames.keys()) this.post(id, "theme", t); }
   broadcastShortcuts() { const keys = this.getShortcuts(); for (const id of this.frames.keys()) this.post(id, "app.shortcuts", keys); }
+  trashChanged() {
+    if (this.active === "nine-lists" && this.apps.get("nine-lists")?.source === "builtin") this.post("nine-lists", "inbox.trash-changed");
+  }
 
   activityChanged(keys) {
     if (keys?.length && !keys.some(key => key.startsWith("records/r-"))) return;
@@ -283,10 +286,10 @@ export class AppHost {
   }
   flushAll() { for (const id of new Set(this.state.deliveries.map(d => d.appId))) if (this.apps.has(id)) this.flushDeliveries(id); }
 
-  transfer(item, target) {
+  async transfer(item, target) {
     if (item.attachments?.length && !target.files) throw new Error("Приложение не принимает вложения");
-    const d = this.state.deliver(item, target, DELIVERY_DELAY);
     this.ensure(target.appId);
+    const d = await this.state.deliver(item, target, DELIVERY_DELAY);
     setTimeout(() => this.flushDeliveries(target.appId), DELIVERY_DELAY + 50);
     return d;
   }
@@ -358,6 +361,21 @@ export class AppHost {
           if (files.length) { permission("files"); active(); }
           const item = await this.state.addWithFiles(p.text, { tags: Array.isArray(p.tags) ? p.tags : [], source: id }, files, files.length ? active : undefined);
           reply(item ? { id: item.id } : null);
+          break;
+        }
+        case "inbox.trash.list":
+        case "inbox.trash.restore":
+        case "inbox.trash.file": {
+          if (id !== "nine-lists" || this.apps.get(id)?.source !== "builtin") throw new Error("Доступно встроенным «9 спискам»");
+          active();
+          if (m.method === "inbox.trash.list") reply(this.state.trashItems);
+          else if (m.method === "inbox.trash.restore") reply(await this.state.setTrashed(String(p.id), false));
+          else {
+            const item = this.state.trashItems.find(entry => entry.id === p.id);
+            const file = await this.state.readAttachment(item, p.index);
+            active();
+            reply(file);
+          }
           break;
         }
         case "inbox.ready": f.inboxReady = true; this.flushDeliveries(id); break;

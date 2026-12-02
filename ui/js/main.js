@@ -474,16 +474,38 @@ function renderRail() {
 }
 
 /* ───────── разбор корзины ───────── */
-const tri = { pos: 0, busy: false, stats: { moved: 0, snoozed: 0, deleted: 0 }, menu: null };
+const tri = { pos: 0, busy: false, stats: { moved: 0, snoozed: 0, trashed: 0 }, menu: null };
+const primaryTargets = [
+  ["nine-lists", "notes", "Заметки", "notebook-pen"],
+  ["nine-lists", "waiting", "Ожидание", "hourglass"],
+  ["calendar", "event", "Календарь", "calendar"],
+  ["nine-lists", "someday", "Когда-нибудь потом", "archive"],
+  ["nine-lists", "backlog", "Бэклог", "list-checks"],
+  ["nine-lists", "projects", "Проекты", "folder"],
+];
 function startTriage() {
   view = { name: "triage", app: null };
-  tri.pos = 0; tri.busy = false; tri.stats = { moved: 0, snoozed: 0, deleted: 0 }; tri.menu = null;
+  tri.pos = 0; tri.busy = false; tri.stats = { moved: 0, snoozed: 0, trashed: 0 }; tri.menu = null;
   showScreen("triage");
   remember();
   renderHello();
   renderTriage();
 }
-function triageTargets(item) { return host.targets().filter(t => !item?.attachments?.length || t.files).slice(0, 9); }
+function listAction(type) {
+  if (host.apps.get("nine-lists")?.source !== "builtin") return null;
+  return host.targets().find(t => t.appId === "nine-lists" && t.type === type);
+}
+function triageTargets(item) {
+  const targets = host.targets().filter(t => !item?.attachments?.length || t.files);
+  const builtin = t => host.apps.get(t.appId)?.source === "builtin";
+  const primary = primaryTargets.flatMap(([app, type, name, icon]) => {
+    const index = targets.findIndex(t => t.appId === app && t.type === type && builtin(t));
+    if (index < 0) return [];
+    const [target] = targets.splice(index, 1);
+    return [{ ...target, name, icon, primary: true }];
+  });
+  return primary.concat(targets.filter(t => !(builtin(t) && t.appId === "nine-lists" && t.type === "done")));
+}
 function originHTML(item) {
   if (item.source) return `${iconHTML((host.apps.get(item.source) || { manifest: {} }).manifest.icon, "hub-icon--sm")}из «${esc(host.name(item.source))}»`;
   const phone = String(item.device || "").startsWith("phone");
@@ -498,7 +520,7 @@ function renderTriage() {
     const s = tri.stats, parts = [];
     if (s.moved) parts.push(`${s.moved} перенесено`);
     if (s.snoozed) parts.push(`${s.snoozed} отложено`);
-    if (s.deleted) parts.push(`${s.deleted} удалено`);
+    if (s.trashed) parts.push(`${s.trashed} в мусоре`);
     const waiting = state.items.length;
     el.innerHTML = `<div class="hub-glass" style="margin-top:8vh"><div class="hub-empty" style="padding:var(--space-12) var(--space-6)">
       <i data-icon="inbox" class="hub-empty__icon"></i>
@@ -512,6 +534,9 @@ function renderTriage() {
   }
   tri.pos = Math.min(Math.max(tri.pos, 0), items.length - 1);
   const item = items[tri.pos], targets = triageTargets(item);
+  const tile = (t, i) => `<button class="hub-target" type="button" data-target="${i}">
+    ${iconHTML(t.icon)}<span class="hub-target__name">${esc(t.name)}</span><span class="hub-target__what">${esc(t.label)}</span>${i < 9 ? `<span class="shell-desktop">${shortcutKbd(getShortcut(`target:${i + 1}`))}</span>` : ""}</button>`;
+  const primary = targets.filter(t => t.primary), other = targets.slice(primary.length);
   el.innerHTML = `
     <div class="hub-triage__head">
       <h1 class="hub-triage__title">Разбор корзины</h1>
@@ -523,17 +548,19 @@ function renderTriage() {
       ${item.attachments?.length ? `<ul class="hub-list" aria-label="Вложения">${item.attachments.map(f => `<li>${iconHTML("paperclip")} ${esc(f.name)}</li>`).join("")}</ul>` : ""}
       <div class="hub-triage__meta"><span class="shell-row">${originHTML(item)}</span><span>${esc(whenText(item.created))}</span>${(item.tags || []).map(t => `<span class="hub-tag">#${esc(t)}</span>`).join("")}</div>
     </article>
-    <div>
-      <div class="hub-triage__label" style="margin-bottom:var(--space-3)">Куда перенести</div>
-      ${targets.length ? `<div class="hub-targets">${targets.map((t, i) => `<button class="hub-target" type="button" data-target="${i}">
-          ${iconHTML(t.icon)}<span class="hub-target__name">${esc(t.name)}</span><span class="hub-target__what">${esc(t.label)}</span>${i < 9 ? `<span class="shell-desktop">${shortcutKbd(getShortcut(`target:${i + 1}`))}</span>` : ""}</button>`).join("")}</div>`
-        : `<p class="hub-muted" style="margin:0">Пока ни одно приложение не принимает элементы корзины.</p>`}
-    </div>
     <div class="hub-triage__actions">
+      ${listAction("done") ? '<button class="hub-btn hub-btn--primary" type="button" data-tri="done"><i data-icon="check"></i>Готово</button>' : ""}
       <button class="hub-btn" type="button" data-tri="snooze" aria-haspopup="listbox" aria-expanded="false"><i data-icon="alarm-clock"></i>Отложить <span class="shell-desktop">${shortcutKbd(getShortcut("snooze"))}</span></button>
-      <button class="hub-btn hub-btn--danger" type="button" data-tri="delete"><i data-icon="trash-2"></i>Удалить <span class="shell-desktop">${shortcutKbd(getShortcut("delete"))}</span></button>
+      <button class="hub-btn hub-btn--quiet" type="button" data-tri="trash"><i data-icon="trash-2"></i>В мусор <span class="shell-desktop">${shortcutKbd(getShortcut("delete"))}</span></button>
       <button class="hub-btn hub-btn--quiet" type="button" data-tri="skip">Пропустить <span class="shell-desktop">${shortcutKbd(getShortcut("next"))}</span></button>
     </div>
+    <section>
+      <div class="hub-triage__label" style="margin-bottom:var(--space-3)">Куда перенести</div>
+      ${primary.length ? `<div class="hub-targets">${primary.map(tile).join("")}</div>` : ""}
+      ${other.length ? `${primary.length ? '<h2 class="triage-other-title hub-triage__label">Другие приложения</h2>' : ""}
+        <div class="hub-targets">${other.map((t, i) => tile(t, i + primary.length)).join("")}</div>` : ""}
+      ${targets.length ? "" : '<p class="hub-muted">Пока ни одно приложение не принимает элементы корзины.</p>'}
+    </section>
     ${platform !== "phone" ? `<p class="hub-hint" style="justify-content:center">${shortcutKbd(getShortcut("previous"))} — предыдущая мысль</p>` : ""}`;
   H.icons(el);
 }
@@ -550,34 +577,42 @@ async function leave(kind, targetEl) {
   el.classList.add("is-leaving");
   await wait(kind === "move" ? ms("--duration-slow") : ms("--duration-base"));
 }
-async function moveTo(i) {
-  const item = currentItem(), t = triageTargets(item)[i];
+async function moveTo(i, completed = false) {
+  const item = currentItem(), target = completed ? listAction("done") : triageTargets(item)[i];
+  const t = completed && target ? { ...target, name: "Сделано" } : target;
   if (!t || !item || tri.busy) return;
   tri.busy = true;
-  const tile = document.querySelector(`[data-target="${i}"]`);
+  const tile = $(completed ? '[data-tri="done"]' : `[data-target="${i}"]`);
   if (tile) tile.classList.add("is-chosen");
-  await leave("move", tile);
-  state.take(item.id);
-  const d = host.transfer(item, t);
-  tri.stats.moved++;
-  tri.busy = false;
-  renderTriage();
+  let d;
+  try {
+    await leave("move", tile);
+    if (!unlocked || view.name !== "triage" || !state.items.some(entry => entry.id === item.id)) return;
+    d = await host.transfer(item, t);
+    tri.stats.moved++;
+  } catch { return; }
+  finally { tri.busy = false; if (unlocked && view.name === "triage") renderTriage(); }
   toast(`Перенесено в «${t.name}»`, { tone: "accent", icon: "check", action: "Отменить", timeout: 4000, onAction: () => {
+    if (!unlocked) return;
     if (state.cancelDelivery(d.id)) { state.restore(item); tri.stats.moved--; if (view.name === "triage") renderTriage(); }
     else toast(`«${t.name}» уже приняло элемент — отменить там`, { icon: "info" });
   } });
 }
-async function deleteCurrent() {
+async function trashCurrent() {
   const item = currentItem();
   if (!item || tri.busy) return;
   tri.busy = true;
-  await leave("delete");
-  state.take(item.id);
-  tri.stats.deleted++;
-  tri.busy = false;
-  renderTriage();
-  toast("Удалено", { icon: "trash-2", action: "Отменить", timeout: 4000, onAction: () => {
-    state.restore(item); tri.stats.deleted--; if (view.name === "triage") renderTriage();
+  try {
+    await leave("trash");
+    if (!unlocked || view.name !== "triage" || !await state.setTrashed(item.id, true)) return;
+    tri.stats.trashed++;
+  } catch { return; }
+  finally { tri.busy = false; if (unlocked && view.name === "triage") renderTriage(); }
+  toast("Перемещено в мусор", { icon: "trash-2", action: "Отменить", timeout: 4000, onAction: async () => {
+    if (!unlocked) return;
+    try {
+      if (await state.setTrashed(item.id, false)) { tri.stats.trashed--; if (view.name === "triage") renderTriage(); }
+    } catch { /* ошибку показывает хранилище */ }
   } });
 }
 async function snoozeCurrent(until) {
@@ -697,7 +732,7 @@ function triageKey(e) {
   if (e.repeat && action !== "previous" && action !== "next") return;
   if (action.startsWith("target:")) moveTo(Number(action.slice(7)) - 1);
   else if (action === "snooze") openSnoozeMenu();
-  else if (action === "delete") deleteCurrent();
+  else if (action === "delete") trashCurrent();
   else step(action === "next" ? 1 : -1);
 }
 
@@ -938,7 +973,9 @@ document.addEventListener("click", e => {
   }
   else if (d.target) moveTo(Number(d.target));
   else if (d.tri === "snooze") { tri.menu ? closeSnoozeMenu() : openSnoozeMenu(); }
-  else if (d.tri === "delete") deleteCurrent();
+  else if (d.tri === "done") moveTo(null, true);
+  else if (d.tri === "trash") trashCurrent();
+  else if (d.tri === "open-trash") openApp("nine-lists", { open: "trash" }, "app.open");
   else if (d.tri === "skip") step(1);
   else if (d.snooze) chooseSnooze(Number(d.snooze));
   else if (d.themeId) { state.setSetting("theme", d.themeId); }
@@ -1049,6 +1086,7 @@ document.addEventListener("mouseover", e => {
 /* ───────── изменения данных ───────── */
 state.addEventListener("change", e => {
   const what = e.detail;
+  if (what === "trash" && unlocked) host?.trashChanged();
   if (what === "inbox") {
     renderNavbar();
     if (view.name === "today") renderToday();
@@ -1101,7 +1139,7 @@ async function lockNow() {
   if (host) host.reset();
   core.driveCancel().catch(() => {});
   try { await core.lock(); } catch (e) { console.error(e); }
-  state.items = []; state.cards = {}; state.deliveries = []; state.conflicts = [];
+  state.items = []; state.trashItems = []; state.cards = {}; state.deliveries = []; state.conflicts = [];
   for (const sel of ["#today-cards", "#triage", "#settings"]) { const el = $(sel); if (el) el.innerHTML = ""; }
   applyTheme();
   await runLock();
@@ -1148,6 +1186,7 @@ core.onDataChanged(async ({ namespaces = [], keys = {} } = {}) => {
     if (view.name === "today") renderToday();
     else if (view.name === "triage" && !tri.busy && !tri.menu) renderTriage();
     renderRail(); renderSyncPills();
+    if (!keys.hub?.length || keys.hub.some(key => key.startsWith("inbox/"))) host.trashChanged();
     host.flushAll();
   }
   for (const ns of namespaces) {

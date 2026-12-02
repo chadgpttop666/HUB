@@ -16,6 +16,8 @@
 /* разбор корзины */
 .shell-triage { margin-top: 3vh; }
 .shell-triage .hub-triage__actions { position: relative; }
+.shell-triage .hub-target { -webkit-backdrop-filter: none; backdrop-filter: none; }
+.triage-other-title { margin: var(--space-5) 0 var(--space-3); font-weight: var(--weight-medium); }
 .shell-triage .hub-menu { position: absolute; top: calc(100% + var(--space-2)); width: 280px; }
 
 /* оболочка приложения: страница приложения — iframe на всю область */
@@ -106,7 +108,8 @@ html[data-phone-layout] .hub-today .hub-topbar { flex-wrap: wrap; }
 html[data-phone-layout] .shell-capture-wrap { margin-top: var(--space-2); }
 html[data-phone-layout] .shell-cards { grid-template-columns: minmax(0, 1fr); margin-top: 0; }
 html[data-phone-layout] .shell-triage { margin-top: 0; }
-html[data-phone-layout] .shell-triage .hub-targets { grid-template-columns: minmax(0, 1fr); }
+html[data-phone-layout] .shell-triage .hub-targets { grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr)); gap: var(--space-2); }
+html[data-phone-layout] .shell-triage .hub-target { min-height: 76px; padding: var(--space-2) var(--space-3); }
 html[data-phone-layout] .shell-triage .hub-triage__actions { flex-wrap: wrap; }
 html[data-phone-layout] .shell-triage .hub-hint { display: none; }
 html[data-phone-layout] .shell-triage .hub-menu { position: fixed; left: 0 !important; right: 0; bottom: 0; top: auto; width: auto;

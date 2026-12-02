@@ -36,6 +36,8 @@ export class HubState extends EventTarget {
   constructor() {
     super();
     this.items = [];        // корзина: { id, text, created, device, tags, source?, snoozeUntil? }
+    this.trashItems = [];   // те же ключи inbox/<id>, но с отметкой trashedAt
+    this.trashChanges = new Set();
     this.deliveries = [];   // { id, appId, type, label, item, notBefore }
     this.cards = {};        // приложение → карточка на «Сегодня»
     this.settings = { theme: "forest" };
@@ -50,10 +52,10 @@ export class HubState extends EventTarget {
   async load() {
     const { json, basis } = await core.dump(NS);
     this.revisions = new Map(Object.entries(basis || {}));
-    this.items = []; this.deliveries = []; this.cards = {}; this.conflicts = []; this.folders = []; this.themes = [];
+    this.items = []; this.trashItems = []; this.deliveries = []; this.cards = {}; this.conflicts = []; this.folders = []; this.themes = [];
     for (const [k, v] of Object.entries(json)) {
       if (!v) continue;
-      if (k.startsWith("inbox/")) this.items.push(v);
+      if (k.startsWith("inbox/")) (v.trashedAt ? this.trashItems : this.items).push(v);
       else if (k.startsWith("deliveries/")) this.deliveries.push(v);
       else if (k.startsWith("cards/")) this.cards[k.slice(6)] = v;
       else if (k.startsWith("conflicts/")) {
@@ -72,7 +74,10 @@ export class HubState extends EventTarget {
     // этап 1 хранил корзину и доставки одним списком — разложить по ключам
     for (const [old, prefix, list] of [["inbox", "inbox/", this.items], ["deliveries", "deliveries/", this.deliveries]]) {
       if (!Array.isArray(json[old])) continue;
-      for (const x of json[old]) if (x && x.id && !list.some(y => y.id === x.id)) { list.push(x); await core.set(NS, prefix + x.id, x); }
+      for (const x of json[old]) if (x?.id && !Object.hasOwn(json, prefix + x.id) && !list.some(y => y.id === x.id)) {
+        (old === "inbox" && x.trashedAt ? this.trashItems : list).push(x);
+        await core.set(NS, prefix + x.id, x);
+      }
       await core.remove(NS, old);
     }
     for (const id of this.resolved.keys()) if (!json[`conflicts/${id}`]) this.resolved.delete(id);
@@ -88,7 +93,7 @@ export class HubState extends EventTarget {
 
   /* корзина */
   applyCapture({ item, revision }) {
-    if (!item?.id || this.items.some(existing => existing.id === item.id)) return;
+    if (!item?.id || this.items.some(existing => existing.id === item.id) || this.trashItems.some(existing => existing.id === item.id)) return;
     if (revision) this.revisions.set(`inbox/${item.id}`, revision);
     this.items.push(item);
     this.changed("inbox");
@@ -140,13 +145,15 @@ export class HubState extends EventTarget {
     return item;
   }
 
+  async readAttachment(item, index) {
+    const meta = Number.isSafeInteger(index) && item?.attachments?.[index];
+    if (!meta) throw new Error("Вложение не найдено");
+    const blob = await core.get(NS, attachmentKey(item.id, index));
+    if (!(blob instanceof Blob) || blob.size !== meta.size) throw new Error("Вложение ещё не получено");
+    return new File([blob], meta.name, { type: meta.type, lastModified: meta.lastModified });
+  }
   async readAttachments(item) {
-    if (!item.attachments?.length) return [];
-    return Promise.all(item.attachments.map(async ({ name, size, type, lastModified }, index) => {
-      const blob = await core.get(NS, attachmentKey(item.id, index));
-      if (!(blob instanceof Blob) || blob.size !== size) throw new Error("Вложение ещё не получено");
-      return new File([blob], name, { type, lastModified });
-    }));
+    return Promise.all((item.attachments || []).map((_, index) => this.readAttachment(item, index)));
   }
   take(id) {
     const i = this.items.findIndex(x => x.id === id);
@@ -157,10 +164,27 @@ export class HubState extends EventTarget {
     return item;
   }
   restore(item) {
-    if (!item || this.items.some(x => x.id === item.id)) return;
+    if (!item || this.items.some(x => x.id === item.id) || this.trashItems.some(x => x.id === item.id)) return;
     this.items.push(item);
     this.saveItem(item);
     this.changed("inbox");
+  }
+  async setTrashed(id, trashed) {
+    const item = (trashed ? this.items : this.trashItems).find(x => x.id === id);
+    if (!item || this.trashChanges.has(id)) return false;
+    const next = { ...item };
+    if (trashed) next.trashedAt = new Date().toISOString();
+    else { delete next.trashedAt; delete next.snoozeUntil; }
+    this.trashChanges.add(id);
+    try {
+      await this.saveItem(next);
+      this.items = this.items.filter(x => x.id !== id);
+      this.trashItems = this.trashItems.filter(x => x.id !== id);
+      (trashed ? this.trashItems : this.items).push(next);
+      this.changed("trash");
+      this.changed("inbox");
+      return true;
+    } finally { this.trashChanges.delete(id); }
   }
   snooze(id, until) {
     const item = this.items.find(x => x.id === id);
@@ -180,11 +204,19 @@ export class HubState extends EventTarget {
   }
 
   /* доставки: элемент ушёл из корзины, но приложение его ещё не забрало */
-  deliver(item, target, delayMs) {
+  async deliver(item, target, delayMs) {
     const d = { id: uid(), appId: target.appId, type: target.type, label: target.label, item,
                 notBefore: new Date(Date.now() + delayMs).toISOString() };
-    this.deliveries.push(d);
-    this.save(`deliveries/${d.id}`, d);
+    const key = `deliveries/${d.id}`;
+    await this.save(key, d);
+    try { await this.dropItem(item.id); }
+    catch (error) {
+      await this.save(key, undefined);
+      throw error;
+    }
+    this.items = this.items.filter(entry => entry.id !== item.id);
+    if (!this.deliveries.some(delivery => delivery.id === d.id)) this.deliveries.push(d);
+    this.changed("inbox");
     this.changed("deliveries");
     return d;
   }

@@ -111,12 +111,12 @@ await test("мысль в корзину: Enter, метка, Ctrl+Z отменя
   await shot("01-today");
 });
 
-await test("разбор: удалить и отменить, отложить из меню, перенести цифрой", async () => {
+await test("разбор: отправить в мусор и отменить, отложить из меню, перенести цифрой", async () => {
   await page.click('[data-card-action="inbox"]');
   await page.waitForSelector("#screen-triage:not([hidden])");
   assert((await text(".hub-meter__head b")).includes("1 из 3"), "счётчик");
   await shot("02-triage");
-  // третий элемент — удалить, отменить, удалить снова
+  // третий элемент — в мусор, затем отменить
   await page.keyboard.press("ArrowRight"); await page.keyboard.press("ArrowRight");
   assert((await text(".hub-triage__text")).includes("удалю"), "листание стрелкой");
   await page.keyboard.press("Delete");
@@ -137,10 +137,10 @@ await test("разбор: удалить и отменить, отложить �
   const snoozed = await page.evaluate(() => window.__hubShell.state.items.find(i => i.snoozeUntil));
   assert(snoozed && snoozed.text.includes("деканат"), "отложен нужный элемент");
   assert(new Date(snoozed.snoozeUntil).getHours() === 9, "завтра утром — 9:00");
-  // первый — перенести в «Повторение» цифрой 1
+  // первый — перенести в «Повторение» цифрой 7
   await page.evaluate(() => window.__hubShell.go("triage"));
   assert((await text(".hub-triage__text")).includes("Канта"), "первый элемент");
-  await page.keyboard.press("1");
+  await page.keyboard.press("7");
   await waitFor(async () => (await page.evaluate(() => window.__hubShell.state.deliveries.length)) === 1, 3000, "доставка создана");
   await page.locator(".hub-toast", { hasText: "Перенесено в «Повторение»" }).waitFor({ timeout: 2000 });
 });
@@ -473,6 +473,7 @@ await test("Ctrl+K: приложение, раскладка, запись и «
   await page.keyboard.press("Enter");
   eq(await page.inputValue("#cmd-q"), "повторение", "запрос исправлен");
   await page.keyboard.press("Escape");
+  await page.waitForSelector("dialog.hub-command", { state: "detached" });
   await page.evaluate(() => window.__hubShell.state.add("найти цитату Толстого о привычках #чтение"));
   await page.keyboard.press("Control+k");
   await page.waitForSelector("dialog.hub-command[open] #cmd-q");
@@ -1378,6 +1379,96 @@ await test("Хронос: импорт без дублей, таймер, ста
     eq(afterEdit.startedAt, Date.parse("2026-12-01T08:00:00Z"));
     eq(afterEdit.endedAt, null);
   } finally { await c.close(); }
+});
+
+await test("9 списков: направления разбора, календарь, сделано и восстановление мусора на телефоне", async () => {
+  const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, deviceScaleFactor: 1 });
+  try {
+    await phone.addInitScript(password => { if (window === window.top) localStorage.setItem("hubdev-keys", password); }, PASSWORD);
+    async function unlock() {
+      await phone.getByText("Нажмите любую клавишу").waitFor();
+      await phone.keyboard.press("Space");
+      await phone.fill(".hub-lock__form input", PASSWORD);
+      await phone.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("nine-lists"));
+    }
+    await phone.goto(URL0);
+    await unlock();
+    const addThought = (text, attachment) => phone.evaluate(async ({ text, attachment }) => {
+      const { state, go } = window.__hubShell;
+      const item = attachment ? await state.addWithFiles(text, {}, [new File(["тест"], attachment, { type: "text/plain", lastModified: 1 })]) : state.add(text);
+      go("triage");
+      return item;
+    }, { text, attachment });
+    const destinations = ["Заметки", "Ожидание", "Календарь", "Когда-нибудь потом", "Бэклог", "Проекты"];
+    const texts = ["Идея #конспект", "Согласование", "Встреча 31.12 в 15:00", "Выучить итальянский", "Купить краску", "Собрать стеллаж"];
+    for (const [index, title] of destinations.entries()) {
+      const item = await addThought(texts[index], index === 0 ? "идея.txt" : null);
+      if (index === 0) eq(await phone.locator(".hub-target__name").allTextContents(), [...destinations, "Повторение"]);
+      await phone.locator("[data-target]").filter({ has: phone.getByText(title, { exact: true }) }).click();
+      await phone.waitForFunction(id => !window.__hubShell.state.items.some(item => item.id === id), item.id);
+    }
+    await addThought("Отправил документы");
+    await phone.getByRole("button", { name: "Готово", exact: true }).click();
+    await phone.waitForFunction(() => !window.__hubShell.state.items.length);
+    await phone.evaluate(() => window.__hubShell.openApp("nine-lists"));
+    const app = phone.frameLocator('iframe[data-app="nine-lists"]');
+    const row = value => app.locator(".lists-record").filter({ hasText: value });
+    for (const index of [0, 1, 3, 4, 5]) {
+      await app.getByRole("button", { name: destinations[index], exact: true }).click();
+      await row(texts[index]).waitFor();
+    }
+    await row(texts[5]).getByRole("button", { name: "Изменить" }).click();
+    await app.getByLabel("Результат проекта").fill("Полки стоят");
+    await app.getByLabel("Первый шаг").fill("Снять размеры");
+    await app.getByRole("button", { name: "Сохранить" }).click();
+    await row(texts[5]).getByText("Снять размеры").waitFor();
+    await app.getByRole("button", { name: "Ожидание", exact: true }).click();
+    await row(texts[1]).getByRole("button", { name: "Готово" }).click();
+    await app.getByRole("button", { name: "Сделано", exact: true }).click();
+    await row("Отправил документы").waitFor();
+    await row(texts[1]).waitFor();
+    await app.getByRole("button", { name: "Заметки", exact: true }).click();
+    await row(texts[0]).getByRole("button", { name: "идея.txt" }).waitFor();
+    eq(await phone.evaluate(async () => Object.values((await window.__hubShell.core.dump("calendar")).json).find(event => event.title === "Встреча")?.time), "15:00");
+
+    const discarded = await addThought("Черновик #вернуть", "черновик.txt");
+    await phone.getByRole("button", { name: "В мусор" }).click();
+    await phone.getByText("Корзина пуста").waitFor();
+    await phone.getByRole("button", { name: "Мусор", exact: true }).click();
+    await app.getByRole("heading", { name: "Мусор", exact: true }).waitFor();
+    await row(discarded.text).getByRole("button", { name: "черновик.txt" }).waitFor();
+    const box = await app.locator("body").evaluate(el => [el.scrollWidth, el.clientWidth]);
+    assert(box[0] <= box[1], "списки не выходят за мобильный экран");
+    await row(discarded.text).getByRole("button", { name: "Вернуть в Корзину" }).click();
+    await app.getByText("Мусор пуст").waitFor();
+    const restored = await phone.evaluate(async id => {
+      const { state } = window.__hubShell;
+      const item = state.items.find(entry => entry.id === id);
+      return { item, bytes: await (await state.readAttachments(item))[0].text() };
+    }, discarded.id);
+    eq(restored.item, discarded, "восстановлена та же мысль с датой, метками и вложением");
+    eq(restored.bytes, "тест");
+
+    const persisted = await addThought("Останется в мусоре");
+    await phone.evaluate(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", code: "ArrowLeft", bubbles: true })));
+    eq(await phone.locator("#triage-item").getAttribute("data-id"), persisted.id);
+    await phone.getByRole("button", { name: "В мусор" }).click();
+    await phone.waitForFunction(id => window.__hubShell.state.trashItems.some(item => item.id === id), persisted.id);
+    await phone.reload();
+    await unlock();
+    await phone.evaluate(() => window.__hubShell.openApp("nine-lists"));
+    await app.getByRole("button", { name: "Мусор", exact: true }).click();
+    await row(persisted.text).waitFor();
+    await app.getByRole("button", { name: "Проекты", exact: true }).click();
+    await row(texts[5]).getByText("Снять размеры").waitFor();
+    await phone.evaluate(async () => {
+      const { core, host } = window.__hubShell;
+      const key = "records/phone-change";
+      await core.set("nine-lists", key, { id: "phone-change", list: "projects", text: "Проект с другого устройства", created: "2026-12-02T00:00:00Z" });
+      await host.refreshData("nine-lists", [key]);
+    });
+    await row("Проект с другого устройства").waitFor();
+  } finally { await phone.close(); }
 });
 
 await browser.close();
