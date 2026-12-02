@@ -178,16 +178,10 @@ fn with_ext(base: &Path, ext: &str) -> PathBuf {
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = path.parent().ok_or("нет папки")?;
     fs::create_dir_all(dir).map_err(|e| format!("папка {}: {e}", dir.display()))?;
-    let tmp = with_ext(path, ".tmp");
-    {
-        let mut f = fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        f.write_all(bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        f.sync_all().map_err(|e| format!("{}: {e}", tmp.display()))?;
-    }
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("{}: {e}", path.display())
-    })
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    tmp.write_all(bytes).map_err(|e| e.to_string())?;
+    tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+    tmp.persist(path).map(|_| ()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn remove_if_exists(path: &Path) -> Result<(), String> {

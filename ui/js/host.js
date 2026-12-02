@@ -148,9 +148,9 @@ export class AppHost {
       `<script src="${escAttr(base)}_hub/hub-keys.js"></script>` +
       `<script src="${escAttr(base)}_hub/hub-app.js"></script>` +
       `<script src="${escAttr(base)}_hub/hub-ui.js"></script>`;
-    const document = injectPrelude(html, prelude);
+    const frameHtml = injectPrelude(html, prelude);
     if (ticket) {
-      await core.appDocument(id, ticket, document, csp);
+      await core.appDocument(id, ticket, frameHtml, csp);
       if (!current()) { void core.appDocumentClose(ticket).catch(() => {}); return; }
       f.ticket = ticket;
     }
@@ -170,7 +170,7 @@ export class AppHost {
       }
     }, { once: true });
     if (ticket) f.iframe.src = appBase + "__document";
-    else f.iframe.srcdoc = document;
+    else f.iframe.srcdoc = frameHtml;
   }
 
   remove(id) {
@@ -377,7 +377,7 @@ export class AppHost {
     for (const [fid, fr] of this.frames) if (fr.iframe.contentWindow === e.source) { id = fid; f = fr; break; }
     if (!id) return;
     const m = e.data;
-    if (!m || m.__hub !== 1 || typeof m.method !== "string" || m.session !== f.session) return;
+    if (e.origin !== "null" || !m || m.__hub !== 1 || typeof m.method !== "string" || m.session !== f.session) return;
     const reply = (result, error) => {
       if (!m.id) return;
       e.source.postMessage({ __hub: 1, session: m.session, reply: m.id, result, error: error ? String(error.message || error) : undefined }, "*");
@@ -426,6 +426,7 @@ export class AppHost {
           const revisions = f.basis;
           const key = String(p.key);
           const job = this.enqueue(f, async () => {
+            current();
             const basis = revisions.get(key) || {};
             const saved = m.method === "data.set" ? await core.set(id, key, p.value, basis) : await core.remove(id, key, basis);
             if (saved && typeof saved === "object") revisions.set(key, saved);

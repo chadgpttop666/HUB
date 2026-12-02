@@ -216,7 +216,7 @@ fn mime_of(path: &str) -> &'static str {
 
 /// относительный путь без «..», корня и обратных косых
 fn safe_rel(path: &str) -> Option<PathBuf> {
-    if path.is_empty() || path.contains('\\') || path.contains('\0') {
+    if path.is_empty() || path.contains(['\\', '\0', ':']) {
         return None;
     }
     let p = Path::new(path);
@@ -264,6 +264,7 @@ struct AppDocument {
     app_id: String,
     html: Option<String>,
     csp: String,
+    session: u64,
 }
 
 fn trusted_shell(window: &WebviewWindow) -> Result<(), String> {
@@ -296,7 +297,7 @@ fn app_document(window: WebviewWindow, frames: State<'_, AppDocuments>, id: Stri
     let mut frames = frames.0.lock().map_err(|e| e.to_string())?;
     frames.retain(|_, frame| frame.app_id != id);
     if frames.len() >= 128 { return Err("Слишком много открытых приложений".into()); }
-    frames.insert(token, AppDocument { app_id: id, html: Some(html), csp });
+    frames.insert(token, AppDocument { app_id: id, html: Some(html), csp, session: window.state::<Store>().session() });
     Ok(())
 }
 
@@ -325,15 +326,18 @@ fn hubapp_response(app: &AppHandle, request: &tauri::http::Request<Vec<u8>>) -> 
                 return builder.status(200).header("Content-Type", mime).body(bytes).unwrap();
             }
         } else if let Some((token, relative)) = path.strip_prefix("/_frames/").and_then(|path| path.split_once('/')) {
-            if app.state::<Store>().is_open() && matches!(origin, None | Some("null")) {
+            let store = app.state::<Store>();
+            let session = store.session();
+            if store.is_open() && matches!(origin, None | Some("null")) {
                 let frames = app.state::<AppDocuments>();
                 let frame = frames.0.lock().ok().and_then(|mut frames| {
                     let frame = frames.get_mut(token)?;
+                    if frame.session != session { return None; }
                     if relative == "__document" {
                         Some((frame.app_id.clone(), frame.html.take(), Some(frame.csp.clone())))
                     } else { Some((frame.app_id.clone(), None, None)) }
                 });
-                if let Some((id, html, csp)) = frame {
+                if let Some((id, html, csp)) = frame.filter(|_| store.session() == session) {
                     if let Some(csp) = csp {
                         if let Some(html) = html {
                             return builder.status(200).header("Content-Type", "text/html; charset=utf-8")
