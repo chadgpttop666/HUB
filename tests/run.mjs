@@ -1165,7 +1165,7 @@ await test("Hub API 2: права, устойчивые ID, обновления
     const frame = async id => {
       await selector(id).waitFor();
       const target = await (await selector(id).elementHandle()).contentFrame();
-      await target.waitForFunction(() => window.hub?.version === 2);
+      await waitFor(() => target.evaluate(() => window.hub?.version === 2), 10_000, `загрузка Hub API в ${id}`);
       return target;
     };
     const source = await frame("api-source");
@@ -1199,7 +1199,7 @@ await test("Hub API 2: права, устойчивые ID, обновления
       await core.remove("api-source", "notes/local");
       await host.refreshData("api-source", ["notes/remote", "notes/blob", "notes/local"]);
     });
-    await source.waitForFunction(() => window.changes.length === 2);
+    await waitFor(() => source.evaluate(() => window.changes.length === 2), 10_000, "уведомления об изменениях");
     eq(await source.evaluate(() => [
       document.querySelector("#draft").value, hub.data.peek("notes/remote"), ...window.changes[0], ...window.changes[1],
     ]), ["Черновик", { number: 42 }, "local", { key: "notes/local", value: null }, "external",
@@ -1230,12 +1230,15 @@ await test("Hub API 2: права, устойчивые ID, обновления
     await api.locator("dialog[open] input[type=file]").setInputFiles({
       name: "конспект.txt", mimeType: "text/plain", buffer: Buffer.from("текст вложения"),
     });
-    await source.waitForFunction(() => window.fileResult?.id);
+    await waitFor(() => source.evaluate(() => window.fileResult?.id), 10_000, "добавление файла");
     const itemId = await source.evaluate(() => window.fileResult.id);
     await api.evaluate(() => window.__hubShell.go("triage"));
     await api.locator("#triage-item").getByText("конспект.txt").waitFor();
     await api.locator("[data-target]").filter({ hasText: "Календарь" }).click();
-    await calendar.waitForFunction(id => hub.data.peek(`events/inbox-${id}`)?.attachments?.[0], itemId, { polling: 100 });
+    await waitFor(
+      () => calendar.evaluate(id => Boolean(hub.data.peek(`events/inbox-${id}`)?.attachments?.[0]), itemId),
+      10_000, "вложение в календаре",
+    );
     eq(await calendar.evaluate(async id => {
       const event = hub.data.peek(`events/inbox-${id}`);
       return [event.attachments[0].name, await (await hub.data.get(event.attachments[0].key)).text()];
