@@ -1,7 +1,7 @@
 // Сквозной тест настоящего окна Tauri (Linux, WebKitGTK) через tauri-driver: два устройства,
 // «Google Drive» изображает папка (HUB_SYNC_LOCAL). Нужны: tauri-driver, WebKitWebDriver, rclone, дисплей (Xvfb).
 // Запуск: HUB_RCLONE=/путь/к/rclone DISPLAY=:99 node tests/tauri-e2e.mjs
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, rmSync, readdirSync, readFileSync, statSync, writeFileSync, existsSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -67,7 +67,7 @@ const PW = "лес на рассвете у реки";
 mkdirSync(join(root, "tests", "out"), { recursive: true });
 console.log("Хаб в окне Tauri — два устройства");
 const pc = device("pc", 4444), phone = device("phone", 4454);
-let chronosWindow;
+let chronosWindow, miniWindow;
 try {
   await pc.start();
 
@@ -282,6 +282,7 @@ try {
   });
 
   await test("ПК: замок и вход", async () => {
+    await pc.js(async () => window.__hubShell.core.desktopSet({ chronosWhenLocked: true }));
     await pc.js(async () => { window.__hubShell.lockNow(); return true; });
     await pc.until(has, 5000, "экран входа", ".hub-lock");
     await pc.shot("t3-pc-lock.png");
@@ -315,10 +316,22 @@ try {
       }, 5000, "тот же таймер продолжает работать", newStart);
     } finally { await pc.switchWindow(main); }
     // мини-окно при запертом хабе: мысль запечатана ключом устройства и ждёт входа
-    const r = await pc.js(async () => window.__TAURI__.core.invoke("quick_capture", {
-      text: "секрет из мини-окна #тайна",
-      files: [{ name: "пример.txt", type: "text/plain", lastModified: 1, data: btoa("test") }],
-    }));
+    const before = await pc.windows();
+    execFileSync("xdotool", ["key", "ctrl+alt+space"]);
+    for (let i = 0; i < 30 && !miniWindow; i++) {
+      miniWindow = (await pc.windows()).find(handle => !before.includes(handle));
+      if (!miniWindow) await sleep(250);
+    }
+    assert(miniWindow, "горячая клавиша открыла окно записи мысли");
+    let r;
+    try {
+      await pc.switchWindow(miniWindow);
+      assert(await pc.js(async () => location.pathname.endsWith("/mini.html")), "окно записи мысли");
+      r = await pc.js(async () => window.__TAURI__.core.invoke("quick_capture", {
+        text: "секрет из мини-окна #тайна",
+        files: [{ name: "пример.txt", type: "text/plain", lastModified: 1, data: btoa("test") }],
+      }));
+    } finally { await pc.switchWindow(main); }
     assert(r.status === "sealed", JSON.stringify(r));
     const pend = readdirSync(join(pc.dataDir, "pending"));
     assert(pend.length === 1 && pend[0].endsWith(".bin"), String(pend));
@@ -331,7 +344,11 @@ try {
     assert(await pc.js(async () => window.__hubShell.state.items.find(i => i.tags.includes("тайна")).attachments[0].name === "пример.txt"), "файл пришёл вместе с мыслью");
     await pc.until(async () => window.__hubShell.state.cards.chronos?.main === "Занятие без пароля", 10000, "таймер из быстрого окна появился после входа");
     assert(readdirSync(join(pc.dataDir, "pending")).length === 0, "файл мысли удалён");
-    const r2 = await pc.js(async () => window.__TAURI__.core.invoke("quick_capture", { text: "открытая мысль" }));
+    let r2;
+    try {
+      await pc.switchWindow(miniWindow);
+      r2 = await pc.js(async () => window.__TAURI__.core.invoke("quick_capture", { text: "открытая мысль" }));
+    } finally { await pc.switchWindow(main); }
     assert(r2.status === "saved", JSON.stringify(r2));
     await pc.until(async () => window.__hubShell.state.items.some(i => i.text === "открытая мысль"), 5000, "оболочка увидела мысль из мини-окна");
   });
@@ -339,7 +356,7 @@ try {
     const dir = join(root, "templates", "app");
     const p = await pc.js(async d => window.__hubShell.core.inspectPackage(d), dir);
     assert(p.kind === "app" && p.id === "notes-template" && p.errors.length === 0 && p.warnings.length === 0, JSON.stringify(p));
-    await pc.js(async d => window.__hubShell.core.installPackage(d), dir);
+    await pc.js(async token => window.__hubShell.core.installPackage(token), p.token);
     await pc.until(async () => (await window.__hubShell.core.apps()).some(a => a.id === "notes-template" && a.source === "installed"), 5000, "в списке приложений");
     await pc.js(async () => { window.__hubShell.openApp("notes-template"); return true; });
     await pc.until(async () => !!window.__hubShell.state.cards["notes-template"] || document.querySelector('[data-card="notes-template"]'), 15000, "приложение запустилось и прислало карточку").catch(async e => {
