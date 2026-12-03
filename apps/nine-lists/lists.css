@@ -71,7 +71,13 @@ body { padding: clamp(var(--space-3), 3vw, var(--control-md)); }
 .lists-grip:active { cursor: grabbing; }
 @media (pointer: coarse) { .lists-grip { display: none; } }
 .lists-dragging, .lists-dragging * { cursor: grabbing !important; user-select: none; }
-.lists-drag-source { opacity: .6; }
+.lists-drag-source { opacity: .32; }
+.lists-drag-preview {
+  position: fixed; top: 0; left: 0; margin: 0; z-index: 20; pointer-events: none;
+  background: var(--surface-strong); border-radius: var(--radius-sm);
+  outline: 1px solid var(--accent); box-shadow: var(--shadow-float);
+}
+.lists-purge { color: var(--danger); }
 .lists-drop-before::after, .lists-drop-after::after {
   content: ""; position: absolute; inset-inline: 0; height: 2px;
   background: var(--accent); z-index: 1; pointer-events: none;
@@ -86,6 +92,9 @@ body { padding: clamp(var(--space-3), 3vw, var(--control-md)); }
   line-height: calc(var(--space-4) + var(--space-1)); text-align: start; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 button.lists-text { cursor: pointer; }
+@media (pointer: fine) {
+  .lists-record[data-drag-record], .lists-record[data-drag-record] button.lists-text { cursor: grab; user-select: none; }
+}
 .lists-text:focus-visible { outline-offset: -2px; }
 .lists-complete, .lists-select-record {
   flex: 0 0 var(--control-sm); min-height: var(--control-sm); display: grid; place-items: center; padding: 0;
@@ -157,7 +166,9 @@ button.lists-text { cursor: pointer; }
 @media (max-width: 470px) {
   .lists-nav { gap: var(--space-1); }
   .lists-nav .hub-btn { padding-inline: var(--space-2); }
-  .lists-record[data-inbox] { flex-wrap: wrap; }
+  .lists-record[data-trashed] { flex-wrap: wrap; padding-block-end: var(--space-1); }
+  .lists-record[data-trashed] .lists-record-main, .lists-record[data-trashed] .lists-actions { flex-basis: 100%; }
+  .lists-record[data-trashed] .lists-actions { justify-content: flex-start; }
 }
 @media (pointer: coarse), (max-width: 600px) {
   .lists :is(.hub-btn, .lists-icon-button), .lists-popover button { min-height: var(--control-lg); }

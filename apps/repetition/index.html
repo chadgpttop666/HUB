@@ -3182,7 +3182,8 @@ function setVal(d, id, v) {
 }
 // ---------- вкладка «План» ----------
 let planSel = null;
-let planHistory = null, planHistoryWeek = "", planHistoryError = "", planHistoryRequest = 0;
+const planHistoryPage = 14;
+let planHistory = null, planHistoryToday = "", planHistoryError = "", planHistoryLoading = false, planHistoryDirty = false;
 function renderPlan() {
   const el = $("section-plan"), t = todayISO(), d = planSel || t;
   const controls = `<div class="plan-date-nav">
@@ -3194,38 +3195,76 @@ function renderPlan() {
     <section class="stats-panel">
       <h3 class="hub-section-title">История дневника</h3>
       <div class="plan-history" id="plan-history-table" tabindex="0" role="region" aria-label="Таблица дневника"></div>
+      <div class="plan-history-footer">
+        <button type="button" class="hub-btn hub-btn--sm" id="plan-history-more" data-plan-more hidden>Показать ещё 14 дней</button>
+        <p class="hub-hint hub-hint--error" id="plan-history-status" role="status" hidden></p>
+        <button type="button" class="hub-btn hub-btn--sm" id="plan-history-retry" data-plan-retry hidden>Повторить</button>
+      </div>
     </section>`;
   window.HubUI?.icons(el);
-  void loadPlanHistory(d);
+  void loadPlanHistory();
   renderPlanHistory();
 }
 
-async function loadPlanHistory(day, force = false) {
-  const first = addDays(day, -((wdOf(day) + 6) % 7)), after = addDays(first, 7);
-  if (!force && planHistoryWeek === first) return;
-  if (planHistoryWeek !== first) planHistory = null;
-  planHistoryWeek = first;
-  planHistoryError = "";
-  const request = ++planHistoryRequest;
-  try {
-    const history = await hub.stats.diary(first, after);
-    if (request === planHistoryRequest) planHistory = history;
-  } catch (error) {
-    if (request === planHistoryRequest) planHistoryError = error.message || "Не удалось загрузить дни";
+function hasOlderPlanDays() {
+  return planHistory?.oldest && planHistory.oldest < planHistory.days[0]?.date;
+}
+
+async function loadPlanHistory(mode = "") {
+  const today = todayISO();
+  if (planHistoryLoading) {
+    planHistoryDirty ||= mode === "refresh" || today !== planHistoryToday;
+    return;
   }
-  if (request === planHistoryRequest && statisticsScreen === "planner") renderPlanHistory();
+  if (mode === "more" && !hasOlderPlanDays()) return;
+  if (!mode && today === planHistoryToday) return;
+  if (today !== planHistoryToday) planHistory = null;
+  planHistoryToday = today;
+  const last = addDays(today, 1);
+  let first = planHistory?.days[0]?.date || addDays(last, -planHistoryPage);
+  if (mode === "more" && planHistory) {
+    const older = addDays(first, -planHistoryPage);
+    first = older < planHistory.oldest ? planHistory.oldest : older;
+  }
+  planHistoryError = "";
+  planHistoryLoading = true;
+  renderPlanHistory();
+  try {
+    // The diary API returns up to a month at a time.
+    const pages = [];
+    for (let cursor = first; cursor < last;) {
+      const month = addDays(cursor, 31), after = month < last ? month : last;
+      pages.push(hub.stats.diary(cursor, after));
+      cursor = after;
+    }
+    const history = await Promise.all(pages);
+    if (today === todayISO()) planHistory = { ...history[0], days: history.flatMap(page => page.days) };
+  } catch (error) {
+    planHistoryError = error.message || "Не удалось загрузить дни";
+  } finally {
+    planHistoryLoading = false;
+    if (statisticsScreen === "planner") {
+      renderPlanHistory();
+      if (planHistoryDirty || today !== todayISO()) {
+        planHistoryDirty = false;
+        void loadPlanHistory("refresh");
+      }
+    }
+  }
 }
 
 function renderPlanHistory() {
   const table = $("plan-history-table");
   if (!table) return;
-  if (planHistoryError) {
-    table.innerHTML = `<p class="hub-hint hub-hint--error" role="status">${esc(planHistoryError)}
-      <button type="button" class="hub-btn hub-btn--sm" data-plan-retry>Повторить</button></p>`;
-    return;
-  }
+  const more = $("plan-history-more"), message = $("plan-history-status");
+  more.hidden = !hasOlderPlanDays();
+  more.disabled = planHistoryLoading;
+  more.textContent = planHistoryLoading ? "Загружаем историю…" : "Показать ещё 14 дней";
+  message.textContent = planHistoryError;
+  message.hidden = !planHistoryError;
+  $("plan-history-retry").hidden = !planHistoryError || !more.hidden;
   if (!planHistory) {
-    table.innerHTML = '<p class="hub-muted" role="status">Загружаем историю…</p>';
+    table.innerHTML = planHistoryLoading ? '<p class="hub-muted" role="status">Загружаем историю…</p>' : "";
     return;
   }
   const { columns, days } = planHistory;
@@ -3237,7 +3276,7 @@ function renderPlanHistory() {
     return cell.text;
   };
   table.innerHTML = `<table class="pl-table"><thead><tr><th scope="col">День</th>${columns.map(column => `<th scope="col">${esc(column.name)}</th>`).join("")}</tr></thead>
-    <tbody>${[...days].reverse().map(day => `<tr class="pl-row${day.date === selected ? " sel" : ""}"><th scope="row">
+    <tbody>${[...days].reverse().map(day => `<tr class="pl-row${day.date === selected ? " sel" : ""}" data-plan-sel="${day.date}"><th scope="row">
       <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" data-plan-sel="${day.date}"${day.date === selected ? ' aria-current="date"' : ""}>${fmtShort(day.date)}</button></th>
       ${day.cells.map((cell, i) => `<td>${esc(cellText(columns[i], cell, day.date))}${cell.source ? `<small>${esc(cell.source)}</small>` : ""}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
 }
@@ -3246,7 +3285,7 @@ function planDayHTML(d, t) {
   const rows = visibleActs().filter(a => a.type === "check" || a.type === "choice").map(a => `<span class="pl-k">${esc(a.name)}</span><div class="pl-v">${actControlHTML(a, d)}</div>`).join("");
   return `<section class="stats-panel pl-day">
     <div class="plan-day-heading">
-      <h3 class="hub-section-title">${isToday ? "Сегодня" : WD_LONG[wdOf(d)] + ", " + dayMonth(d)}</h3>
+      <h3 class="hub-section-title" id="plan-day-title" tabindex="-1">${isToday ? "Сегодня" : WD_LONG[wdOf(d)] + ", " + dayMonth(d)}</h3>
       ${n ? `<span class="hub-muted">День ${n}</span>` : ""}
       ${isToday ? "" : '<button type="button" class="hub-btn hub-btn--quiet hub-btn--sm" data-plan-sel="">К сегодня</button>'}
     </div>
@@ -3336,6 +3375,14 @@ function planSettingsHTML() {
 
 // ---------- события плана ----------
 document.body.addEventListener("click", e => {
+  const targetDay = e.target.closest("[data-plan-sel]");
+  if (targetDay) {
+    planSel = targetDay.dataset.planSel || null;
+    render();
+    $("plan-day-title")?.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+    return;
+  }
   const b = e.target.closest("button");
   if (!b) return;
   const d = b.dataset;
@@ -3348,8 +3395,8 @@ document.body.addEventListener("click", e => {
     (d.planStep === "1" && !next.disabled ? next : previous).focus();
     return;
   }
-  if (d.planSel !== undefined) { planSel = d.planSel || null; render(); window.scrollTo(0, 0); return; }
-  if (d.planRetry !== undefined) { void loadPlanHistory(planSel || todayISO(), true); return; }
+  if (d.planMore !== undefined) { void loadPlanHistory("more"); return; }
+  if (d.planRetry !== undefined) { void loadPlanHistory("refresh"); return; }
   if (d.planExport) { exportPlanOnly(); return; }
   if (d.obImport) { importObsidian(($("ob-text") || {}).value || "", ($("ob-start") || {}).value || todayISO()); return; }
   if (d.pvToggle) { const [id, day] = d.pvToggle.split("|"); setVal(day, id, !actValue(id, day)); render(); return; }
@@ -4386,7 +4433,7 @@ if (window.hub) {
   });
 
   hub.on("stats.diary-changed", () => {
-    if (statisticsScreen === "planner" && hub.visible) void loadPlanHistory(planSel || todayISO(), true);
+    if (statisticsScreen === "planner" && hub.visible) void loadPlanHistory("refresh");
   });
   hub.apps?.onOpen(a => {
     if (["planner", "review", "diary-settings"].includes(a.open)) {
@@ -4395,7 +4442,7 @@ if (window.hub) {
         if (statisticsScreen === "planner") render();
       }
       setStatisticsScreen(a.open);
-      if (a.open === "planner") void loadPlanHistory(planSel || todayISO(), true);
+      if (a.open === "planner" && planHistory) void loadPlanHistory("refresh");
       return;
     }
     setStatisticsScreen("");

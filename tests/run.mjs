@@ -261,6 +261,11 @@ await test("«Повторение»: экспорт (скачивание из 
 await test("тема: «Туман» перекрашивает хаб и приложение", async () => {
   await page.evaluate(() => window.__hubShell.go("settings"));
   await page.waitForSelector("#settings:not([hidden]) .hub-themes");
+  assert(await page.locator("#settings-themes").evaluate(section => {
+    const cards = section.querySelector(".hub-themes").getBoundingClientRect();
+    const button = section.querySelector('[data-act="theme-copy"]').getBoundingClientRect();
+    return button.top - cards.bottom >= 8;
+  }), "между карточками тем и кнопкой есть отступ");
   await page.waitForTimeout(300);
   await shot("06-settings");
   await page.click('[data-theme-id="mist"]');
@@ -1430,7 +1435,7 @@ await test("Статистика: дела, Корзина, автоматиче
       const day = Date.parse("2026-12-02") / 86400000;
       await core.set("repetition", "localstorage/tb-log", [[day, "q1", 1, 0], [day, "q2", 0, 0]]);
       await core.set("repetition", "localstorage/tb-meta", { legacyByDay: { "2026-11-30": 3 } });
-      await core.set("repetition", "localstorage/tb-plan", { seeded: true, days: { "2026-12-02": { blocks: 50 }, "2026-11-20": { blocks: 34 } } });
+      await core.set("repetition", "localstorage/tb-plan", { seeded: true, days: { "2026-12-02": { blocks: 50 }, "2026-11-20": { blocks: 34 }, "2026-11-17": { blocks: 45 } } });
       await host.refreshData("repetition", ["localstorage/tb-log", "localstorage/tb-meta", "localstorage/tb-plan"]);
       const note = state.add("Текст заметки");
       const trash = state.add("Текст для мусора");
@@ -1521,6 +1526,19 @@ await test("Статистика: дела, Корзина, автоматиче
     await repetition.locator(".plan-date-nav time[datetime='2026-12-01']").waitFor();
     await repetition.getByRole("heading", { name: "История дневника" }).waitFor();
     await repetition.locator("#plan-history-table").getByText("1 ч 40 мин", { exact: false }).waitFor();
+    const planRows = repetition.locator("#plan-history-table tbody tr");
+    eq(await planRows.count(), 14, "план открывает последние 14 календарных дней");
+    eq(await planRows.first().getAttribute("data-plan-sel"), "2026-12-02");
+    eq(await planRows.last().getAttribute("data-plan-sel"), "2026-11-19");
+    await repetition.getByRole("button", { name: "Показать ещё 14 дней" }).click();
+    await planRows.filter({ hasText: "45 мин" }).locator("td").last().click();
+    await repetition.locator(".plan-date-nav time[datetime='2026-11-17']").waitFor();
+    const pastBalcony = repetition.locator("[data-pv-toggle='balcony|2026-11-17']");
+    await pastBalcony.click();
+    eq(await pastBalcony.getAttribute("aria-pressed"), "true", "прошлый день из строки можно изменить");
+    await repetition.locator('tr[data-plan-sel="2026-12-01"] td').first().click();
+    await repetition.locator(".plan-date-nav time[datetime='2026-12-01']").waitFor();
+    eq(await planRows.count(), 16, "при смене дня подгруженные строки сохранены");
     eq(await repetition.getByRole("button", { name: "Дела и перенос" }).count(), 0, "настройки открываются из обзора");
     eq(await repetition.locator("#section-plan input[type=number]").count(), 0, "в плане остаются отметки");
     await repetition.getByRole("button", { name: "Следующий день" }).click();
@@ -1865,6 +1883,58 @@ await test("9 списков: направления разбора, кален�
     eq(restored.item, discarded, "восстановлена та же мысль с датой, метками и вложением");
     eq(restored.bytes, "тест");
 
+    await app.getByRole("button", { name: "Заметки", exact: true }).click();
+    const permanentNote = row(texts[4]);
+    const noteId = await permanentNote.getAttribute("data-id");
+    const noteFile = `attachments/${noteId}/0`;
+    assert(await phone.evaluate(async key => (await window.__hubShell.core.get("nine-lists", key)) instanceof Blob, noteFile), "вложение списка есть до удаления");
+    await permanentNote.getByRole("button", { name: "Действия записи" }).click();
+    await app.getByRole("button", { name: "В мусор", exact: true }).click();
+    await app.getByRole("button", { name: "Мусор", exact: true }).click();
+    await permanentNote.getByRole("button", { name: "Удалить навсегда" }).click();
+    const confirmation = app.getByRole("dialog", { name: "Удалить запись навсегда?" });
+    await confirmation.getByRole("button", { name: "Отмена" }).click();
+    await permanentNote.getByRole("button", { name: "Восстановить" }).waitFor();
+    await phone.evaluate(id => {
+      const { core } = window.__hubShell;
+      const original = core.remove.bind(core);
+      core.remove = async (ns, key, ...args) => {
+        if (ns === "nine-lists" && key === `records/${id}`) {
+          core.remove = original;
+          throw new Error("Пробная ошибка при удалении");
+        }
+        return original(ns, key, ...args);
+      };
+    }, noteId);
+    await permanentNote.getByRole("button", { name: "Удалить навсегда" }).click();
+    await confirmation.getByRole("button", { name: "Удалить навсегда" }).click();
+    await confirmation.getByText("Пробная ошибка при удалении").waitFor();
+    await confirmation.getByRole("button", { name: "Отмена" }).click();
+    eq(await permanentNote.getByRole("button", { name: "Восстановить" }).count(), 0, "частично удалённую запись нельзя восстановить без вложений");
+    await permanentNote.getByRole("button", { name: "Завершить удаление" }).click();
+    await confirmation.getByRole("button", { name: "Удалить навсегда" }).click();
+    await permanentNote.waitFor({ state: "hidden" });
+    assert(await phone.evaluate(async id => {
+      const { core } = window.__hubShell;
+      return !await core.get("nine-lists", `records/${id}`) && !await core.get("nine-lists", `attachments/${id}/0`);
+    }, noteId), "запись списка и её файл удалены из хранилища");
+
+    const permanentInbox = await phone.evaluate(async () => {
+      const { state } = window.__hubShell;
+      const item = await state.addWithFiles("Удалить из Корзины", {}, [new File(["тест"], "мусор.txt", { type: "text/plain" })]);
+      await state.setTrashed(item.id, true);
+      return item;
+    });
+    const inboxRow = row(permanentInbox.text);
+    await inboxRow.getByRole("button", { name: "мусор.txt" }).waitFor();
+    await inboxRow.getByRole("button", { name: "Удалить навсегда" }).click();
+    await confirmation.getByRole("button", { name: "Удалить навсегда" }).click();
+    await inboxRow.waitFor({ state: "hidden" });
+    assert(await phone.evaluate(async id => {
+      const { core } = window.__hubShell;
+      return !await core.get("hub", `inbox/${id}`) && !await core.get("hub", `inbox-files/${id}/0`);
+    }, permanentInbox.id), "запись Корзины и её файл удалены из хранилища");
+
     const persisted = await addThought("Останется в мусоре");
     await phone.evaluate(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", code: "ArrowLeft", bubbles: true })));
     eq(await phone.locator("#triage-item").getAttribute("data-id"), persisted.id);
@@ -2044,16 +2114,29 @@ await test("9 списков: перетаскивание вверх, вниз 
     const order = () => app.locator("#records .lists-text").allTextContents();
     await row(3).waitFor();
     eq(await order(), ["Запись 3", "Запись 2", "Запись 1"]);
-    await row(1).locator(".lists-grip").dragTo(row(3), { targetPosition: { x: 70, y: 3 } });
+    const start = await row(1).getByRole("button", { name: "Запись 1" }).boundingBox();
+    const end = await row(3).boundingBox();
+    await box.mouse.move(start.x + 37, start.y + 13);
+    await box.mouse.down();
+    await box.mouse.move(end.x + 70, end.y + 3);
+    const carried = app.locator(".lists-drag-preview");
+    await carried.waitFor();
+    eq((await carried.locator(".lists-text").textContent()).trim(), "Запись 1", "за курсором остаётся видна перетаскиваемая запись");
+    const atFirst = await carried.boundingBox();
+    await box.mouse.move(end.x + 110, end.y + 6);
+    const atSecond = await carried.boundingBox();
+    assert(Math.abs(atSecond.x - atFirst.x - 40) <= 1 && Math.abs(atSecond.y - atFirst.y - 3) <= 1, "карточка движется вместе с указателем");
+    await box.mouse.up();
     await waitFor(async () => (await order()).join() === "Запись 1,Запись 3,Запись 2", 4000, "перетащили выше");
-    await row(3).locator(".lists-grip").dragTo(row(2), { targetPosition: { x: 70, y: 35 } });
+    await carried.waitFor({ state: "hidden" });
+    await row(3).dragTo(row(2), { sourcePosition: { x: 115, y: 15 }, targetPosition: { x: 70, y: 35 } });
     await waitFor(async () => (await order()).join() === "Запись 1,Запись 2,Запись 3", 4000, "перетащили ниже");
     await box.reload();
     await unlock();
     await box.evaluate(() => window.__hubShell.openApp("nine-lists"));
     await row(1).waitFor();
     eq(await order(), ["Запись 1", "Запись 2", "Запись 3"], "ручной порядок после перезапуска");
-    await row(2).locator(".lists-grip").dragTo(app.getByRole("button", { name: "Ожидание", exact: true }));
+    await row(2).getByRole("button", { name: "Действия записи" }).dragTo(app.getByRole("button", { name: "Ожидание", exact: true }));
     await app.getByRole("button", { name: "Ожидание", exact: true, pressed: true }).waitFor();
     eq(await order(), ["Запись 2"], "другой список открылся после переноса");
     await app.getByRole("button", { name: "Бэклог", exact: true }).click();

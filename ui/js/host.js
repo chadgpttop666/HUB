@@ -464,13 +464,15 @@ export class AppHost {
         }
         case "inbox.trash.list":
         case "inbox.trash.restore":
+        case "inbox.trash.purge":
         case "inbox.trash.file": {
           if (id !== "nine-lists" || this.apps.get(id)?.source !== "builtin") throw new Error("Доступно встроенным «9 спискам»");
           active();
           if (m.method === "inbox.trash.list") reply(this.state.trashItems);
           else if (m.method === "inbox.trash.restore") reply(await this.state.setTrashed(String(p.id), false));
+          else if (m.method === "inbox.trash.purge") reply(await this.state.purgeTrashItem(String(p.id), String(p.trashedAt)));
           else {
-            const item = this.state.trashItems.find(entry => entry.id === p.id);
+            const item = this.state.trashItems.find(entry => entry.id === p.id && !entry.purging);
             const file = await this.state.readAttachment(item, p.index);
             active();
             reply(file);

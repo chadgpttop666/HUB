@@ -169,15 +169,14 @@ export class HubState extends EventTarget {
   }
   async setTrashed(id, trashed) {
     const item = (trashed ? this.items : this.trashItems).find(x => x.id === id);
-    if (!item || this.trashChanges.has(id)) return false;
+    if (!item || item.purging || this.trashChanges.has(id)) return false;
     const next = { ...item };
     if (trashed) next.trashedAt = new Date().toISOString();
     else { delete next.trashedAt; delete next.snoozeUntil; }
     this.trashChanges.add(id);
     try {
       if (!trashed) {
-        const key = `trash/${item.id}/${Date.parse(item.trashedAt)}`;
-        await this.saveInboxMetric(key, { itemId: item.id, capturedAt: item.created, trashedAt: item.trashedAt });
+        await this.saveTrashMetric(item);
       }
       await this.saveItem(next);
       this.items = this.items.filter(x => x.id !== id);
@@ -185,6 +184,35 @@ export class HubState extends EventTarget {
       (trashed ? this.trashItems : this.items).push(next);
       this.changed("trash");
       this.changed("inbox");
+      return true;
+    } finally { this.trashChanges.delete(id); }
+  }
+  saveTrashMetric(item) {
+    const key = `trash/${item.id}/${Date.parse(item.trashedAt)}`;
+    return this.saveInboxMetric(key, { itemId: item.id, capturedAt: item.created, trashedAt: item.trashedAt });
+  }
+  async purgeTrashItem(id, trashedAt) {
+    const current = () => this.trashItems.find(item => item.id === id && item.trashedAt === trashedAt);
+    const item = current();
+    if (!item || this.trashChanges.has(id)) return false;
+    this.trashChanges.add(id);
+    try {
+      if (!item.purging) {
+        await this.saveTrashMetric(item);
+        if (!current()) return false;
+        const pending = { ...item, purging: true };
+        await this.saveItem(pending);
+        this.trashItems = this.trashItems.map(entry => entry.id === id ? pending : entry);
+        this.changed("trash");
+      }
+      for (const [index] of (item.attachments || []).entries()) {
+        if (!current()?.purging) return false;
+        await this.save(attachmentKey(id, index), undefined);
+      }
+      if (!current()?.purging) return false;
+      await this.dropItem(id);
+      this.trashItems = this.trashItems.filter(entry => entry.id !== id);
+      this.changed("trash");
       return true;
     } finally { this.trashChanges.delete(id); }
   }

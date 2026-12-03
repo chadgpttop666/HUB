@@ -11,7 +11,7 @@ const lists = {
   done: { title: "Сделано", icon: "circle-check", description: "Здесь остаются задачи, отмеченные кнопкой «Готово».", empty: "Пока нет завершённых задач" },
   notes: { title: "Заметки", icon: "notebook-pen", description: "Простой список для идей и справочных материалов.", empty: "Пока нет заметок" },
 };
-const trashList = { title: "Мусор", description: "Здесь можно восстановить записи из списков и Корзины.", empty: "Мусор пуст" };
+const trashList = { title: "Мусор", description: "Записи из списков и Корзины можно восстановить или удалить навсегда.", empty: "Мусор пуст" };
 const sectionIcons = { folder: "Папка", clock: "Часы", leaf: "Лист", lightbulb: "Идея", "book-open": "Книга", tag: "Метка" };
 const sectionColors = { neutral: "Обычный", accent: "Янтарный", warning: "Жёлтый", info: "Голубой", danger: "Коралловый" };
 const sortOptions = { default: "По умолчанию", manual: "Вручную", recent: "Сначала новые", oldest: "Сначала старые", alphabet: "По алфавиту" };
@@ -28,7 +28,7 @@ let mobileSections = false, choosing = false, localSearchOpen = false, returnQue
 let receivingTrash = 0, trashLoading = false, trashFailed = false, inboxTrash = [], loaded = false, loadFailed = false;
 let organization = { sections: [], placements: {} }, preferences = {};
 let menuAnchor = null, menuActions = [], confirmation = null, editorSnapshot = "", editorTrigger = null;
-let drag = null, dropHint = null;
+let drag = null, dropHint = null, ignoreDragClick = false;
 
 const isTrash = () => selected === "trash";
 const supportsSections = list => Object.hasOwn(lists, list) && list !== "done";
@@ -173,13 +173,14 @@ function recordHTML(entry, searching, fromInbox = false) {
   const summary = active ? `<button class="lists-text" type="button" data-action="edit">${esc(title)}</button>` : `<p class="lists-text">${esc(title)}</p>`;
   const actions = active
     ? `${searching ? actionButton("locate", "Открыть в списке", "arrow-right") : ""}${menuButton("record", "Действия записи")}`
-    : `<button class="hub-btn hub-btn--quiet hub-btn--sm" type="button" data-action="restore">${H.icon("undo-2")}${fromInbox ? "Вернуть в Корзину" : "Восстановить"}</button>`;
-  return `<li class="lists-record" data-id="${esc(entry.id)}"${fromInbox ? ' data-inbox="true"' : ""}>
+    : `${entry.purging ? "" : `<button class="hub-btn hub-btn--quiet hub-btn--sm" type="button" data-action="restore">${H.icon("undo-2")}${fromInbox ? "Вернуть в Корзину" : "Восстановить"}</button>`}
+      <button class="hub-btn hub-btn--quiet hub-btn--sm lists-purge" type="button" data-action="purge">${H.icon("trash-2")}${entry.purging ? "Завершить удаление" : "Удалить навсегда"}</button>`;
+  return `<li class="lists-record" data-id="${esc(entry.id)}"${fromInbox ? ' data-inbox="true"' : ""}${draggable ? " data-drag-record" : ""}${active ? "" : " data-trashed"}>
     ${draggable ? '<span class="lists-grip" title="Перетащить запись" aria-hidden="true"></span>' : ""}
     ${selectable ? `<label class="lists-select-record"><input type="checkbox" data-select-record aria-label="Выбрать: ${esc(title)}"${checked.has(entry.id) ? " checked" : ""}></label>` : ""}
     ${completion ? '<button class="lists-complete" type="button" data-action="done" aria-label="Готово" title="Готово"><span></span></button>' : ""}
     <div class="lists-record-main">${summary}${details(entry)}
-      ${files.length ? `<ul class="lists-files" aria-label="Вложения">${files.map((file, index) => `<li><button class="hub-btn hub-btn--quiet hub-btn--sm" type="button" data-file="${index}" title="Скачать ${esc(file.name)}">${H.icon("file-text")}${esc(file.name)}</button></li>`).join("")}</ul>` : ""}
+      ${files.length && !entry.purging ? `<ul class="lists-files" aria-label="Вложения">${files.map((file, index) => `<li><button class="hub-btn hub-btn--quiet hub-btn--sm" type="button" data-file="${index}" title="Скачать ${esc(file.name)}">${H.icon("file-text")}${esc(file.name)}</button></li>`).join("")}</ul>` : ""}
     </div>
     ${scopeTag}${sectionTag}<div class="lists-actions">${actions}</div>
   </li>`;
@@ -545,10 +546,12 @@ sectionForm.onsubmit = event => {
   });
 };
 
-function confirmAction(title, detail, label, action) {
+function confirmAction(title, detail, label, action, { destructive = false } = {}) {
   $("confirm-title").textContent = title;
   $("confirm-detail").textContent = detail;
   $("confirm-action").textContent = label;
+  $("confirm-action").classList.toggle("hub-btn--primary", !destructive);
+  $("confirm-action").classList.toggle("hub-btn--danger", destructive);
   message("confirm-error");
   confirmation = action;
   $("confirmation").showModal();
@@ -560,6 +563,7 @@ $("confirm-form").onsubmit = event => {
   void submit(event.currentTarget, "confirm-error", async () => {
     await confirmation();
     $("confirmation").close();
+    if ($("confirm-action").classList.contains("hub-btn--danger")) $("list-title").focus();
   });
 };
 
@@ -718,11 +722,37 @@ function restore(entry, fromInbox, button) {
       render();
     } else {
       const next = currentRecord(records.get(entry.id));
+      if (next.purging) throw new Error("Запись уже удаляется");
       delete next.trashedAt;
       await save(next, { changed: true });
     }
     H.toast(fromInbox ? "Возвращено в Корзину" : "Запись восстановлена", { icon: "undo-2" });
   }, button);
+}
+
+function purgeRecord(entry, fromInbox) {
+  const snapshot = fromInbox ? null : capture(entry.id);
+  confirmAction("Удалить запись навсегда?", "Запись и её вложения будут удалены без возможности восстановления.", "Удалить навсегда", async () => {
+    if (fromInbox) {
+      if (!await hub.inbox.trash.purge(entry.id, entry.trashedAt)) throw new Error("Запись изменилась. Открой её снова.");
+      inboxTrash = inboxTrash.filter(item => item.id !== entry.id);
+    } else {
+      requireCurrent(snapshot);
+      if (!snapshot.entry.trashedAt) throw new Error("Запись уже восстановлена");
+      if (!snapshot.entry.purging) await save({ ...snapshot.entry, purging: true });
+      const pending = capture(entry.id);
+      const attachmentPrefix = `attachments/${entry.id}/`;
+      for (const file of pending.entry.attachments || []) {
+        requireCurrent(pending);
+        if (typeof file.key === "string" && file.key.startsWith(attachmentPrefix)) await hub.data.remove(file.key);
+      }
+      requireCurrent(pending);
+      await hub.data.remove(prefix + entry.id);
+      records.delete(entry.id);
+    }
+    render();
+    H.toast("Запись удалена навсегда", { icon: "check" });
+  }, { destructive: true });
 }
 
 function locate(entry) {
@@ -907,6 +937,7 @@ document.addEventListener("click", event => {
   if (button.dataset.action === "done") complete(id, button);
   if (button.dataset.action === "locate") locate(entry);
   if (button.dataset.action === "restore") restore(entry, !!inbox, button);
+  if (button.dataset.action === "purge") purgeRecord(entry, !!inbox);
 });
 
 for (const dialog of [$("move-dialog"), $("section-editor"), $("confirmation")]) {
@@ -926,16 +957,23 @@ $("records").addEventListener("change", event => {
 
 // Указатель внутри приложения оставляет системный перенос файлов в ведении оболочки Tauri.
 document.addEventListener("pointerdown", event => {
-  if (saving || drag || event.pointerType !== "mouse" || event.button !== 0 || event.target.closest("[data-menu]")) return;
-  const grip = event.target.closest(".lists-grip");
-  const element = grip?.closest("[data-id]") || event.target.closest("[data-drag-section]");
+  ignoreDragClick = false;
+  if (saving || drag || event.pointerType !== "mouse" || event.button !== 0) return;
+  const row = event.target.closest("#records [data-drag-record]");
+  const element = row || (!event.target.closest("[data-menu]") && event.target.closest("[data-drag-section]"));
   if (!element) return;
   drag = {
     element, pointer: event.pointerId, startX: event.clientX, startY: event.clientY,
-    record: grip ? capture(element.dataset.id) : null,
-    section: grip ? null : findSection(selected, element.dataset.dropSection),
+    record: row ? capture(row.dataset.id) : null,
+    section: row ? null : findSection(selected, element.dataset.dropSection),
   };
 });
+document.addEventListener("click", event => {
+  if (!ignoreDragClick || !event.detail) return;
+  ignoreDragClick = false;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}, true);
 function dropDestination(x, y) {
   if (saving) return null;
   const target = document.elementFromPoint(x, y);
@@ -985,6 +1023,18 @@ document.addEventListener("pointermove", event => {
   const { clientX: x, clientY: y } = event;
   if (!drag.active) {
     if (Math.hypot(x - drag.startX, y - drag.startY) < 5) return;
+    const box = drag.element.getBoundingClientRect();
+    const preview = drag.element.cloneNode(true);
+    preview.classList.add("lists-drag-preview");
+    preview.removeAttribute("data-id");
+    preview.inert = true;
+    preview.setAttribute("aria-hidden", "true");
+    preview.style.width = `${box.width}px`;
+    preview.style.height = `${box.height}px`;
+    drag.preview = preview;
+    drag.offsetX = drag.startX - box.left;
+    drag.offsetY = drag.startY - box.top;
+    document.body.append(preview);
     drag.element.setPointerCapture(event.pointerId);
     drag.active = true;
     drag.element.classList.add("lists-drag-source");
@@ -993,14 +1043,17 @@ document.addEventListener("pointermove", event => {
   event.preventDefault();
   drag.x = x;
   drag.y = y;
+  drag.preview.style.transform = `translate3d(${x - drag.offsetX}px, ${y - drag.offsetY}px, 0)`;
   showDropHint(dropDestination(x, y));
   if (!drag.scrollFrame) drag.scrollFrame = requestAnimationFrame(scrollDuringDrag);
 });
 
 function clearDrag() {
   if (!drag) return;
-  const { element, pointer, scrollFrame } = drag;
+  const { element, pointer, scrollFrame, preview, active } = drag;
   drag = null;
+  if (active) ignoreDragClick = true;
+  preview?.remove();
   if (scrollFrame) cancelAnimationFrame(scrollFrame);
   element.classList.remove("lists-drag-source");
   document.documentElement.classList.remove("lists-dragging");
