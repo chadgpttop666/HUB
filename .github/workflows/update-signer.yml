@@ -1,0 +1,50 @@
+name: HUB — подписчик обновлений
+
+on:
+  push:
+    tags: ["signer-v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Сборка и выпуск подписчика Windows
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: tools/update-signer
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: tools/update-signer/go.mod
+          cache-dependency-path: tools/update-signer/go.sum
+      - name: Проверить формат подписи и работу с ключами
+        run: go test ./...
+      - name: Собрать приложение Windows x64
+        run: |
+          go run github.com/akavel/rsrc@v0.10.2 -arch amd64 -manifest signer.manifest -o signer_windows_amd64.syso
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go build -trimpath -ldflags "-H windowsgui -s -w" -o HUB-Update-Signer.exe .
+      - name: Проверить запуск окна
+        run: |
+          $signer = Start-Process -FilePath (Resolve-Path .\HUB-Update-Signer.exe) -PassThru
+          try {
+            for ($attempt = 0; $attempt -lt 40; $attempt++) {
+              $signer.Refresh()
+              if ($signer.HasExited) { throw "Подписчик закрылся при запуске" }
+              if ($signer.MainWindowTitle -eq "Подпись релиза HUB") { exit 0 }
+              Start-Sleep -Milliseconds 250
+            }
+            throw "Окно подписчика не открылось"
+          } finally {
+            if (!$signer.HasExited) { Stop-Process -Id $signer.Id }
+          }
+      - name: Опубликовать подписчик
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create $env:GITHUB_REF_NAME HUB-Update-Signer.exe --repo $env:GITHUB_REPOSITORY --verify-tag --latest=false --title "Подписчик релизов HUB" --notes "Приложение Windows x64 для подписи установщиков HUB существующим ключом Ed25519. Выберите готовые файлы выпуска и ключ PEM. Подписи сохраняются локально."
