@@ -1,0 +1,21 @@
+name: HUB 0.1.23 — публикация проверенных подписей
+
+on:
+  push:
+    branches: [codex/hub-signatures-v0.1.23]
+
+permissions:
+  contents: write
+
+jobs:
+  signatures:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Добавить подписи к готовым установщикам
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' 'J/mjuImQZSBA2I4CFf75g3kvjlyZVm9tv9Dar4c7EyMBDW4NYZRYXTGSpV3e1AGxOE7jsx2C7TFkDqWmP6MaBQ==' | base64 --decode > 'Hub-0.1.23-windows-x64-setup.exe.sig'
+          printf '%s' 'ziyzOLha1ZRHEgRBO07gtektDJMAdlUFjn0dCnyKpysdqoVn/W3Ne56ZGRhmHdnyMNDht8oaMQHkg34HkxJqAw==' | base64 --decode > 'Hub-0.1.23-android-arm64.apk.sig'
+          gh release upload v0.1.23 -R "$GITHUB_REPOSITORY" Hub-0.1.23-android-arm64.apk.sig Hub-0.1.23-windows-x64-setup.exe.sig
