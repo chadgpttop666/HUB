@@ -14,9 +14,9 @@ const lists = {
 const trashList = { title: "Мусор", description: "Здесь можно восстановить записи из списков и Корзины.", empty: "Мусор пуст" };
 const sectionIcons = { folder: "Папка", clock: "Часы", leaf: "Лист", lightbulb: "Идея", "book-open": "Книга", tag: "Метка" };
 const sectionColors = { neutral: "Обычный", accent: "Янтарный", warning: "Жёлтый", info: "Голубой", danger: "Коралловый" };
-const sortOptions = { default: "По умолчанию", recent: "Сначала новые", oldest: "Сначала старые", alphabet: "По алфавиту" };
-const records = new Map(), imports = new Map(), checked = new Set();
-const prefix = "records/", organizationKey = "organization", preferenceKey = "view-preferences";
+const sortOptions = { default: "По умолчанию", manual: "Вручную", recent: "Сначала новые", oldest: "Сначала старые", alphabet: "По алфавиту" };
+const records = new Map(), orders = new Map(), imports = new Map(), checked = new Set();
+const prefix = "records/", orderPrefix = "orders/", organizationKey = "organization", preferenceKey = "view-preferences";
 const date = new Intl.DateTimeFormat("ru", { dateStyle: "medium", timeStyle: "short" });
 const collator = new Intl.Collator("ru", { sensitivity: "base", numeric: true });
 const newId = () => crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
@@ -28,7 +28,7 @@ let mobileSections = false, choosing = false, localSearchOpen = false, returnQue
 let receivingTrash = 0, trashLoading = false, trashFailed = false, inboxTrash = [], loaded = false, loadFailed = false;
 let organization = { sections: [], placements: {} }, preferences = {};
 let menuAnchor = null, menuActions = [], confirmation = null, editorSnapshot = "", editorTrigger = null;
-let drag = null;
+let drag = null, dropHint = null;
 
 const isTrash = () => selected === "trash";
 const supportsSections = list => Object.hasOwn(lists, list) && list !== "done";
@@ -50,6 +50,7 @@ const selection = () => {
 };
 const mode = () => sectionsFor(selected).length && preferences[selected]?.mode === "overview" ? "overview" : "list";
 const before = (a, b) => String(b || "").localeCompare(String(a || ""));
+const sortingFor = list => preferences[list]?.sort || (orders.get(list)?.length ? "manual" : "default");
 const optionHTML = options => Object.entries(options).map(([id, label]) => `<option value="${id}">${label}</option>`).join("");
 
 $("tabs").innerHTML = Object.entries(lists).map(([id, list]) => `<button class="hub-btn hub-btn--sm" type="button" data-list="${id}" aria-pressed="false"><i data-icon="${list.icon}"></i>${list.title}<span aria-hidden="true"></span></button>`).join("");
@@ -87,6 +88,13 @@ function readOrganization(value) {
       section && typeof section.id === "string" && typeof section.name === "string" && supportsSections(section.list)) : [],
     placements: value?.placements && typeof value.placements === "object" ? value.placements : {},
   };
+}
+
+function readOrder(key, value) {
+  const list = key.slice(orderPrefix.length);
+  if (!Object.hasOwn(lists, list)) return;
+  if (Array.isArray(value)) orders.set(list, value.filter(id => typeof id === "string"));
+  else orders.delete(list);
 }
 
 // A move of any number of records uses one write to the app's encrypted store.
@@ -160,12 +168,14 @@ function recordHTML(entry, searching, fromInbox = false) {
   const scopeTag = scope ? `<span class="hub-tag lists-source">${scope}</span>` : "";
   const sectionTag = sectionLabel ? `<span class="hub-tag lists-membership" title="${esc(sectionLabel)}">${sectionIcon(section)}<span>${esc(sectionLabel)}</span></span>` : "";
   const selectable = active && choosing;
+  const draggable = active && !choosing;
   const completion = active && !selectable && !["done", "notes"].includes(entry.list);
   const summary = active ? `<button class="lists-text" type="button" data-action="edit">${esc(title)}</button>` : `<p class="lists-text">${esc(title)}</p>`;
   const actions = active
     ? `${searching ? actionButton("locate", "Открыть в списке", "arrow-right") : ""}${menuButton("record", "Действия записи")}`
     : `<button class="hub-btn hub-btn--quiet hub-btn--sm" type="button" data-action="restore">${H.icon("undo-2")}${fromInbox ? "Вернуть в Корзину" : "Восстановить"}</button>`;
-  return `<li class="lists-record" data-id="${esc(entry.id)}"${fromInbox ? ' data-inbox="true"' : ""}${active && !choosing ? ' draggable="true"' : ""}>
+  return `<li class="lists-record" data-id="${esc(entry.id)}"${fromInbox ? ' data-inbox="true"' : ""}>
+    ${draggable ? '<span class="lists-grip" title="Перетащить запись" aria-hidden="true"></span>' : ""}
     ${selectable ? `<label class="lists-select-record"><input type="checkbox" data-select-record aria-label="Выбрать: ${esc(title)}"${checked.has(entry.id) ? " checked" : ""}></label>` : ""}
     ${completion ? '<button class="lists-complete" type="button" data-action="done" aria-label="Готово" title="Готово"><span></span></button>' : ""}
     <div class="lists-record-main">${summary}${details(entry)}
@@ -181,9 +191,15 @@ function matchesSearch(entry, words, includeSection = false) {
   return searchMatches(normalizeSearch(values.join(" ")), words);
 }
 
-function sorted(rows, sorting) {
+function sorted(rows, sorting, list = selected) {
   const orderDate = entry => (isTrash() ? entry.trashedAt : entry.list === "done" ? entry.completedAt : entry.created) || entry.created;
+  const order = sorting === "manual" ? orders.get(list) : null;
+  const rank = new Map(order?.map((id, i) => [id, i]));
   return rows.sort((a, b) => {
+    if (rank.size) {
+      const manual = (rank.get(a.id) ?? rank.size) - (rank.get(b.id) ?? rank.size);
+      if (manual) return manual;
+    }
     if (sorting === "alphabet") return collator.compare(titleOf(a), titleOf(b));
     if (sorting === "recent") return before(a.created, b.created);
     if (sorting === "oldest") return before(b.created, a.created);
@@ -194,7 +210,7 @@ function sorted(rows, sorting) {
 function sectionNav(sections, groups, count, filter, words) {
   function item(id, total, found, section) {
     const name = sectionName(id);
-    return `<div class="lists-section-link" data-drop-section="${esc(id)}"${section ? ' draggable="true"' : ""}>
+    return `<div class="lists-section-link" data-drop-section="${esc(id)}"${section ? " data-drag-section" : ""}>
       <button class="lists-section-choice" type="button" data-section="${esc(id)}" aria-pressed="${selection() === id}" title="${esc(name)}">
         ${sectionIcon(section)}<span class="lists-section-name">${esc(name)}</span><span class="lists-section-count">${words.length ? `${found} / ` : ""}${total}</span>
       </button>
@@ -235,6 +251,7 @@ function overviewHTML(sections, groups, words) {
 }
 
 function render() {
+  clearDrag();
   const focus = document.activeElement;
   const focusedRow = focus?.closest("[data-id]");
   const focusedSection = focus?.closest("[data-section]")?.dataset.section;
@@ -264,7 +281,7 @@ function render() {
   const unfiltered = isTrash() ? trashEntries : searching ? globalEntries : activeSection;
   const query = searching ? words : localWords;
   const rows = sorted(query.length ? unfiltered.filter(entry => matchesSearch(entry, query, searching)) : [...unfiltered],
-    searching ? "default" : preferences[selected]?.sort);
+    searching ? "default" : sortingFor(selected));
   const canAdd = loaded && !searching && supportsSections(selected);
 
   for (const button of $("tabs").querySelectorAll("[data-list]")) {
@@ -625,6 +642,27 @@ async function moveRecords(entries, list, sectionId) {
   H.toast(entries.length === 1 ? "Запись перемещена" : "Записи перемещены", { icon: "check" });
 }
 
+function orderedCollection(list) {
+  return sorted([...records.values()].map(currentRecord).filter(entry => entry.list === list && !entry.trashedAt),
+    sortingFor(list), list);
+}
+
+async function reorderRecord(source, target, after) {
+  requireCurrent(source);
+  requireCurrent(target);
+  const list = source.entry.list;
+  if (source.raw.id === target.raw.id || target.entry.list !== list || source.entry.trashedAt || target.entry.trashedAt) return;
+  const order = orderedCollection(list).map(entry => entry.id).filter(id => id !== source.raw.id);
+  order.splice(order.indexOf(target.raw.id) + Number(after), 0, source.raw.id);
+  await hub.data.set(orderPrefix + list, order);
+  orders.set(list, order);
+  if (selected === list) {
+    remember({ sort: "manual" });
+    render();
+    focusRecord(source.raw.id);
+  }
+}
+
 async function run(operation, button) {
   if (saving) return;
   saving = true;
@@ -691,7 +729,7 @@ function locate(entry) {
   select(entry.list, { section: entry.sectionId || (sectionsFor(entry.list).length ? "unassigned" : "all"), returnQuery: search.value });
   const position = [...records.values()].map(currentRecord).filter(item => item.list === entry.list &&
     !item.trashedAt && (selection() === "all" || (item.sectionId || "unassigned") === selection()));
-  const index = sorted(position, preferences[selected]?.sort).findIndex(item => item.id === entry.id);
+  const index = sorted(position, sortingFor(selected)).findIndex(item => item.id === entry.id);
   if (index >= limit) {
     limit = Math.ceil((index + 1) / pageSize) * pageSize;
     render();
@@ -743,11 +781,12 @@ function openMenu(button) {
     }
   }
   if (type === "sort") {
-    for (const [id, label] of Object.entries(sortOptions)) actions.push([label, () => {
+    const options = isTrash() ? Object.entries(sortOptions).filter(([id]) => id !== "manual") : Object.entries(sortOptions);
+    for (const [id, label] of options) actions.push([label, () => {
       remember({ sort: id });
       limit = pageSize;
       render();
-    }, id === (preferences[selected]?.sort || "default") ? "check" : "", id === (preferences[selected]?.sort || "default")]);
+    }, id === sortingFor(selected) ? "check" : "", id === sortingFor(selected)]);
   }
   if (type === "section") {
     const section = findSection(selected, button.closest("[data-drop-section]")?.dataset.dropSection ||
@@ -763,7 +802,19 @@ function openMenu(button) {
     const id = button.closest("[data-id]").dataset.id;
     const entry = currentRecord(records.get(id));
     actions.push(["Изменить", () => edit(entry, button), "pencil"], ["Переместить", () => openMove([id]), "arrow-right"]);
-    if (wordsIn(search.value).length) actions.push(["Открыть в списке", () => locate(entry), "folder"]);
+    if (wordsIn(search.value).length) {
+      actions.push(["Открыть в списке", () => locate(entry), "folder"]);
+    } else {
+      const section = selection(), words = wordsIn(localSearch.value);
+      const visible = orderedCollection(entry.list).filter(row =>
+        (section === "all" || (row.sectionId || "unassigned") === section) && matchesSearch(row, words));
+      const index = visible.findIndex(row => row.id === id);
+      const source = capture(id);
+      if (index > 0) actions.push(["Выше", () => void run(() => reorderRecord(source, capture(visible[index - 1].id), false)), "arrow-up"]);
+      if (index >= 0 && index < visible.length - 1) {
+        actions.push(["Ниже", () => void run(() => reorderRecord(source, capture(visible[index + 1].id), true)), "arrow-down"]);
+      }
+    }
     actions.push(["В мусор", () => trashRecord(id), "trash-2"]);
   }
   showMenu(button, actions);
@@ -873,41 +924,107 @@ $("records").addEventListener("change", event => {
   $("move-selected").disabled = checked.size === 0;
 });
 
-document.addEventListener("dragstart", event => {
-  const element = event.target.closest('[draggable="true"]');
-  if (!element || saving) return;
-  const id = element.dataset.id;
-  drag = id ? { record: capture(id) } : { section: findSection(selected, element.dataset.dropSection) };
-  event.dataTransfer.setData("text/plain", id || drag.section.id);
-  event.dataTransfer.effectAllowed = "move";
+// Указатель внутри приложения оставляет системный перенос файлов в ведении оболочки Tauri.
+document.addEventListener("pointerdown", event => {
+  if (saving || drag || event.pointerType !== "mouse" || event.button !== 0 || event.target.closest("[data-menu]")) return;
+  const grip = event.target.closest(".lists-grip");
+  const element = grip?.closest("[data-id]") || event.target.closest("[data-drag-section]");
+  if (!element) return;
+  drag = {
+    element, pointer: event.pointerId, startX: event.clientX, startY: event.clientY,
+    record: grip ? capture(element.dataset.id) : null,
+    section: grip ? null : findSection(selected, element.dataset.dropSection),
+  };
 });
-function dropTarget(event) {
-  const target = event.target.closest("[data-drop-section]");
-  const id = target?.dataset.dropSection;
-  if (saving || !drag || !id || id === "all" || (drag.section && (id === "unassigned" || id === drag.section.id))) return null;
-  return target;
+function dropDestination(x, y) {
+  if (saving) return null;
+  const target = document.elementFromPoint(x, y);
+  if (!target) return null;
+  const section = target.closest("[data-drop-section]");
+  const sectionId = section?.dataset.dropSection;
+  if (sectionId && sectionId !== "all") {
+    if (drag.section && (sectionId === "unassigned" || sectionId === drag.section.id)) return null;
+    if (drag.record && (drag.record.entry.list !== selected || (drag.record.entry.sectionId ?? "unassigned") === sectionId)) return null;
+    return { element: section, mark: "lists-drop-target", sectionId };
+  }
+  if (!drag.record) return null;
+  const tab = target.closest("#tabs [data-list]");
+  if (tab && tab.dataset.list !== drag.record.entry.list) {
+    return { element: tab, mark: "lists-drop-target", list: tab.dataset.list };
+  }
+  const row = target.closest("#records [data-id]");
+  if (!row || wordsIn(search.value).length || row.dataset.id === drag.record.raw.id || drag.record.entry.list !== selected) return null;
+  const box = row.getBoundingClientRect();
+  const after = y >= box.top + box.height / 2;
+  return { element: row, mark: after ? "lists-drop-after" : "lists-drop-before", rowId: row.dataset.id, after };
 }
-document.addEventListener("dragover", event => {
-  const target = dropTarget(event);
-  document.querySelector(".lists-drop-target")?.classList.remove("lists-drop-target");
-  if (!target) return;
+
+function showDropHint(destination) {
+  if (dropHint?.element === destination?.element && dropHint?.mark === destination?.mark) return;
+  dropHint?.element.classList.remove(dropHint.mark);
+  destination?.element.classList.add(destination.mark);
+  dropHint = destination;
+}
+
+function scrollDuringDrag() {
+  drag.scrollFrame = null;
+  const edge = 48;
+  const { x, y } = drag;
+  if (x < 0 || x >= innerWidth || y < 0 || y >= innerHeight) return;
+  const delta = y < edge ? -Math.ceil((edge - y) / 4) : Math.max(0, Math.ceil((y - innerHeight + edge) / 4));
+  if (!delta) return;
+  const previous = scrollY;
+  window.scrollBy({ top: delta, behavior: "instant" });
+  showDropHint(dropDestination(x, y));
+  if (scrollY !== previous) drag.scrollFrame = requestAnimationFrame(scrollDuringDrag);
+}
+
+document.addEventListener("pointermove", event => {
+  if (drag?.pointer !== event.pointerId) return;
+  if (!event.buttons) { clearDrag(); return; }
+  const { clientX: x, clientY: y } = event;
+  if (!drag.active) {
+    if (Math.hypot(x - drag.startX, y - drag.startY) < 5) return;
+    drag.element.setPointerCapture(event.pointerId);
+    drag.active = true;
+    drag.element.classList.add("lists-drag-source");
+    document.documentElement.classList.add("lists-dragging");
+  }
   event.preventDefault();
-  event.dataTransfer.dropEffect = "move";
-  target.classList.add("lists-drop-target");
+  drag.x = x;
+  drag.y = y;
+  showDropHint(dropDestination(x, y));
+  if (!drag.scrollFrame) drag.scrollFrame = requestAnimationFrame(scrollDuringDrag);
 });
+
 function clearDrag() {
-  document.querySelector(".lists-drop-target")?.classList.remove("lists-drop-target");
+  if (!drag) return;
+  const { element, pointer, scrollFrame } = drag;
   drag = null;
+  if (scrollFrame) cancelAnimationFrame(scrollFrame);
+  element.classList.remove("lists-drag-source");
+  document.documentElement.classList.remove("lists-dragging");
+  showDropHint(null);
+  if (element.hasPointerCapture(pointer)) element.releasePointerCapture(pointer);
 }
-document.addEventListener("dragend", clearDrag);
-document.addEventListener("drop", event => {
-  const target = dropTarget(event), data = drag;
+document.addEventListener("pointercancel", clearDrag);
+document.addEventListener("lostpointercapture", clearDrag);
+window.addEventListener("blur", clearDrag);
+document.addEventListener("keydown", event => { if (event.key === "Escape") clearDrag(); });
+document.addEventListener("pointerup", event => {
+  if (drag?.pointer !== event.pointerId) return;
+  const destination = drag.active && dropDestination(event.clientX, event.clientY), data = drag;
   clearDrag();
-  if (!target) return;
+  if (!destination) return;
   event.preventDefault();
-  const id = target.dataset.dropSection;
-  if (data.section) void run(() => reorderSection(data.section, id));
-  else void run(() => moveRecords([data.record], selected, id === "unassigned" ? null : id));
+  const { sectionId, list, rowId, after } = destination;
+  if (data.section) void run(() => reorderSection(data.section, sectionId));
+  else if (rowId) void run(() => reorderRecord(data.record, capture(rowId), after));
+  else if (list) void run(async () => {
+    await moveRecords([data.record], list, null);
+    locate(currentRecord(data.record.raw));
+  });
+  else void run(() => moveRecords([data.record], selected, sectionId === "unassigned" ? null : sectionId));
 });
 
 async function load() {
@@ -918,10 +1035,12 @@ async function load() {
     preferences = JSON.parse(localStorage.getItem(preferenceKey) || "{}") || {};
   } catch { preferences = {}; }
   try {
-    for (const key of await hub.data.keys(prefix)) {
+    const [recordKeys, orderKeys] = await Promise.all([hub.data.keys(prefix), hub.data.keys(orderPrefix)]);
+    for (const key of recordKeys) {
       const entry = hub.data.peek(key);
       if (validRecord(key, entry)) records.set(entry.id, entry);
     }
+    for (const key of orderKeys) readOrder(key, hub.data.peek(key));
     organization = readOrganization(hub.data.peek(organizationKey));
     loaded = true;
   } catch (error) {
@@ -939,6 +1058,8 @@ hub.data.watch("", async (changes, { source }) => {
   for (const change of changes) {
     if (change.key === organizationKey) {
       organization = readOrganization(change.value);
+    } else if (change.key.startsWith(orderPrefix)) {
+      readOrder(change.key, change.value);
     } else if (change.key.startsWith(prefix)) {
       const id = change.key.slice(prefix.length);
       if (validRecord(change.key, change.value)) records.set(id, change.value);

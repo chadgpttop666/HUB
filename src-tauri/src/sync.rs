@@ -334,15 +334,20 @@ pub fn exchange(
 ) -> Result<(), SyncError> {
     if absorb(store, st).map_err(SyncError::msg)? { report.changed.insert("hub".into()); }
     // Сначала публикуем свои версии, даже если после чтения они станут конфликтными.
-    if !st.dirty.is_empty() {
+    let send_error = if !st.dirty.is_empty() {
         progress(ExchangeStep::Sending, st)?;
-        push(store, r, st, report, |st| progress(ExchangeStep::ReserveSequence, st))?;
+        let error = push(store, r, st, report, |st| progress(ExchangeStep::ReserveSequence, st)).err();
         if report.pushed > 0 { st.last_sent = Some(Transfer { at: now_ms(), count: report.pushed }); }
-    }
+        error
+    } else { None };
     progress(ExchangeStep::Receiving, st)?;
     let received = pull(store, r, st, report);
     if report.applied > 0 { st.last_received = Some(Transfer { at: now_ms(), count: report.applied }); }
     received?;
+    if let Some(error) = send_error {
+        progress(ExchangeStep::Sending, st)?;
+        return Err(error);
+    }
     st.last_sync = Some(now_ms());
     Ok(())
 }
@@ -391,24 +396,37 @@ fn pull(store: &Store, r: &Rclone, st: &mut State, rep: &mut Report) -> Result<(
     segments.sort_unstable();
     segments.dedup();
     let mut deferred = BTreeSet::new();
-    'segments: for (dev, seq) in segments {
+    let mut first_error = None;
+    for (dev, seq) in segments {
         if deferred.contains(dev) { continue; }
         let o = r.run(&["cat", &crypt(&format!("hub/changes-{dev}/{seq:08}.json"))], None);
-        if !o.ok {
-            return Err(SyncError::from_output(&o));
-        }
-        let seg: Segment = serde_json::from_slice(&o.stdout).map_err(|e| SyncError::msg(format!("Журнал {dev}/{seq} не читается: {e}")))?;
-        for op in seg.ops {
-            if !apply(store, r, st, op, rep)? {
-                // Правка с этого устройства появилась уже после отправки. Повторим
-                // сегмент после её публикации, не пропуская ни одну версию.
+        let segment: Result<Segment, _> = if o.ok {
+            serde_json::from_slice(&o.stdout).map_err(|e| SyncError::msg(format!("Журнал {dev}/{seq} не читается: {e}")))
+        } else { Err(SyncError::from_output(&o)) };
+        let seg = match segment {
+            Ok(seg) => seg,
+            Err(error) => {
                 deferred.insert(dev);
-                continue 'segments;
+                first_error.get_or_insert(error);
+                continue;
+            }
+        };
+        let mut complete = true;
+        for op in seg.ops {
+            match apply(store, r, st, op, rep) {
+                Ok(true) => {}
+                Ok(false) => complete = false,
+                Err(error) => {
+                    complete = false;
+                    first_error.get_or_insert(error);
+                }
             }
         }
-        st.seen.insert(dev.into(), seq);
+        // Перечитаем неполный сегмент. Уже применённые версии распознаются по ревизии.
+        if complete { st.seen.insert(dev.into(), seq); }
+        else { deferred.insert(dev); }
     }
-    Ok(())
+    first_error.map_or(Ok(()), Err)
 }
 
 fn add_head(mut heads: Vec<Op>, op: Op) -> Vec<Op> {
@@ -897,6 +915,56 @@ mod tests {
         std::env::var("HUB_RCLONE").ok()?;
         let t = Target { kind: "local".into(), path: drive.to_string_lossy().to_string(), ..Default::default() };
         Some(Rclone::with_crypt(&t, key).unwrap())
+    }
+
+    #[test]
+    fn downloads_unrelated_changes_when_phone_cannot_send() {
+        let drive = tempfile::tempdir().unwrap();
+        let key = DataKey::random();
+        let Some(r) = rc(drive.path(), &key) else { return };
+        let mut pc = dev("pc", &key);
+        let mut phone = dev("phone", &key);
+        pc.store.set_json("nine-lists", "records/edit", &json!("ПК")).unwrap();
+        pc.store.set_json("nine-lists", "records/new", &json!("новая запись")).unwrap();
+        sync_hub(&pc.store, &r, &mut pc.st).unwrap();
+        phone.store.set_json("nine-lists", "records/edit", &json!("телефон")).unwrap();
+
+        let mut report = Report::default();
+        let error = exchange(&phone.store, &r, &mut phone.st, &mut report, |step, _| {
+            if matches!(step, ExchangeStep::ReserveSequence) { return Err(SyncError::msg("отправка недоступна")); }
+            Ok(())
+        }).unwrap_err();
+        assert_eq!(error.message, "отправка недоступна");
+        assert_eq!(report.applied, 1);
+        assert_eq!(phone.st.last_received.as_ref().unwrap().count, 1);
+        assert!(phone.st.dirty.contains_key(&id_of("nine-lists", "records/edit")));
+        assert!(!phone.st.seen.contains_key("pc"));
+        assert_eq!(phone.store.get_json("nine-lists", "records/edit").unwrap(), Some(json!("телефон")));
+        assert_eq!(phone.store.get_json("nine-lists", "records/new").unwrap(), Some(json!("новая запись")));
+
+        let retry = sync_hub(&phone.store, &r, &mut phone.st).unwrap();
+        assert_eq!(retry.pushed, 1);
+        assert_eq!(retry.conflicts, 1);
+        assert_eq!(phone.st.seen["pc"], pc.st.seq);
+        assert!(phone.st.dirty.is_empty());
+    }
+
+    #[test]
+    fn unreadable_journal_does_not_block_another_device() {
+        let drive = tempfile::tempdir().unwrap();
+        let key = DataKey::random();
+        let Some(r) = rc(drive.path(), &key) else { return };
+        let bad = r.run(&["rcat", &crypt("hub/changes-bad/00000001.json")], Some(b"broken"));
+        assert!(bad.ok, "{}", bad.err());
+        let mut pc = dev("pc", &key);
+        pc.store.set_json("hub", "inbox/new", &json!("мысль с ПК")).unwrap();
+        assert!(sync_hub(&pc.store, &r, &mut pc.st).is_err());
+        let mut phone = dev("phone", &key);
+        let error = sync_hub(&phone.store, &r, &mut phone.st).unwrap_err();
+        assert!(error.message.contains("Журнал bad/1 не читается"));
+        assert!(!phone.st.seen.contains_key("bad"));
+        assert_eq!(phone.st.seen["pc"], 1);
+        assert_eq!(phone.store.get_json("hub", "inbox/new").unwrap(), Some(json!("мысль с ПК")));
     }
 
     #[test]

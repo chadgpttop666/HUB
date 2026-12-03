@@ -75,6 +75,8 @@ pub struct Hub {
 struct Wake {
     manual: bool,
     activity: bool,
+    online: bool,
+    resumed: bool,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -501,8 +503,9 @@ impl Hub {
                     let leaving_with_edits = wake.activity && !foreground && pending > 0;
                     let since_attempt = now.saturating_sub(rt.progress.last_attempt.unwrap_or(0));
                     let resumed = wake.activity && foreground && since_attempt >= MIN_RESUME_CHECK_MS;
+                    let returned = foreground && (wake.online || wake.resumed) && since_attempt >= MIN_RESUME_CHECK_MS;
                     let interval = if foreground { FOREGROUND_SYNC_MS } else { BACKGROUND_SYNC_MS };
-                    let due = wake.manual || (rt.progress.retry_at.is_none_or(|retry| now >= retry)
+                    let due = wake.manual || returned || (rt.progress.retry_at.is_none_or(|retry| now >= retry)
                         && (quiet_period_done || leaving_with_edits || resumed || since_attempt >= interval));
                     let maintenance = wake.manual || now.saturating_sub(rt.last_maintenance) >= BACKGROUND_SYNC_MS;
                     rt.progress.pending = pending;
@@ -676,10 +679,13 @@ pub fn sync_now(hub: State<'_, Hub>) {
 }
 
 #[tauri::command]
-pub fn sync_activity(hub: State<'_, Hub>, foreground: bool) {
-    hub.foreground.store(foreground, Ordering::SeqCst);
+pub fn sync_activity(hub: State<'_, Hub>, foreground: bool, online: Option<bool>) {
+    let was_foreground = hub.foreground.swap(foreground, Ordering::SeqCst);
     let (flags, wake) = &hub.wake;
-    flags.lock().unwrap_or_else(|e| e.into_inner()).activity = true;
+    let mut flags = flags.lock().unwrap_or_else(|e| e.into_inner());
+    flags.activity = true;
+    flags.online |= online.unwrap_or(false);
+    flags.resumed |= foreground && !was_foreground;
     wake.notify_all();
 }
 

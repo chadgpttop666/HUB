@@ -1324,15 +1324,23 @@ if (inTauri) {
     renderSyncPills();
     updateSyncSettingsStatus($("#settings-sync"));
   });
-  const reportActivity = () => core.syncActivity(!document.hidden).catch(() => {});
+  const reportActivity = event => core.syncActivity(!document.hidden, event.type === "online").catch(() => {});
   document.addEventListener("visibilitychange", reportActivity);
   window.addEventListener("focus", reportActivity);
   window.addEventListener("online", reportActivity);
 }
 core.onDataChanged(async ({ namespaces = [], keys = {} } = {}) => {
-  if (!unlocked) return;
+  if (!unlocked || !host) return;
   if (namespaces.includes("chronos")) host.activityChanged(keys.chronos);
-  for (const ns of namespaces) if (ns !== "hub") host.statisticsChanged(ns, keys[ns]);
+  for (const ns of namespaces) {
+    if (ns === "hub") continue;
+    host.statisticsChanged(ns, keys[ns]);
+    if (!host.frames.has(ns)) continue;
+    const shown = view.name === "app" && host.active === ns;
+    const watching = host.frames.get(ns).watching;
+    void host.refreshData(ns, keys[ns]);
+    if (shown && !watching) toast(`Пришли изменения с другого устройства — «${host.name(ns)}» обновлено`, { icon: "refresh-cw" });
+  }
   if (namespaces.includes("hub") && (!keys.hub?.length || keys.hub.some(key => !key.startsWith("app-reminders/")))) {
     await state.load();
     host.statisticsChanged("hub", keys.hub);
@@ -1344,13 +1352,6 @@ core.onDataChanged(async ({ namespaces = [], keys = {} } = {}) => {
     renderRail(); renderSyncPills();
     if (!keys.hub?.length || keys.hub.some(key => key.startsWith("inbox/"))) host.trashChanged();
     host.flushAll();
-  }
-  for (const ns of namespaces) {
-    if (ns === "hub" || !host.frames.has(ns)) continue;
-    const shown = view.name === "app" && host.active === ns;
-    const watching = host.frames.get(ns).watching;
-    void host.refreshData(ns, keys[ns]);
-    if (shown && !watching) toast(`Пришли изменения с другого устройства — «${host.name(ns)}» обновлено`, { icon: "refresh-cw" });
   }
 });
 

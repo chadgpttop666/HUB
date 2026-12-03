@@ -27,7 +27,11 @@
   -webkit-backdrop-filter: none; backdrop-filter: none;
 }
 .shell-frames, .shell-frame { position: absolute; inset: 0; }
-.shell-frame { width: 100%; height: 100%; border: 0; background: transparent; border-radius: inherit; }
+.shell-frame {
+  width: 100%; height: 100%; border: 0; background: transparent; border-radius: inherit;
+  -webkit-user-select: none; user-select: none;
+}
+.shell-frame::selection { background: transparent; }
 .shell-page { position: absolute; inset: 0; overflow: auto; padding: var(--space-6) var(--space-8); }
 .shell-top-title { font-size: var(--font-size-sm); white-space: nowrap; }
 

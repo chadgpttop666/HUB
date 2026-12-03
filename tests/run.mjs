@@ -2018,6 +2018,51 @@ await test("9 списков: 512 старых записей, подразде�
   } finally { await box.close(); }
 });
 
+await test("9 списков: перетаскивание вверх, вниз и на вкладку с сохранением порядка", async () => {
+  const box = await browser.newPage({ viewport: { width: 1140, height: 860 } });
+  try {
+    await box.addInitScript(password => { if (window === window.top) localStorage.setItem("hubdev-keys", password); }, PASSWORD);
+    async function unlock() {
+      await box.getByText("Нажмите любую клавишу").waitFor();
+      await box.keyboard.press("Space");
+      await box.fill(".hub-lock__form input", PASSWORD);
+      await box.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("nine-lists"));
+    }
+    await box.goto(URL0);
+    await unlock();
+    await box.evaluate(async () => {
+      const { core, host, openApp } = window.__hubShell;
+      for (let i = 1; i <= 3; i++) {
+        const id = `drag-${i}`;
+        await core.set("nine-lists", `records/${id}`, { id, list: "backlog", text: `Запись ${i}`, created: `2026-01-0${i}T00:00:00Z` });
+      }
+      await host.reload("nine-lists");
+      openApp("nine-lists");
+    });
+    const app = box.frameLocator('iframe[data-app="nine-lists"]');
+    const row = i => app.locator(`#records [data-id="drag-${i}"]`);
+    const order = () => app.locator("#records .lists-text").allTextContents();
+    await row(3).waitFor();
+    eq(await order(), ["Запись 3", "Запись 2", "Запись 1"]);
+    await row(1).locator(".lists-grip").dragTo(row(3), { targetPosition: { x: 70, y: 3 } });
+    await waitFor(async () => (await order()).join() === "Запись 1,Запись 3,Запись 2", 4000, "перетащили выше");
+    await row(3).locator(".lists-grip").dragTo(row(2), { targetPosition: { x: 70, y: 35 } });
+    await waitFor(async () => (await order()).join() === "Запись 1,Запись 2,Запись 3", 4000, "перетащили ниже");
+    await box.reload();
+    await unlock();
+    await box.evaluate(() => window.__hubShell.openApp("nine-lists"));
+    await row(1).waitFor();
+    eq(await order(), ["Запись 1", "Запись 2", "Запись 3"], "ручной порядок после перезапуска");
+    await row(2).locator(".lists-grip").dragTo(app.getByRole("button", { name: "Ожидание", exact: true }));
+    await app.getByRole("button", { name: "Ожидание", exact: true, pressed: true }).waitFor();
+    eq(await order(), ["Запись 2"], "другой список открылся после переноса");
+    await app.getByRole("button", { name: "Бэклог", exact: true }).click();
+    eq(await order(), ["Запись 1", "Запись 3"], "перемещённой записи больше нет в бэклоге");
+    eq(await box.evaluate(async () => (await window.__hubShell.core.get("nine-lists", "organization")).placements["drag-2"].list),
+      "waiting", "перенос сохранён для синхронизации");
+  } finally { await box.close(); }
+});
+
 await browser.close();
 server.kill();
 console.log(`\n${passed} прошло, ${failed} упало`);
