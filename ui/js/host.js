@@ -353,9 +353,12 @@ export class AppHost {
       }
       const key = `records/${item.id}`;
       const undo = async () => {
-        const { json, basis } = await core.dumpKeys(appId, [key]);
+        const { json, basis } = await core.dumpKeys(appId, [key, "organization"]);
         const entry = json[key];
-        if (entry && entry.inboxDeliveryId !== id) throw new Error("Запись в списке уже изменили");
+        const placements = json.organization?.placements || {};
+        const placement = Object.hasOwn(placements, item.id) && placements[item.id];
+        const moved = placement && (placement.recordRevision ?? null) === (entry?.placementRevision ?? null);
+        if (entry && (entry.inboxDeliveryId !== id || moved)) throw new Error("Запись в списке уже изменили");
         if (!entry && !pending) return this.state.items.some(existing => existing.id === item.id);
         // Оригинал и его вложения должны быть доступны до удаления записи из списка.
         await this.state.restoreDeliveryItem(item);

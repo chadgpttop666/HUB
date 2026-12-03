@@ -1746,7 +1746,8 @@ await test("9 списков: направления разбора, кален�
       await app.getByRole("button", { name: destinations[index], exact: true }).click();
       await row(texts[index]).waitFor();
     }
-    await row(texts[1]).getByRole("button", { name: "Изменить" }).click();
+    await row(texts[1]).getByRole("button", { name: "Действия записи" }).click();
+    await app.getByRole("button", { name: "Изменить", exact: true }).click();
     await app.getByLabel("Результат проекта").fill("Полки стоят");
     await app.getByLabel("Первый шаг").fill("Снять размеры");
     await app.getByRole("button", { name: "Сохранить" }).click();
@@ -1808,6 +1809,136 @@ await test("9 списков: направления разбора, кален�
     });
     await row("Проект с другого устройства").waitFor();
   } finally { await phone.close(); }
+});
+
+await test("9 списков: 512 старых записей, подразделы, массовый перенос, поиск и восстановление", async () => {
+  const box = await browser.newPage({ viewport: { width: 1140, height: 860 } });
+  try {
+    await box.addInitScript(password => { if (window === window.top) localStorage.setItem("hubdev-keys", password); }, PASSWORD);
+    async function openLists() {
+      await box.getByText("Нажмите любую клавишу").waitFor();
+      await box.keyboard.press("Space");
+      await box.fill(".hub-lock__form input", PASSWORD);
+      await box.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("nine-lists"));
+    }
+    await box.goto(URL0);
+    await openLists();
+    const legacy = { id: "legacy-0", list: "someday", text: "Старая запись 000", created: "2026-01-01T00:00:00.000Z", tags: ["идея"] };
+    await box.evaluate(async first => {
+      const { core, openApp } = window.__hubShell;
+      for (let i = 0; i < 512; i++) {
+        const id = `legacy-${i}`;
+        await core.set("nine-lists", `records/${id}`, { ...first, id, text: `Старая запись ${String(i).padStart(3, "0")}` });
+      }
+      openApp("nine-lists");
+    }, legacy);
+    const app = box.frameLocator('iframe[data-app="nine-lists"]');
+    const row = value => app.locator(".lists-record").filter({ hasText: value });
+    const someday = app.getByRole("button", { name: "Когда-нибудь потом", exact: true });
+    const section = name => app.locator("#section-nav").getByRole("button", { name: new RegExp(`^${name}( |$)`) });
+    const menuAction = async (trigger, action) => {
+      await trigger.click();
+      await app.locator("#menu").getByRole("button", { name: action, exact: true }).click();
+    };
+    const createSection = async name => {
+      const dialog = app.locator("#section-editor");
+      await dialog.getByLabel("Название").fill(name);
+      await dialog.getByRole("button", { name: "Сохранить" }).click();
+    };
+    await someday.click();
+    await app.getByText("512 записей", { exact: true }).waitFor();
+    eq(await app.locator(".lists-record").count(), 100);
+    assert(!await app.locator("#sidebar").isVisible(), "нет пустой панели");
+    const height = await row(legacy.text).evaluate(element => element.getBoundingClientRect().height);
+    assert(height >= 38 && height <= 42, `однострочная запись имеет высоту ${height}px`);
+    await app.getByRole("button", { name: "Создать подраздел", exact: true }).click();
+    await createSection("Чтение");
+    await app.getByText("Подраздел пуст").waitFor();
+    await section("Без подраздела").click();
+    await row(legacy.text).waitFor();
+    await menuAction(app.getByRole("button", { name: "Действия списка" }), "Создать подраздел");
+    await createSection(" чтение ");
+    await app.getByText("Подраздел с таким названием уже есть").waitFor();
+    await createSection("Поездки");
+    await section("Без подраздела").click();
+    await app.getByRole("button", { name: "Распределить записи" }).click();
+    await row(legacy.text).getByRole("checkbox").check();
+    await row("Старая запись 001").getByRole("checkbox").check();
+    await app.getByRole("button", { name: "Переместить", exact: true }).click();
+    const move = app.locator("#move-dialog");
+    await move.getByLabel("Подраздел назначения").selectOption({ label: "Чтение" });
+
+    await box.evaluate(() => {
+      const { core } = window.__hubShell;
+      const original = core.set.bind(core);
+      core.set = async (ns, key, ...args) => {
+        if (ns === "nine-lists" && key === "organization") {
+          core.set = original;
+          throw new Error("Пробная ошибка записи");
+        }
+        return original(ns, key, ...args);
+      };
+    });
+    await move.getByRole("button", { name: "Переместить", exact: true }).click();
+    await move.getByText("Пробная ошибка записи").waitFor();
+    eq(await app.locator("#section-nav [data-section][aria-pressed=true]").innerText(), "Без подраздела\n512");
+    await move.getByRole("button", { name: "Переместить", exact: true }).click();
+    await move.waitFor({ state: "hidden" });
+    eq(await box.evaluate(id => window.__hubShell.core.get("nine-lists", `records/${id}`), legacy.id), legacy,
+      "перенос не переписал исходную запись");
+    await section("Чтение").click();
+    await row(legacy.text).waitFor();
+    eq(await app.locator(".lists-record").count(), 2);
+
+    await app.getByRole("button", { name: "Обзор", exact: true }).click();
+    const reading = app.locator(".lists-overview-card").filter({ hasText: "Чтение" });
+    const unsorted = app.locator(".lists-overview-card").filter({ hasText: "Без подраздела" });
+    eq(await unsorted.locator(".lists-preview > span").count(), 3);
+    await menuAction(reading.getByRole("button", { name: "Действия подраздела" }), "Ниже");
+    eq((await app.locator(".lists-overview-card strong").allTextContents()).slice(0, 2), ["Поездки", "Чтение"]);
+    await box.reload();
+    await openLists();
+    await box.evaluate(() => window.__hubShell.openApp("nine-lists"));
+    await someday.click();
+    await reading.getByRole("button", { name: "Открыть подраздел «Чтение»" }).click();
+    await row(legacy.text).waitFor();
+    await row(legacy.text).getByRole("button", { name: "Готово", exact: true }).click();
+    await app.getByRole("button", { name: "Отменить", exact: true }).click();
+    await row(legacy.text).waitFor();
+
+    await app.getByRole("searchbox", { name: "Поиск по спискам" }).fill("запись 000");
+    await row(legacy.text).getByRole("button", { name: "Открыть в списке" }).click();
+    await app.getByRole("heading", { name: "Чтение · 2" }).waitFor();
+    await app.getByRole("button", { name: "Вернуться к результатам" }).click();
+    await app.getByRole("heading", { name: "Результаты поиска" }).waitFor();
+    await app.getByRole("button", { name: "Очистить поиск" }).click();
+
+    await menuAction(row(legacy.text).getByRole("button", { name: "Действия записи" }), "В мусор");
+    await row(legacy.text).waitFor({ state: "hidden" });
+    await menuAction(app.locator("#content-menu"), "Удалить подраздел");
+    await app.locator("#confirmation").getByRole("button", { name: "Удалить", exact: true }).click();
+    await app.getByRole("button", { name: "Мусор", exact: true }).click();
+    await row(legacy.text).getByRole("button", { name: "Восстановить" }).click();
+    await row(legacy.text).waitFor({ state: "hidden" });
+    await someday.click();
+    await box.setViewportSize({ width: 360, height: 740 });
+    await app.locator("#mobile-sections").click();
+    await section("Без подраздела").click();
+    await row(legacy.text).waitFor();
+    assert(await app.locator("body").evaluate(el => el.scrollWidth <= el.clientWidth), "содержимое помещается на 360px");
+    const restored = await box.evaluate(id => window.__hubShell.core.get("nine-lists", `records/${id}`), legacy.id);
+    eq([restored.text, restored.created, restored.list, restored.sectionId, restored.trashedAt],
+      [legacy.text, legacy.created, legacy.list, null, undefined]);
+
+    await menuAction(row(legacy.text).getByRole("button", { name: "Действия записи" }), "Переместить");
+    await move.getByLabel("Список назначения").selectOption({ label: "Заметки" });
+    assert(!await move.getByLabel("Подраздел назначения").isVisible(), "подразделы исходного списка недоступны");
+    await move.getByRole("button", { name: "Переместить", exact: true }).click();
+    await row(legacy.text).waitFor({ state: "hidden" });
+    await app.getByRole("button", { name: "Заметки", exact: true }).click();
+    await row(legacy.text).waitFor();
+    eq(await row(legacy.text).getByRole("button", { name: "Готово", exact: true }).count(), 0);
+  } finally { await box.close(); }
 });
 
 await browser.close();

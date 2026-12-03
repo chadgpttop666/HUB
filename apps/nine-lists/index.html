@@ -20,35 +20,124 @@
     <button class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" id="search-clear" type="button" aria-label="Очистить поиск" hidden><i data-icon="x"></i></button>
   </div>
   <section class="lists-section" aria-labelledby="list-title">
-    <header class="lists-header">
+    <header class="lists-header lists-work-header">
       <div>
-        <h2 class="hub-section-title" id="list-title">Бэклог</h2>
-        <p class="hub-muted" id="list-description" aria-live="polite"></p>
+        <h2 class="hub-section-title" id="list-title" tabindex="-1">Бэклог</h2>
+        <p class="hub-muted" id="list-description"></p>
+        <p class="hub-muted lists-count" id="list-count" aria-live="polite"></p>
       </div>
-      <button class="hub-btn hub-btn--primary hub-btn--sm" id="add" type="button"><i data-icon="plus"></i>Добавить</button>
+      <div class="lists-controls">
+        <button class="hub-btn hub-btn--sm" id="first-section" type="button" data-action="new-section"><i data-icon="folder-plus"></i>Создать подраздел</button>
+        <div class="lists-modes" id="modes" role="group" aria-label="Представление">
+          <button class="hub-btn hub-btn--sm hub-btn--icon" data-mode="list" type="button" aria-label="Список" title="Список" aria-pressed="true"><i data-icon="panel-left"></i></button>
+          <button class="hub-btn hub-btn--sm hub-btn--icon" data-mode="overview" type="button" aria-label="Обзор" title="Обзор" aria-pressed="false"><i data-icon="layout-grid"></i></button>
+        </div>
+        <button class="hub-btn hub-btn--primary hub-btn--sm" id="add" type="button" data-action="add"><i data-icon="plus"></i>Добавить</button>
+        <button class="hub-btn hub-btn--quiet hub-btn--sm hub-btn--icon" id="list-menu" type="button" data-menu="list" aria-label="Действия списка" aria-expanded="false"><i data-icon="ellipsis"></i></button>
+      </div>
     </header>
-    <p class="hub-hint hub-hint--error" id="status" role="status" hidden></p>
-    <div class="hub-empty lists-empty" id="empty" hidden>
-      <span class="hub-empty__icon" id="empty-icon"></span>
-      <p class="hub-empty__title" id="empty-title"></p>
+    <div class="lists-status">
+      <p class="hub-hint hub-hint--error" id="status" role="status" hidden></p>
+      <button class="hub-btn hub-btn--sm" id="retry" type="button" data-action="retry" hidden>Повторить</button>
+      <button class="hub-btn hub-btn--sm hub-btn--quiet" id="back-to-search" type="button" data-action="back-to-search" hidden><i data-icon="undo-2"></i>Вернуться к результатам</button>
     </div>
-    <ul class="lists-records" id="records"></ul>
+    <div class="lists-search" id="local-search-box" role="search" hidden>
+      <i data-icon="search" aria-hidden="true"></i>
+      <input class="hub-input hub-input--sm" id="local-search" type="search" placeholder="Поиск в текущем списке" aria-label="Поиск в текущем списке">
+      <button class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" type="button" data-action="close-local-search" aria-label="Закрыть поиск по списку"><i data-icon="x"></i></button>
+    </div>
+    <div class="lists-controls lists-selection" id="selection" hidden>
+      <span id="selection-count" aria-live="polite"></span>
+      <button class="hub-btn hub-btn--sm hub-btn--primary" id="move-selected" type="button" data-action="move-selected">Переместить</button>
+      <button class="hub-btn hub-btn--sm hub-btn--quiet" type="button" data-action="cancel-selection">Отмена</button>
+    </div>
+    <div id="overview" class="lists-overview" hidden></div>
+    <div class="lists-layout" id="layout">
+      <aside class="lists-sidebar" id="sidebar" aria-label="Подразделы" hidden>
+        <button class="hub-btn hub-btn--sm lists-mobile-sections" id="mobile-sections" type="button" data-action="toggle-sections" aria-controls="section-panel" aria-expanded="false"></button>
+        <div class="lists-section-panel" id="section-panel">
+          <div class="lists-header">
+            <h3 class="hub-label">Подразделы</h3>
+            <button class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" type="button" data-action="new-section" aria-label="Создать подраздел"><i data-icon="plus"></i></button>
+          </div>
+          <div id="section-nav"></div>
+        </div>
+      </aside>
+      <div class="lists-content">
+        <header class="lists-header lists-content-header" id="content-header">
+          <h3 id="content-title" tabindex="-1"></h3>
+          <div class="lists-controls">
+            <button class="hub-btn hub-btn--sm hub-btn--quiet" id="distribute" type="button" data-action="select-records" hidden>Распределить записи</button>
+            <button class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" id="sort" type="button" data-menu="sort" aria-label="Сортировка" title="Сортировка" aria-expanded="false"><i data-icon="sliders-horizontal"></i></button>
+            <button class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" id="content-menu" type="button" data-menu="section" aria-label="Действия подраздела" aria-expanded="false"><i data-icon="ellipsis"></i></button>
+          </div>
+        </header>
+        <div class="lists-loading" id="loading" role="status" aria-label="Загрузка" hidden><span></span><span></span><span></span></div>
+        <div class="hub-empty lists-empty" id="empty" hidden>
+          <p class="hub-empty__title" id="empty-title"></p>
+          <button class="hub-btn hub-btn--sm" id="empty-action" type="button"></button>
+        </div>
+        <ul class="lists-records" id="records"></ul>
+        <button class="hub-btn hub-btn--sm lists-more" id="more" type="button" data-action="more" hidden>Показать ещё</button>
+        <button class="hub-btn hub-btn--sm hub-btn--quiet lists-add-row" id="add-row" type="button" data-action="add" hidden><i data-icon="plus"></i>Добавить запись</button>
+      </div>
+    </div>
   </section>
 </main>
+<div class="hub-menu lists-popover" id="menu" hidden></div>
 <dialog class="hub-dialog lists-dialog" id="editor" aria-labelledby="editor-title">
   <form id="edit-form">
     <h2 class="hub-dialog__title" id="editor-title">Новая запись</h2>
+    <label class="hub-field"><span class="hub-label">Запись</span><textarea class="hub-input hub-textarea" name="text" rows="3" maxlength="4000"></textarea></label>
     <label class="hub-field"><span class="hub-label">Список</span><select class="hub-input" name="list" id="list-picker"></select></label>
-    <label class="hub-field"><span class="hub-label">Запись</span><textarea class="hub-input" name="text" rows="3" maxlength="4000"></textarea></label>
+    <label class="hub-field" id="entry-section-field"><span class="hub-label">Подраздел</span><select class="hub-input" name="section" id="entry-section-picker"></select></label>
     <label class="hub-field" id="who-field" hidden><span class="hub-label">От кого ждём</span><input class="hub-input" name="who" maxlength="160"></label>
     <div class="lists-project-fields" id="project-fields" hidden>
       <label class="hub-field"><span class="hub-label">Результат проекта</span><input class="hub-input" name="outcome" maxlength="240"></label>
       <label class="hub-field"><span class="hub-label">Первый шаг</span><input class="hub-input" name="nextStep" maxlength="240"></label>
     </div>
+    <p class="hub-muted lists-count" id="entry-tags"></p>
+    <p class="hub-muted lists-count" id="entry-date"></p>
     <p class="hub-hint hub-hint--error" id="edit-error" role="alert" hidden></p>
     <div class="hub-dialog__actions">
-      <button class="hub-btn hub-btn--quiet" id="cancel" type="button">Отмена</button>
+      <button class="hub-btn hub-btn--quiet" type="button" data-close="editor">Отмена</button>
       <button class="hub-btn hub-btn--primary" type="submit">Сохранить</button>
+    </div>
+  </form>
+</dialog>
+<dialog class="hub-dialog lists-dialog" id="section-editor" aria-labelledby="section-editor-title">
+  <form id="section-form">
+    <h2 class="hub-dialog__title" id="section-editor-title">Новый подраздел</h2>
+    <label class="hub-field"><span class="hub-label">Название</span><input class="hub-input" name="name" maxlength="100" required></label>
+    <label class="hub-field"><span class="hub-label">Значок</span><select class="hub-input" name="icon"></select></label>
+    <label class="hub-field"><span class="hub-label">Цвет</span><select class="hub-input" name="color"></select></label>
+    <p class="hub-hint hub-hint--error" id="section-error" role="alert" hidden></p>
+    <div class="hub-dialog__actions">
+      <button class="hub-btn hub-btn--quiet" type="button" data-close="section-editor">Отмена</button>
+      <button class="hub-btn hub-btn--primary" type="submit">Сохранить</button>
+    </div>
+  </form>
+</dialog>
+<dialog class="hub-dialog lists-dialog" id="move-dialog" aria-labelledby="move-title">
+  <form id="move-form">
+    <h2 class="hub-dialog__title" id="move-title">Переместить запись</h2>
+    <label class="hub-field"><span class="hub-label">Список назначения</span><select class="hub-input" name="list"></select></label>
+    <label class="hub-field" id="move-section-field"><span class="hub-label">Подраздел назначения</span><select class="hub-input" name="section" id="move-section-picker"></select></label>
+    <p class="hub-hint hub-hint--error" id="move-error" role="alert" hidden></p>
+    <div class="hub-dialog__actions">
+      <button class="hub-btn hub-btn--quiet" type="button" data-close="move-dialog">Отмена</button>
+      <button class="hub-btn hub-btn--primary" type="submit">Переместить</button>
+    </div>
+  </form>
+</dialog>
+<dialog class="hub-dialog lists-dialog" id="confirmation" aria-labelledby="confirm-title" aria-describedby="confirm-detail">
+  <form id="confirm-form">
+    <h2 class="hub-dialog__title" id="confirm-title"></h2>
+    <p id="confirm-detail"></p>
+    <p class="hub-hint hub-hint--error" id="confirm-error" role="alert" hidden></p>
+    <div class="hub-dialog__actions">
+      <button class="hub-btn hub-btn--quiet" type="button" data-close="confirmation">Отмена</button>
+      <button class="hub-btn hub-btn--primary" id="confirm-action" type="submit"></button>
     </div>
   </form>
 </dialog>
