@@ -55,7 +55,7 @@ function row(e, past = false) {
   return `<li class="${past && !e.factId ? "past" : ""}" data-kind="${e.factId ? "fact" : "plan"}" data-category="${escape(e.category || "personal")}" data-level="${escape(e.reminder?.kind || "")}" style="${colorStyle(e)}">
     <time>${escape(e.time || "—")}</time><span class="timeline-track" aria-hidden="true"></span>
     <button ${eventAttrs(e)}><span class="hub-row__title">${escape(e.title)}</span>
-      <span class="event-meta">${e.time ? escape(eventTimes(e)) : ""}${e.factId ? "<span>Факт · Хронос</span>" : ""}${e.repeat ? `<span><i data-icon="repeat"></i>${escape(repeatKinds[e.repeat.kind])}</span>` : ""}${e.reminder ? `<span class="event-reminder"><i data-icon="${reminderIcon(e)}"></i>${escape(levels[e.reminder.kind])}</span>` : ""}</span>
+      <span class="event-meta">${e.time ? escape(eventTimes(e)) : ""}${e.factId ? "<span>Хронос</span>" : ""}${e.repeat ? `<span><i data-icon="repeat"></i>${escape(repeatKinds[e.repeat.kind])}</span>` : ""}${e.reminder ? `<span class="event-reminder"><i data-icon="${reminderIcon(e)}"></i>${escape(levels[e.reminder.kind])}</span>` : ""}</span>
       ${e.note ? `<span class="hub-row__meta">${escape(e.note)}</span>` : ""}
     </button></li>`;
 }
@@ -98,7 +98,7 @@ function renderWeek(days, date) {
           const span = 100 / lanes;
           return `<button ${eventAttrs(e).replace('class="event-button"', `class="event-button week-event${end - start < 45 ? " short" : ""}"`)}
             style="${colorStyle(e)}top:calc(var(--hour) * ${(start - first * 60) / 60});height:calc(var(--hour) * ${(end - start) / 60});left:calc(${lane * span}% + 2px);width:calc(${span}% - 4px)"
-            title="${escape(eventTimes(e) + " · " + e.title)}" aria-label="${escape(e.title + " · " + eventTimes(e) + (e.factId ? " · Факт, Хронос" : ""))}">
+            title="${escape(eventTimes(e) + " · " + e.title)}" aria-label="${escape(e.title + " · " + eventTimes(e) + (e.factId ? " · Хронос" : ""))}">
             <span class="event-time">${escape(eventTimes(e))}</span>
             <span class="event-name">${e.reminder ? `<i data-icon="${reminderIcon(e)}"></i>` : e.repeat ? '<i data-icon="repeat"></i>' : ""}${escape(e.title)}</span>
           </button>`;

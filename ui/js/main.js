@@ -1231,6 +1231,9 @@ document.addEventListener("mouseover", e => {
 /* ───────── изменения данных ───────── */
 state.addEventListener("change", e => {
   const what = e.detail;
+  if (unlocked && ["inbox", "inbox-metrics", "deliveries"].includes(what)) {
+    host?.statisticsChanged("hub", [what === "inbox-metrics" ? "inbox-metrics/" : `${what}/`]);
+  }
   if (what === "trash" && unlocked) host?.trashChanged();
   if (what === "inbox") {
     renderNavbar();
@@ -1328,9 +1331,10 @@ if (inTauri) {
 core.onDataChanged(async ({ namespaces = [], keys = {} } = {}) => {
   if (!unlocked) return;
   if (namespaces.includes("chronos")) host.activityChanged(keys.chronos);
-  for (const ns of namespaces) host.statisticsChanged(ns, keys[ns]);
+  for (const ns of namespaces) if (ns !== "hub") host.statisticsChanged(ns, keys[ns]);
   if (namespaces.includes("hub") && (!keys.hub?.length || keys.hub.some(key => !key.startsWith("app-reminders/")))) {
     await state.load();
+    host.statisticsChanged("hub", keys.hub);
     await loadCustomPhotos();
     applyTheme();
     await reloadApps();

@@ -440,7 +440,6 @@
   <div id="section-search" class="hidden" aria-live="polite"></div>
   <div id="section-settings" class="hidden"></div>
   <div id="section-plan" class="hidden"></div>
-  <details id="plan-report" class="stats-panel hidden"><summary>Итоги дневника</summary><div id="plan-report-body"></div></details>
   <div id="section-player" class="hidden"></div>
 </div>
 
@@ -3169,22 +3168,12 @@ function askWipe() {
 // ---------- значения ----------
 const visibleActs = () => db.plan.acts.filter(a => !a.hidden);
 const actById = id => db.plan.acts.find(a => a.id === id);
-const autoMin = d => Math.round((db.plan.timed[d] || 0) / 60);
-function actValue(a, d) {
-  const e = db.plan.days[d] || {};
-  if (a.auto === "cards") { const v = (e[a.id] || 0) + autoMin(d); return e[a.id] === undefined && !autoMin(d) ? undefined : Math.max(0, v); }
-  return e[a.id];
-}
-const dayFilled = d => (db.plan.days[d] && Object.keys(db.plan.days[d]).length > 0) || autoMin(d) > 0;
+const actValue = (id, d) => db.plan.days[d]?.[id];
 const planDayNum = d => db.plan.start ? daysBetween(db.plan.start, d) + 1 : null;
-const fmtHours = min => (Math.round(min / 6) / 10).toString().replace(".", ",") + " ч";
-const WD = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
 const WD_LONG = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"];
 const MONTHS_GEN = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
 const wdOf = d => new Date(d + "T12:00:00").getDay();
 const dayMonth = d => { const [, m, dd] = d.split("-"); return `${+dd} ${MONTHS_GEN[+m - 1]}`; };
-const weekStart = d => addDays(d, -((wdOf(d) + 6) % 7));
-const autoSince = () => Object.keys(db.plan.timed).filter(d => db.plan.timed[d] > 0).sort()[0] || null;
 function setVal(d, id, v) {
   const e = db.plan.days[d] || (db.plan.days[d] = {});
   if (v === undefined) delete e[id]; else e[id] = v;
@@ -3192,12 +3181,8 @@ function setVal(d, id, v) {
   if (!db.plan.start) db.plan.start = Object.keys(db.plan.days).sort()[0] || d;
   saveDB();
 }
-const cellText = (a, v) => v === undefined ? "—"
-  : a.type === "check" ? (v ? "✓" : "✗")
-  : a.type === "blocks" || a.type === "minutes" ? `${v} мин` : esc(v);
-
 // ---------- вкладка «План» ----------
-let planSel = null, planMode = "main", planShow = 14;
+let planSel = null, planMode = "main";
 function renderPlan() {
   const el = $("section-plan"), t = todayISO(), d = planSel || t;
   const settings = planMode === "settings", options = $("plan-options");
@@ -3209,13 +3194,13 @@ function renderPlan() {
     <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" data-plan-step="1" aria-label="Следующий день"${d >= t ? " disabled" : ""}><i data-icon="chevron-right"></i></button>
   </div>`;
   el.innerHTML = `<div class="plan-heading"><h2 class="hub-section-title">${settings ? "Дела и перенос" : "Дневник плана"}</h2>${controls}</div>${
-    settings ? planSettingsHTML() : planWeekCards(d, t) + planDayHTML(d, t) + planTableHTML(t)
+    settings ? planSettingsHTML() : planDayHTML(d, t)
   }`;
   window.HubUI?.icons(el);
 }
 function planDayHTML(d, t) {
   const n = planDayNum(d), isToday = d === t;
-  const rows = visibleActs().map(a => `<span class="pl-k">${esc(a.name)}</span><div class="pl-v">${actControlHTML(a, d)}</div>`).join("");
+  const rows = visibleActs().filter(a => a.type === "check" || a.type === "choice").map(a => `<span class="pl-k">${esc(a.name)}</span><div class="pl-v">${actControlHTML(a, d)}</div>`).join("");
   return `<section class="stats-panel pl-day">
     <div class="plan-day-heading">
       <h3 class="hub-section-title">${isToday ? "Сегодня" : WD_LONG[wdOf(d)] + ", " + dayMonth(d)}</h3>
@@ -3226,64 +3211,10 @@ function planDayHTML(d, t) {
   </section>`;
 }
 function actControlHTML(a, d) {
-  const v = actValue(a, d), key = `${a.id}|${d}`;
+  const v = actValue(a.id, d), key = `${a.id}|${d}`;
   if (a.type === "check")
-    return `<button class="chip${v ? " active" : ""}" data-pv-toggle="${key}">${v ? "✓ сделано" : "не сделано"}</button>`;
-  if (a.type === "minutes") {
-    const au = a.auto === "cards" ? autoMin(d) : 0, ses = db.plan.sessions[d] || 0;
-    return `<input type="number" class="pl-num" min="0" step="1" value="${v ?? ""}" placeholder="0" data-pv-min="${key}" aria-label="${esc(a.name)}, минут"> мин
-      <button class="btn btn-ghost btn-sm" data-pv-step="${key}|-${a.step || 10}">−${a.step || 10}</button>
-      <button class="btn btn-ghost btn-sm" data-pv-step="${key}|${a.step || 10}">+${a.step || 10}</button>
-      ${a.auto === "cards" ? `<span class="hint">${au ? `засечено ${au} мин в ${ses} ${plural(ses, ["сессии", "сессиях", "сессиях"])}` : "засекается в сессиях повторения"}</span>` : ""}`;
-  }
-  if (a.type === "blocks")
-    return `${d === todayISO() && !db.plan.timer ? `<button class="btn btn-primary btn-sm" data-timer-start="block">⏱ Блок ${db.plan.timerSettings.block} мин</button>` : ""}<input type="number" class="pl-num" min="0" step="5" value="${v ?? ""}" placeholder="0" data-pv-min="${key}" aria-label="${esc(a.name)}, минут"> мин
-      <button class="btn btn-sm on" data-pv-step="${key}|${a.blockMin || 50}">+ блок</button>
-      <button class="btn btn-ghost btn-sm" data-pv-step="${key}|-${a.blockMin || 50}">−</button>
-      <span class="hint">блок = ${a.blockMin || 50} мин</span>`;
-  return (a.options || []).map(o => `<button class="chip${v === o ? " active" : ""}" data-pv-choice="${key}|${esc(o)}">${esc(o)}</button>`).join(" ");
-}
-function weekSummary(ws, upto) {
-  const days = Array.from({ length: 7 }, (_, i) => addDays(ws, i)).filter(d => d <= upto);
-  return { days, filled: days.filter(dayFilled) };
-}
-function planWeekCards(d, t) {
-  const ws = weekStart(d), { days, filled } = weekSummary(ws, t);
-  const tile = (name, value, note = "") => `<div><dt>${esc(name)}</dt><dd>${esc(value)}</dd>${note ? `<small>${note}</small>` : ""}</div>`;
-  const acts = visibleActs().map(a => {
-    const values = days.map(day => actValue(a, day));
-    if (a.type === "minutes" || a.type === "blocks") {
-      const minutes = values.reduce((sum, value) => sum + (value || 0), 0);
-      return tile(a.name, `${minutes} мин`, minutes >= 60 ? fmtHours(minutes) : "");
-    }
-    const count = values.filter(value => value && value !== a.rest).length;
-    return tile(a.name, count, a.type === "choice" && a.rest ? "Тренировок" : "Дней с отметкой");
-  });
-  return `<section class="plan-week">
-    <div class="plan-heading"><h3 class="hub-section-title">Итоги недели</h3><span class="hub-muted">${fmtShort(ws)} – ${fmtShort(addDays(ws, 6))}</span></div>
-    <dl class="stats-summary">${tile("Дневник", `${filled.length} из ${days.length}`, "Дней заполнено")}${acts.join("")}</dl>
-  </section>`;
-}
-function planTableHTML(t) {
-  const all = Object.keys(db.plan.days).concat(Object.keys(db.plan.timed)).sort();
-  if (!all.length) return "";
-  const first = all[0], acts = visibleActs(), rows = [];
-  for (let i = 0; i < planShow; i++) {
-    const d = addDays(t, -i);
-    if (d < first) break;
-    const sel = (planSel || t) === d, n = planDayNum(d);
-    const label = `${WD[wdOf(d)]} ${fmtShort(d)}${n ? " · " + n : ""}`;
-    const dateButton = `<button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" data-plan-sel="${d}"${sel ? ' aria-current="date"' : ""}>${label}</button>`;
-    rows.push(dayFilled(d)
-      ? `<tr class="pl-row${sel ? " sel" : ""}" data-plan-sel="${d}"><td>${dateButton}</td>${acts.map(a => `<td>${cellText(a, actValue(a, d))}</td>`).join("")}</tr>`
-      : `<tr class="pl-row empty${sel ? " sel" : ""}" data-plan-sel="${d}"><td>${dateButton}</td><td colspan="${acts.length}">не заполнен — нажми, чтобы заполнить</td></tr>`);
-  }
-  const more = daysBetween(first, t) + 1 > planShow;
-  return `<section class="stats-panel"><h3 class="hub-section-title">История дневника</h3>
-    <div class="plan-history" tabindex="0" role="region" aria-label="Таблица дневника"><table class="pl-table">
-      <thead><tr><th>День</th>${acts.map(a => `<th>${esc(a.name)}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>
-    ${more ? '<div><button type="button" class="hub-btn hub-btn--quiet hub-btn--sm" data-plan-more="1">Показать ещё 14 дней</button></div>' : ""}
-  </section>`;
+    return `<button class="chip${v ? " active" : ""}" type="button" aria-pressed="${v === true}" data-pv-toggle="${key}">${v ? "Сделано" : "Не сделано"}</button>`;
+  return (a.options || []).map(o => `<button class="chip${v === o ? " active" : ""}" type="button" aria-pressed="${v === o}" data-pv-choice="${key}|${esc(o)}">${o === a.rest ? "Отдых" : esc(o)}</button>`).join(" ");
 }
 
 // ---------- перенос из Obsidian ----------
@@ -3362,9 +3293,7 @@ function planSettingsHTML() {
 
 // ---------- события плана ----------
 document.body.addEventListener("click", e => {
-  const row = e.target.closest("[data-plan-sel]");
   const b = e.target.closest("button");
-  if (row && !b) { planSel = row.dataset.planSel || null; render(); window.scrollTo(0, 0); return; }
   if (!b) return;
   const d = b.dataset;
   if (d.planStep) {
@@ -3377,17 +3306,11 @@ document.body.addEventListener("click", e => {
     return;
   }
   if (d.planSel !== undefined) { planSel = d.planSel || null; render(); window.scrollTo(0, 0); return; }
-  if (d.planMore) { planShow += 14; render(); return; }
   if (d.planMode) { planMode = d.planMode; render(); window.scrollTo(0, 0); return; }
   if (d.planExport) { exportPlanOnly(); return; }
   if (d.obImport) { importObsidian(($("ob-text") || {}).value || "", ($("ob-start") || {}).value || todayISO()); return; }
-  if (d.pvToggle) { const [id, day] = d.pvToggle.split("|"); setVal(day, id, !actValue(actById(id), day)); render(); return; }
-  if (d.pvChoice) { const [id, day, o] = d.pvChoice.split("|"); setVal(day, id, actValue(actById(id), day) === o ? undefined : o); render(); return; }
-  if (d.pvStep) {
-    const [id, day, st] = d.pvStep.split("|"), a = actById(id), raw = (db.plan.days[day] || {})[id] || 0;
-    const au = a.auto === "cards" ? autoMin(day) : 0;
-    setVal(day, id, Math.max(-au, raw + +st)); render(); return;
-  }
+  if (d.pvToggle) { const [id, day] = d.pvToggle.split("|"); setVal(day, id, !actValue(id, day)); render(); return; }
+  if (d.pvChoice) { const [id, day, o] = d.pvChoice.split("|"); setVal(day, id, actValue(id, day) === o ? undefined : o); render(); return; }
   if (d.paAdd) {
     const name = (($("pa-new") || {}).value || "").trim(), type = ($("pa-new-type") || {}).value;
     if (!name) return;
@@ -3409,11 +3332,6 @@ document.body.addEventListener("click", e => {
 });
 document.body.addEventListener("change", e => {
   const el = e.target, d = el.dataset;
-  if (d.pvMin) {
-    const [id, day] = d.pvMin.split("|"), a = actById(id), n = el.value === "" ? undefined : Math.max(0, Math.round(+el.value));
-    if (n !== undefined && !isFinite(n)) return;
-    setVal(day, id, n === undefined ? undefined : a.auto === "cards" ? n - autoMin(day) : n); render(); return;
-  }
   if (d.paName) { const a = actById(d.paName), v = el.value.trim(); if (v) { a.name = v; saveDB(); render(); } return; }
   if (d.paOpts) { const a = actById(d.paOpts); a.options = uniq(el.value.split(/[,;]/).map(x => x.trim()).filter(Boolean)); if (!a.options.includes(a.rest)) a.rest = ""; saveDB(); render(); return; }
   if (d.paRest) { actById(d.paRest).rest = el.value; saveDB(); render(); return; }
@@ -3421,106 +3339,6 @@ document.body.addEventListener("change", e => {
   if (d.paStep) { const n = +el.value; if (n >= 1 && n <= 120) { actById(d.paStep).step = n; saveDB(); } render(); return; }
 });
 
-// =====================================================================
-//  Статистика плана (блок на вкладке «Статистика»)
-// =====================================================================
-let planPeriod = "4w";
-function planRange(t) {
-  const all = Object.keys(db.plan.days).concat(Object.keys(db.plan.timed)).sort();
-  if (!all.length) return null;
-  const first = all[0];
-  const start = planPeriod === "4w" ? addDays(t, -27) : planPeriod === "3m" ? addDays(t, -89) : first;
-  return { start: start < first ? first : start, end: t };
-}
-const rangeDays = r => Array.from({ length: daysBetween(r.start, r.end) + 1 }, (_, i) => addDays(r.start, i));
-function planStatsHTML() {
-  const t = todayISO(), r = planRange(t);
-  const head = `<div class="section-title" style="margin-top:28px">План <span style="flex:1"></span>
-    <span class="seg" role="group" aria-label="Период">${[["4w", "4 недели"], ["3m", "3 месяца"], ["all", "всё время"]].map(([k, l]) =>
-      `<button data-pst="${k}" class="${planPeriod === k ? "active" : ""}">${l}</button>`).join("")}</span></div>`;
-  if (!r) return head + `<div class="empty">Дневник пока пуст — заполни день во вкладке «План».</div>`;
-  const days = rangeDays(r), blk = visibleActs().find(a => a.type === "blocks");
-  return head + weeksTableHTML(r, t) + (blk ? blocksChartHTML(blk, days, t) + weekdayChartHTML(blk, days) : "")
-    + sportHTML(days, t) + (blk ? blocksHeatHTML(blk, t) : "");
-}
-function weeksTableHTML(r, t) {
-  const acts = visibleActs(), since = autoSince(), weeks = [];
-  for (let ws = weekStart(r.end); ws >= weekStart(r.start); ws = addDays(ws, -7)) weeks.push(ws);
-  const head = acts.map(a => `<th>${esc(a.type === "choice" && a.rest ? "Тренировок" : a.name)}</th>`).join("");
-  const rows = weeks.map(ws => {
-    const w = weekSummary(ws, t), days = w.days.filter(d => d >= r.start);
-    const cells = acts.map(a => {
-      const vals = days.map(d => actValue(a, d));
-      if (a.type === "check") return `${vals.filter(Boolean).length} дн.`;
-      if (a.type === "minutes") return `${vals.reduce((s, v) => s + (v || 0), 0)} мин${since && since >= ws && since <= addDays(ws, 6) && a.auto ? `<sup title="С ${fmt(since)} карточки засекаются — время точнее прежних оценок">*</sup>` : ""}`;
-      if (a.type === "blocks") { const m = vals.reduce((s, v) => s + (v || 0), 0), f = days.filter(dayFilled).length;
-        return `${m} мин<span class="hint"> · ${fmtHours(m)} · ${f ? Math.round(m / f) + " мин" : "—"}/день</span>`; }
-      return a.rest ? `${vals.filter(v => v && v !== a.rest).length}` : `${vals.filter(Boolean).length}`;
-    }).join("</td><td>");
-    const f = days.filter(dayFilled).length;
-    return `<tr><td>${fmtShort(ws)}–${fmtShort(addDays(ws, 6))}${f < days.length ? `<span class="hint"> · ${f}/${days.length}</span>` : ""}</td><td>${cells}</td></tr>`;
-  }).join("");
-  return `<div class="card" style="overflow-x:auto"><div class="stat-title">Итоги по неделям</div>
-    <table class="pl-table"><thead><tr><th>Неделя</th>${head}</tr></thead><tbody>${rows}</tbody></table>
-    ${since ? `<div class="hint" style="margin-top:6px">* С ${fmt(since)} карточки засекаются в сессиях: время точнее прежних оценок и обычно меньше.</div>` : ""}</div>`;
-}
-// столбики — блоки за день, линия — среднее за 7 дней по заполненным дням
-function blocksChartHTML(a, days, t) {
-  const W = 700, H = 210, L = 34, R = 10, T = 14, B = 26, n = days.length;
-  const vals = days.map(d => dayFilled(d) ? (actValue(a, d) || 0) : null);
-  const max = Math.max(200, Math.ceil(Math.max(...vals.map(v => v || 0)) / 50) * 50), gstep = max > 400 ? 100 : 50;
-  const x = i => L + (i + 0.5) * (W - L - R) / n, y = v => T + (H - T - B) * (1 - v / max), bw = Math.max(2, (W - L - R) / n * 0.7);
-  const ma = vals.map((_, i) => { const w = vals.slice(Math.max(0, i - 6), i + 1).filter(v => v != null); return w.length ? w.reduce((s, v) => s + v, 0) / w.length : null; });
-  const grid = Array.from({ length: max / gstep + 1 }, (_, k) => k * gstep).map(v => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${v}</text>`).join("");
-  const bars = vals.map((v, i) => v == null ? `<rect x="${x(i) - bw / 2}" y="${y(0) - 2}" width="${bw}" height="2" fill="var(--warning)"><title>${fmt(days[i])}: не заполнен</title></rect>`
-    : `<rect x="${x(i) - bw / 2}" y="${y(v)}" width="${bw}" height="${y(0) - y(v)}" rx="2" fill="color-mix(in srgb, var(--accent) 40%, transparent)"><title>${WD[wdOf(days[i])]} ${fmt(days[i])}: ${v} мин</title></rect>`).join("");
-  const line = ma.map((v, i) => v == null ? "" : `${i && ma[i - 1] != null ? "L" : "M"}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join(" ");
-  const step = Math.ceil(n / 8);
-  const labels = days.map((d, i) => i % step === 0 || i === n - 1 ? `<text x="${x(i)}" y="${H - 8}" text-anchor="middle" font-size="11" fill="var(--muted)">${fmtShort(d)}</text>` : "").join("");
-  const last = ma.filter(v => v != null).pop();
-  return `<div class="card"><div class="stat-title">${esc(a.name)} по дням, минуты${last != null ? ` <span class="hint" style="font-weight:600">· сейчас в среднем ${Math.round(last)} мин в день</span>` : ""}</div>
-    <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Учебные блоки по дням в минутах и среднее за 7 дней">${grid}${bars}
-      <path d="${line}" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linejoin="round"/>${labels}</svg>
-    <div class="dleg" style="display:flex; gap:16px; margin-top:4px"><div><span class="dot-l" style="background:color-mix(in srgb, var(--accent) 40%, transparent)"></span>минут за день</div>
-      <div><span class="dot-l" style="background:var(--accent)"></span>среднее за 7 дней</div><div><span class="dot-l" style="background:var(--warning)"></span>не заполнен</div></div></div>`;
-}
-function weekdayChartHTML(a, days) {
-  const sums = Array(7).fill(0), cnt = Array(7).fill(0);
-  for (const d of days) if (dayFilled(d)) { const k = (wdOf(d) + 6) % 7; sums[k] += actValue(a, d) || 0; cnt[k]++; }
-  const avg = sums.map((s, k) => cnt[k] ? s / cnt[k] : 0), max = Math.max(1, ...avg);
-  const names = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
-  return `<div class="card"><div class="stat-title">В среднем по дням недели</div>
-    ${avg.map((v, k) => `<div class="barrow"><span class="bl" style="width:34px">${names[k]}</span><span class="bt"><span class="bf" style="width:${100 * v / max}%"></span></span>
-      <span class="bn" style="width:80px; white-space:nowrap">${cnt[k] ? `${Math.round(v)} мин` : "—"}</span></div>`).join("")}</div>`;
-}
-function sportHTML(days, t) {
-  return visibleActs().filter(a => a.type === "choice").map(a => {
-    const c = {};
-    for (const d of days) { const v = actValue(a, d); if (v) c[v] = (c[v] || 0) + 1; }
-    const opts = Object.keys(c).sort((x, y) => c[y] - c[x]), max = Math.max(1, ...Object.values(c));
-    let lastD = null;
-    if (a.rest) for (let d = t, i = 0; i < 3650; i++, d = addDays(d, -1)) { const v = actValue(a, d); if (v && v !== a.rest) { lastD = d; break; } if (d < (db.plan.start || d)) break; }
-    return `<div class="card"><div class="stat-title">${esc(a.name)}${a.rest && lastD ? ` <span class="hint" style="font-weight:600">· последняя тренировка ${fmtShort(lastD)} (${esc(actValue(a, lastD))}), ${daysBetween(lastD, t) ? daysBetween(lastD, t) + " " + plural(daysBetween(lastD, t), ["день", "дня", "дней"]) + " назад" : "сегодня"}</span>` : ""}</div>
-      ${opts.length ? opts.map(o => `<div class="barrow"><span class="bl" style="width:60px">${esc(o)}${o === a.rest ? " <span class='hint'>отдых</span>" : ""}</span><span class="bt"><span class="bf" style="width:${100 * c[o] / max}%; ${o === a.rest ? "background:var(--line)" : ""}"></span></span><span class="bn">${c[o]}</span></div>`).join("") : `<div class="hint">За период отметок нет.</div>`}</div>`;
-  }).join("");
-}
-function blocksHeatHTML(a, t) {
-  const weeks = 16, dow = (wdOf(t) + 6) % 7, end = addDays(t, 6 - dow), start = addDays(end, -(weeks * 7 - 1));
-  const col = m => m <= 0 ? "var(--line-soft)" : m <= 50 ? "color-mix(in srgb, var(--accent) 30%, transparent)" : m <= 100 ? "color-mix(in srgb, var(--accent) 55%, transparent)" : m <= 150 ? "color-mix(in srgb, var(--accent) 80%, transparent)" : "var(--accent)";
-  const first = Object.keys(db.plan.days).concat(Object.keys(db.plan.timed)).sort()[0] || t;
-  let cells = "";
-  for (let w = 0; w < weeks; w++) for (let r = 0; r < 7; r++) {
-    const d = addDays(start, w * 7 + r), b = actValue(a, d) || 0;
-    const fut = daysBetween(t, d) > 0 || d < first;   // до начала дневника — пусто, а не «не заполнен»
-    cells += `<div class="hmcell" style="background:${fut ? "transparent" : dayFilled(d) ? col(b) : "var(--bg)"}; ${!fut && !dayFilled(d) ? "outline:1px dashed var(--line); outline-offset:-1px;" : ""}" title="${fmt(d)}: ${dayFilled(d) ? b + " мин" : "не заполнен"}"></div>`;
-  }
-  return `<div class="card"><div class="stat-title">${esc(a.name)} за 16 недель</div><div class="hm">${cells}</div>
-    <div class="hint" style="margin-top:8px">Светлее — меньше минут, темнее — больше 150. Пунктир — день не заполнен.</div></div>`;
-}
-document.body.addEventListener("click", e => {
-  const b = e.target.closest("button[data-pst]");
-  if (b) { planPeriod = b.dataset.pst; render(); }
-});
 // ---------- копирование ----------
 async function copyText(text) {
   try { await navigator.clipboard.writeText(text); return true; }
@@ -3644,14 +3462,12 @@ function renderStatisticsScreen() {
     "section-search", "section-settings", "section-player"]) $(id).classList.add("hidden");
   $("statistics-header").classList.remove("hidden");
   $("section-plan").classList.toggle("hidden", !planner);
-  $("plan-report").classList.toggle("hidden", !planner);
   $("section-statistics-review").classList.toggle("hidden", planner);
   $("timerbar").classList.toggle("hidden", !planner || !db.plan.timer);
   document.body.classList.remove("wide");
   if (planner) {
     renderTimerBar();
     renderPlan();
-    if ($("plan-report").open) $("plan-report-body").innerHTML = planStatsHTML();
   } else renderStats();
 }
 function setStatisticsScreen(screen) {
@@ -3660,9 +3476,6 @@ function setStatisticsScreen(screen) {
   render();
   window.scrollTo(0, 0);
 }
-$("plan-report").addEventListener("toggle", () => {
-  if ($("plan-report").open && statisticsScreen === "planner") $("plan-report-body").innerHTML = planStatsHTML();
-});
 function render() {
   renderedDay = todayISO();
   if (statisticsScreen || activeTab !== "base" || searchActive()) {
@@ -3673,7 +3486,7 @@ function render() {
   $("repetition-page").classList.remove("hub-statistics");
   document.body.classList.remove("statistics-view");
   for (const id of ["repetition-header", "repetition-search", "repetition-tabs"]) $(id).classList.remove("hidden");
-  for (const id of ["statistics-header", "section-plan", "plan-report", "section-statistics-review"]) $(id).classList.add("hidden");
+  for (const id of ["statistics-header", "section-plan", "section-statistics-review"]) $(id).classList.add("hidden");
   // сетка «Базы» шире, чтобы влезли две колонки; страницы и повторение — узкие, текст читается короткими строками
   document.body.classList.toggle("wide", !searchActive() && activeTab === "base" && !editor && navTop().kind === "grid");
   renderHeader();
@@ -4529,6 +4342,11 @@ if (window.hub) {
 
   hub.apps?.onOpen(a => {
     if (a.open === "planner" || a.open === "review") {
+      if (a.open === "planner" && typeof a.date === "string" && a.date <= todayISO()) {
+        planSel = a.date === todayISO() ? null : a.date;
+        planMode = "main";
+        if (statisticsScreen === "planner") render();
+      }
       setStatisticsScreen(a.open);
       return;
     }

@@ -23,6 +23,7 @@ export const uid = () => Date.now().toString(36) + Math.random().toString(36).sl
 export const tagsOf = text => [...new Set((String(text).match(/(^|\s)#([\p{L}\p{N}_-]+)/gu) || []).map(t => t.trim().slice(1).toLowerCase()))];
 export const isCardConflict = c => c.ns === "hub" && c.key.startsWith("cards/");
 const attachmentKey = (id, index) => `inbox-files/${id}/${index}`;
+export const inboxMetricPrefix = "inbox-metrics/";
 
 function makeItem(text, { tags = [], source = null } = {}) {
   text = String(text || "").trim().slice(0, 4000);
@@ -39,6 +40,7 @@ export class HubState extends EventTarget {
     this.trashItems = [];   // те же ключи inbox/<id>, но с отметкой trashedAt
     this.trashChanges = new Set();
     this.deliveries = [];   // { id, appId, type, label, item, notBefore }
+    this.inboxMetrics = new Map();
     this.cards = {};        // приложение → карточка на «Сегодня»
     this.settings = { theme: "forest" };
     this.local = { autolock: 15 };   // настройки только этого устройства
@@ -53,10 +55,12 @@ export class HubState extends EventTarget {
     const { json, basis } = await core.dump(NS);
     this.revisions = new Map(Object.entries(basis || {}));
     this.items = []; this.trashItems = []; this.deliveries = []; this.cards = {}; this.conflicts = []; this.folders = []; this.themes = [];
+    this.inboxMetrics.clear();
     for (const [k, v] of Object.entries(json)) {
       if (!v) continue;
       if (k.startsWith("inbox/")) (v.trashedAt ? this.trashItems : this.items).push(v);
       else if (k.startsWith("deliveries/")) this.deliveries.push(v);
+      else if (k.startsWith(inboxMetricPrefix)) this.inboxMetrics.set(k, v);
       else if (k.startsWith("cards/")) this.cards[k.slice(6)] = v;
       else if (k.startsWith("conflicts/")) {
         const id = k.slice(10);
@@ -171,6 +175,10 @@ export class HubState extends EventTarget {
     else { delete next.trashedAt; delete next.snoozeUntil; }
     this.trashChanges.add(id);
     try {
+      if (!trashed) {
+        const key = `trash/${item.id}/${Date.parse(item.trashedAt)}`;
+        await this.saveInboxMetric(key, { itemId: item.id, capturedAt: item.created, trashedAt: item.trashedAt });
+      }
       await this.saveItem(next);
       this.items = this.items.filter(x => x.id !== id);
       this.trashItems = this.trashItems.filter(x => x.id !== id);
@@ -200,6 +208,7 @@ export class HubState extends EventTarget {
   /* доставки: элемент ушёл из корзины, но приложение его ещё не забрало */
   async deliver(item, target, delayMs) {
     const d = { id: uid(), appId: target.appId, type: target.type, label: target.label, item,
+                targetName: target.name || target.label, movedAt: new Date().toISOString(),
                 notBefore: new Date(Date.now() + delayMs).toISOString() };
     const key = `deliveries/${d.id}`;
     await this.save(key, d);
@@ -213,6 +222,24 @@ export class HubState extends EventTarget {
     this.changed("inbox");
     this.changed("deliveries");
     return d;
+  }
+  async saveInboxMetric(key, value) {
+    const fullKey = inboxMetricPrefix + key;
+    await this.save(fullKey, value);
+    if (value) this.inboxMetrics.set(fullKey, value);
+    else this.inboxMetrics.delete(fullKey);
+    this.changed("inbox-metrics");
+  }
+  async acceptDelivery(delivery) {
+    if (delivery.movedAt) await this.saveInboxMetric(`move/${delivery.id}`, {
+      itemId: delivery.item.id, capturedAt: delivery.item.created, movedAt: delivery.movedAt,
+      appId: delivery.appId, type: delivery.type, target: delivery.targetName,
+    });
+    await this.cancelDelivery(delivery.id);
+  }
+  async forgetMove(id) {
+    const key = `move/${id}`;
+    if (this.inboxMetrics.has(inboxMetricPrefix + key)) await this.saveInboxMetric(key, undefined);
   }
   async cancelDelivery(id) {
     const delivery = this.deliveries.find(d => d.id === id);

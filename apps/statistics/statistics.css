@@ -66,3 +66,15 @@ body { padding: clamp(14px, 3vw, 36px); }
   .stats-controls .period-nav { width: 100%; justify-content: space-between; }
   .category-records li { grid-template-columns: minmax(0, 1fr); }
 }
+
+.stats-block { margin-top: var(--space-3); min-width: 0; }
+.stats-block .hub-section-title { display: flex; align-items: center; gap: var(--space-2); }
+.stats-footnote { margin-block: var(--space-2); font-size: var(--font-size-sm); }
+.stats-overflow { max-width: 100%; overflow-x: auto; }
+.stats-overflow td small { display: block; color: var(--text-muted); }
+.stats-overflow td { min-width: var(--space-16); }
+.discarded { --swatch: var(--danger); }
+#category-chart { margin-top: var(--space-2); }
+#category-chart .chart-data { margin-top: var(--space-2); }
+#study-chart .chart-grid { margin-block: var(--space-2); }
+#study-chart .chart-bars, #study-chart .chart-axis { height: calc(var(--space-16) + var(--space-12)); }

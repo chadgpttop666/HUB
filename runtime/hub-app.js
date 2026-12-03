@@ -236,7 +236,7 @@
       initialScreen: boot.statisticsScreen || "",
       activity: function () { return call("stats.activity", {}); },
       report: function (first, after) { return call("stats.report", { first: first, after: after }); },
-      screen: function (open) { return call("stats.screen", { open: open }); }
+      screen: function (open, date) { return call("stats.screen", { open: open, date: date }); }
     },
     chronos: appId === "chronos" && boot.platform === "phone" ? {
       widget: function (timer) { return call("chronos.widget", { timer: timer }); }

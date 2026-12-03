@@ -136,7 +136,7 @@ function activityForDay(entries, date, now) {
     if (end <= start) return [];
     const first = minute(start), last = end === dayEnd ? 1440 : minute(end);
     return [{
-      factId: entry.id, title: entry.name, category: "personal", date,
+      factId: entry.id, title: entry.name, category: "personal", date, color: entry.color,
       time: hm(new Date(start)), endTime: end === dayEnd ? "24:00" : hm(new Date(end)),
       live: entry.endedAt === null && end < dayEnd,
       displayInterval: [first, Math.min(1440, Math.max(first + 1 / 60, last))],
@@ -210,4 +210,4 @@ function previewImport(text, events, allowedUpdates) {
   });
 }
 
-window.HubCalendar = Object.freeze({ normalize, validDate, occursOn, interval });
+window.HubCalendar = Object.freeze({ normalize, validDate, validColor, occursOn, interval });

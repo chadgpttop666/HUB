@@ -6,6 +6,7 @@ const prefix = "records/";
 const pinsKey = "settings/pinned";
 const records = new Map();
 const idPattern = /^[a-zA-Z0-9._-]{1,90}$/;
+const validColor = color => typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color);
 const dateFormat = new Intl.DateTimeFormat("ru", { day: "numeric", month: "long", year: "numeric" });
 const clock = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" });
 const esc = value => String(value).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -51,13 +52,15 @@ function showMessage(id, message) {
 }
 function normalize(raw, now = Date.now()) {
   const name = typeof raw?.name === "string" ? raw.name.trim() : "";
-  const { id, startedAt, endedAt, seriesId } = raw || {};
+  const { id, startedAt, endedAt, seriesId, color } = raw || {};
   if (typeof id !== "string" || !idPattern.test(id) || !name || name.length > 180) throw Error("Проверьте название занятия");
   if (!Number.isSafeInteger(startedAt) || startedAt <= 0 || startedAt > now) throw Error("Укажите время начала в прошлом");
   if (endedAt !== null && (!Number.isSafeInteger(endedAt) || endedAt <= startedAt || endedAt > now)) {
     throw Error("Время окончания должно быть позже начала и уже наступить");
   }
-  return { id, name, startedAt, endedAt, ...(typeof seriesId === "string" && idPattern.test(seriesId) ? { seriesId } : {}) };
+  return { id, name, startedAt, endedAt,
+    ...(typeof seriesId === "string" && idPattern.test(seriesId) ? { seriesId } : {}),
+    ...(validColor(color) ? { color: color.toLowerCase() } : {}) };
 }
 
 async function save(record) {
@@ -166,7 +169,7 @@ async function finish(record, now = Date.now()) {
 }
 async function begin(name, resume) {
   const now = Date.now(), previous = active();
-  const record = normalize({ id: newId(), name, startedAt: now, endedAt: null, seriesId: resume?.seriesId || resume?.id }, now);
+  const record = normalize({ id: newId(), name, startedAt: now, endedAt: null, seriesId: resume?.seriesId || resume?.id, color: resume?.color }, now);
   if (previous?.name === record.name) return;
   await finish(previous, now);
   await save(record);
@@ -293,6 +296,11 @@ function edit(record, mode) {
   form.elements.endedAt.value = localInput(finish);
   form.elements.endedAt.disabled = startOnly;
   $("record-end").hidden = startOnly;
+  $("record-color").hidden = startOnly;
+  const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
+  form.elements.customColor.checked = validColor(record?.color);
+  form.elements.color.disabled = !form.elements.customColor.checked;
+  form.elements.color.value = record?.color || (validColor(accent) ? accent : form.elements.color.defaultValue);
   $("delete").hidden = !record || !!mode;
   showMessage("record-error", "");
   $("record-dialog").showModal();
@@ -300,6 +308,11 @@ function edit(record, mode) {
 function verifyEditing() {
   if (editing && records.get(editing.id) !== editing) throw Error("Запись изменилась на другом устройстве. Откройте её снова");
 }
+$("record-form").elements.customColor.onchange = event => {
+  const input = $("record-form").elements.color;
+  input.disabled = !event.target.checked;
+  if (!input.disabled) input.focus();
+};
 $("record-form").onsubmit = event => {
   event.preventDefault();
   void run(async () => {
@@ -310,7 +323,9 @@ $("record-form").onsubmit = event => {
       (part.id === editing.seriesId || part.seriesId === editing.seriesId) && part.endedAt > startedAt)) {
       throw Error("Начало пересекается с предыдущим отрезком занятия");
     }
-    const record = normalize({ id: editing?.id ?? newId(), name: f.name.value, startedAt, endedAt: startOnly ? null : +new Date(f.endedAt.value), seriesId: editing?.seriesId });
+    const record = normalize({ id: editing?.id ?? newId(), name: f.name.value, startedAt,
+      endedAt: startOnly ? null : +new Date(f.endedAt.value), seriesId: editing?.seriesId,
+      color: startOnly ? editing?.color : f.customColor.checked ? f.color.value : undefined });
     await save(record);
     selected = dateKey(new Date(record.startedAt));
     $("record-dialog").close();
@@ -353,7 +368,7 @@ async function prepareImport(file) {
       const startedAt = Number(raw?.startedAt), endedAt = live ? null : Number(raw?.endedAt);
       if (raw?.deletedAt) { skipped++; return; }
       const id = raw?.id || `old-${startedAt}-${endedAt ?? "active"}`;
-      const entry = normalize({ id, name: raw?.name, startedAt, endedAt, seriesId: raw?.seriesId });
+      const entry = normalize({ id, name: raw?.name, startedAt, endedAt, seriesId: raw?.seriesId, color: raw?.color });
       if (records.has(id) || accepted.has(id)) { duplicates++; return; }
       accepted.set(id, entry);
     } catch { skipped++; }

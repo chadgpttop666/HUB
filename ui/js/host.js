@@ -233,7 +233,8 @@ export class AppHost {
   }
 
   statisticsChanged(id, keys) {
-    if (this.apps.get(id)?.source === "builtin" && this.apps.get("statistics")?.source === "builtin" && affectsStatistics(id, keys)) {
+    if ((id === "hub" || this.apps.get(id)?.source === "builtin")
+      && this.apps.get("statistics")?.source === "builtin" && affectsStatistics(id, keys)) {
       this.post("statistics", "stats.report-changed");
     }
   }
@@ -367,7 +368,11 @@ export class AppHost {
         return true;
       };
       const restored = await (frame ? this.enqueue(frame, undo) : undo());
-      if (restored) void this.refreshData(appId, [key]);
+      if (restored) {
+        await this.state.forgetMove(id);
+        this.statisticsChanged(appId, [key]);
+        void this.refreshData(appId, [key]);
+      }
       return restored;
     } finally {
       this.retracting.delete(id);
@@ -472,11 +477,11 @@ export class AppHost {
           if (!f.sent.has(expected) || !this.state.deliveries.some(d => d.id === expected && d.appId === id)) break;
           try {
             const delivery = this.state.deliveries.find(d => d.id === expected && d.appId === id);
-            if (p.ok === false) await this.state.restoreDeliveryItem(delivery.item);
-            await this.state.cancelDelivery(expected);
             if (p.ok === false) {
+              await this.state.restoreDeliveryItem(delivery.item);
+              await this.state.cancelDelivery(expected);
               this.toast(`«${this.name(id)}» не приняло элемент — он вернулся в корзину`, { tone: "warning", icon: "triangle-alert", timeout: 6000 });
-            }
+            } else await this.state.acceptDelivery(delivery);
           } finally { f.sent.delete(expected); }
           break;
         }
@@ -490,7 +495,7 @@ export class AppHost {
         case "stats.report": {
           active();
           if (id !== "statistics" || this.apps.get(id)?.source !== "builtin") throw new Error("Отчёт доступен встроенной Статистике");
-          const report = await statisticsReport(p.first, p.after, app => this.apps.get(app)?.source === "builtin");
+          const report = await statisticsReport(p.first, p.after, app => this.apps.get(app)?.source === "builtin", this.state);
           current();
           reply(report);
           break;
@@ -504,7 +509,8 @@ export class AppHost {
             id === "repetition" ? ["overview", "planner", "categories"] : [];
           if (!screens.includes(p.open) || ((p.open === "planner" || p.open === "review")
             && this.apps.get("repetition")?.source !== "builtin")) throw new Error("Такой экран недоступен");
-          this.onOpenApp("statistics", { open: p.open }, "app.open");
+          const date = p.open === "planner" && window.HubCalendar.validDate(p.date) ? p.date : undefined;
+          this.onOpenApp("statistics", { open: p.open, date }, "app.open");
           reply(true);
           break;
         }
@@ -523,7 +529,8 @@ export class AppHost {
               || typeof name !== "string" || !name.trim() || name.length > 180
               || !Number.isSafeInteger(startedAt) || startedAt <= 0
               || (endedAt !== null && (!Number.isSafeInteger(endedAt) || endedAt <= startedAt))) continue;
-            entries.push({ id, name, startedAt, endedAt });
+            const color = window.HubCalendar.validColor(record.color) ? record.color : undefined;
+            entries.push({ id, name, startedAt, endedAt, color });
           }
           reply(entries);
           break;
