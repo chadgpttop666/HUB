@@ -35,8 +35,9 @@ type signedFile struct {
 }
 
 type signingResult struct {
-	folder string
-	files  []signedFile
+	folder  string
+	version string
+	files   []signedFile
 }
 
 func readPrivateKey(path string, password []byte) (ed25519.PrivateKey, error) {
@@ -117,8 +118,11 @@ func signInstaller(file installer, key ed25519.PrivateKey) (signedFile, string, 
 
 	digest := fmt.Sprintf("%x", hash.Sum(nil))
 	version := match[1]
-	description := fmt.Sprintf("HUB-update-v1\n%s\n%s\n%d\n%s\n", version, name, size, digest)
-	return signedFile{name: name + ".sig", sha256: digest, signature: ed25519.Sign(key, []byte(description))}, version, nil
+	return signedFile{name: name + ".sig", sha256: digest, signature: ed25519.Sign(key, signedDescription(version, name, size, digest))}, version, nil
+}
+
+func signedDescription(version, name string, size int64, digest string) []byte {
+	return fmt.Appendf(nil, "HUB-update-v1\n%s\n%s\n%d\n%s\n", version, name, size, digest)
 }
 
 func missingSignatures(folder string, files []signedFile) ([]signedFile, error) {
@@ -235,5 +239,5 @@ func signRelease(keyPath string, password []byte, publicKey string, installers [
 	if err != nil {
 		return signingResult{}, err
 	}
-	return signingResult{folder: folder, files: files}, nil
+	return signingResult{folder: folder, version: version, files: files}, nil
 }

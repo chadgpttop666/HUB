@@ -22,7 +22,7 @@ jobs:
         with:
           go-version-file: tools/update-signer/go.mod
           cache-dependency-path: tools/update-signer/go.sum
-      - name: Проверить формат подписи и работу с ключами
+      - name: Проверить подпись, публикацию и хранение доступа GitHub
         run: go test ./...
       - name: Собрать приложение Windows x64
         run: |
@@ -47,4 +47,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:GITHUB_REF_NAME HUB-Update-Signer.exe --repo $env:GITHUB_REPOSITORY --verify-tag --latest=false --title "Подписчик релизов HUB" --notes "Приложение Windows x64 для подписи установщиков HUB существующим ключом Ed25519. Выберите готовые файлы выпуска и ключ PEM. Подписи сохраняются локально."
+          gh release create $env:GITHUB_REF_NAME HUB-Update-Signer.exe --repo $env:GITHUB_REPOSITORY --verify-tag --latest=false --title "Подписчик релизов HUB" --notes "Подписчик Windows x64 сохраняет подписи локально или отправляет обе подписи в GitHub и включает автообновление. Для публикации один раз задайте токен GitHub для репозитория HUB в самом приложении."

@@ -13,17 +13,26 @@ import (
 func main() {
 	var window *walk.MainWindow
 	var keyPath, password, publicKey, windowsPath, androidPath, outputPath *walk.LineEdit
-	var sign, openFolder *walk.PushButton
+	var sign, publish, access, openFolder, openRelease *walk.PushButton
 	var inputs *walk.Composite
 	var status *walk.TextEdit
 	var result signingResult
+	var releaseURL string
 
 	updateButtons := func() {
 		sign.SetEnabled(keyPath.Text() != "" && (windowsPath.Text() != "" || androidPath.Text() != ""))
+		publish.SetEnabled(releaseURL == "" && (len(result.files) == 2 || (keyPath.Text() != "" && windowsPath.Text() != "" && androidPath.Text() != "")))
+		if len(result.files) == 2 {
+			publish.SetText("Опубликовать подписи")
+		} else {
+			publish.SetText("Подписать и опубликовать")
+		}
 		openFolder.SetEnabled(result.folder != "")
+		openRelease.SetEnabled(releaseURL != "")
 	}
 	resetResult := func() {
 		result = signingResult{}
+		releaseURL = ""
 		status.SetText("Выберите ключ и хотя бы один установщик.")
 		updateButtons()
 	}
@@ -61,7 +70,23 @@ func main() {
 			resetResult()
 		}
 	}
-	startSigning := func() {
+	startSigning := func(online bool) {
+		var token string
+		if online {
+			var err error
+			token, err = loadGitHubToken()
+			if err != nil || token == "" {
+				editGitHubAccess(window)
+				token, err = loadGitHubToken()
+			}
+			if err != nil {
+				status.SetText(err.Error())
+				return
+			}
+			if token == "" {
+				return
+			}
+		}
 		var files []installer
 		if path := windowsPath.Text(); path != "" {
 			files = append(files, installer{path, "windows-x64-setup.exe"})
@@ -71,28 +96,62 @@ func main() {
 		}
 		key, secret, public, output := keyPath.Text(), []byte(password.Text()), publicKey.Text(), outputPath.Text()
 		password.SetText("")
-		result = signingResult{}
+		prepared := signingResult{}
+		if online && len(result.files) == 2 {
+			prepared = result
+		}
+		releaseURL = ""
 		inputs.SetEnabled(false)
 		sign.SetEnabled(false)
+		publish.SetEnabled(false)
+		access.SetEnabled(false)
 		openFolder.SetEnabled(false)
-		status.SetText("Проверяю ключ и подписываю установщики…")
+		openRelease.SetEnabled(false)
+		if prepared.folder == "" {
+			status.SetText("Проверяю ключ и подписываю установщики…")
+		}
 		go func() {
-			finished, err := signRelease(key, secret, public, files, output)
+			finished := prepared
+			var signErr, uploadErr error
+			var published string
+			if finished.folder == "" {
+				finished, signErr = signRelease(key, secret, public, files, output)
+			}
 			clear(secret)
+			if online && signErr == nil {
+				window.Synchronize(func() {
+					status.SetText("Сверяю установщики и загружаю подписи в GitHub…")
+				})
+				published, uploadErr = publishSignatures(token, finished)
+			}
 			window.Synchronize(func() {
 				result = finished
+				releaseURL = published
 				inputs.SetEnabled(true)
+				access.SetEnabled(true)
 				updateButtons()
-				if err != nil {
-					status.SetText("Подпись не создана. " + err.Error())
+				if signErr != nil {
+					status.SetText("Подпись не создана. " + signErr.Error())
 					return
 				}
-				lines := []string{"Подписи готовы. В релиз можно загрузить файлы .sig из этой папки."}
+				message := "Подписи готовы и сохранены в папке."
+				if uploadErr != nil {
+					message += " " + uploadErr.Error()
+				} else if published != "" {
+					message = "Обе подписи на GitHub. Релиз v" + result.version + " отмечен как Latest для автообновления."
+				}
+				lines := []string{message}
 				for _, file := range result.files {
 					lines = append(lines, "", file.name, "SHA-256 установщика: "+file.sha256)
 				}
 				status.SetText(strings.Join(lines, "\r\n"))
-				openFolder.SetFocus()
+				if published != "" {
+					openRelease.SetFocus()
+				} else if uploadErr != nil {
+					publish.SetFocus()
+				} else {
+					openFolder.SetFocus()
+				}
 			})
 		}()
 	}
@@ -100,13 +159,13 @@ func main() {
 	ui := d.MainWindow{
 		AssignTo: &window,
 		Title:    "Подпись релиза HUB",
-		Size:     d.Size{Width: 800, Height: 570},
-		MinSize:  d.Size{Width: 680, Height: 530},
+		Size:     d.Size{Width: 830, Height: 600},
+		MinSize:  d.Size{Width: 730, Height: 550},
 		Font:     d.Font{Family: "Segoe UI", PointSize: 10},
 		Layout:   d.VBox{Margins: d.Margins{Left: 24, Top: 20, Right: 24, Bottom: 20}, Spacing: 12},
 		Children: []d.Widget{
 			d.Label{Text: "Подпись релиза HUB", Font: d.Font{Family: "Segoe UI", PointSize: 20, Bold: true}},
-			d.Label{Text: "Выберите локальный ключ и готовые установщики. Подписчик работает без интернета."},
+			d.Label{Text: "Выберите локальный ключ и готовые установщики. Обе подписи можно сразу отправить в релиз GitHub."},
 			d.Composite{
 				AssignTo: &inputs,
 				Layout:   d.VBox{MarginsZero: true, Spacing: 8},
@@ -134,14 +193,20 @@ func main() {
 			d.Composite{
 				Layout: d.HBox{MarginsZero: true, Spacing: 8},
 				Children: []d.Widget{
-					d.PushButton{AssignTo: &sign, Text: "Подписать", OnClicked: startSigning},
-					d.PushButton{AssignTo: &openFolder, Text: "Открыть папку", OnClicked: func() {
-						if err := exec.Command("explorer.exe", result.folder).Start(); err != nil {
-							walk.MsgBox(window, "Папка подписей", fmt.Sprintf("%s\n\n%s", result.folder, err), walk.MsgBoxIconError)
-						}
-					}},
+					d.PushButton{AssignTo: &sign, Text: "Подписать локально", OnClicked: func() { startSigning(false) }},
+					d.PushButton{AssignTo: &publish, Text: "Подписать и опубликовать", OnClicked: func() { startSigning(true) }},
 					d.HSpacer{},
-				},
+					d.PushButton{AssignTo: &access, Text: "Доступ к GitHub…", OnClicked: func() { editGitHubAccess(window) }},
+				}},
+			d.Composite{Layout: d.HBox{MarginsZero: true, Spacing: 8}, Children: []d.Widget{
+				d.PushButton{AssignTo: &openFolder, Text: "Открыть папку", OnClicked: func() {
+					if err := exec.Command("explorer.exe", result.folder).Start(); err != nil {
+						walk.MsgBox(window, "Папка подписей", fmt.Sprintf("%s\n\n%s", result.folder, err), walk.MsgBoxIconError)
+					}
+				}},
+				d.PushButton{AssignTo: &openRelease, Text: "Открыть релиз", OnClicked: func() { openGitHubPage(window, releaseURL) }},
+				d.HSpacer{},
+			},
 			},
 			d.TextEdit{AssignTo: &status, ReadOnly: true, VScroll: true, MinSize: d.Size{Height: 116}, StretchFactor: 1},
 		},
