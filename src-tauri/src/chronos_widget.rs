@@ -37,7 +37,22 @@ pub async fn chronos_widget_set(app: AppHandle, timer: Option<Timer>) -> Result<
 
 #[tauri::command]
 pub async fn chronos_widget_take_open(app: AppHandle) -> Result<bool, String> {
-    let request: Request = app.state::<Widget>().0.run_mobile_plugin_async("takeOpenRequest", ())
+    take_open(app, "takeOpenRequest").await
+}
+
+#[tauri::command]
+pub async fn inbox_widget_take_open(app: AppHandle) -> Result<bool, String> {
+    take_open(app, "takeCaptureOpenRequest").await
+}
+
+#[tauri::command]
+pub async fn inbox_widget_show_keyboard(app: AppHandle) -> Result<(), String> {
+    app.state::<Widget>().0.run_mobile_plugin_async("showCaptureKeyboard", ())
+        .await.map_err(|error| error.to_string())
+}
+
+async fn take_open(app: AppHandle, method: &str) -> Result<bool, String> {
+    let request: Request = app.state::<Widget>().0.run_mobile_plugin_async(method, ())
         .await.map_err(|error| error.to_string())?;
     Ok(request.open)
 }

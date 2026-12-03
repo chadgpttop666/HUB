@@ -88,10 +88,17 @@
       <p class="hub-muted stats-footnote">Учёт перемещений начался в версии 0.1.23. Для ранних периодов доступна часть данных.</p>
     </section>
     <section class="stats-panel stats-block" aria-labelledby="diary-heading">
-      <h2 class="hub-section-title" id="diary-heading">История дневника</h2>
+      <div class="stats-heading">
+        <h2 class="hub-section-title" id="diary-heading">История дневника</h2>
+        <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" data-screen="diary-settings"><i data-icon="settings"></i> Дела и перенос</button>
+      </div>
       <dl class="stats-summary" id="diary-summary"></dl>
       <div id="study-chart"></div>
       <div class="stats-overflow" id="diary-history" tabindex="0" role="region" aria-label="Таблица дневника"></div>
+      <div class="diary-history-footer">
+        <button type="button" class="hub-btn hub-btn--sm" id="diary-more">Показать ещё 14 дней</button>
+        <p id="diary-status" class="hub-hint" role="status" hidden></p>
+      </div>
     </section>
   </div>
 

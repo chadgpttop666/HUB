@@ -37,7 +37,7 @@ class HubActivity : TauriActivity() {
     }
 
     override fun onNewIntent(intent: Intent) {
-        if (intent.action == OPEN_CHRONOS_WIDGET) setIntent(intent)
+        if (intent.action == OPEN_CHRONOS_WIDGET || intent.action == OPEN_INBOX_WIDGET) setIntent(intent)
         super.onNewIntent(intent)
     }
 

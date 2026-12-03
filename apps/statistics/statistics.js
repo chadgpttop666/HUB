@@ -6,32 +6,20 @@ const dateFormat = new Intl.DateTimeFormat("ru", { day: "numeric", month: "long"
 const shortDate = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short" });
 const weekdayName = new Intl.DateTimeFormat("ru", { weekday: "long" });
 const sessionCount = new Intl.PluralRules("ru");
-const nameEncoder = new TextEncoder();
 const esc = value => String(value).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const pad = n => String(n).padStart(2, "0");
 const dateKey = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const startOfDay = date => new Date(date + "T00:00");
 const nextDate = (date, offset) => { const out = new Date(date); out.setDate(out.getDate() + offset); return out; };
 const minute = 60000;
-const unassigned = "unassigned";
-const namedAssignments = "activity-categories/";
-const legacyAssignments = "assignments/";
+const { unassigned, namedAssignments, legacyAssignments, activityName, activityKey, activityCategories, duration, diaryDays } = window.HubStatisticsModel;
 const calendarCategories = { study: "Учёба", work: "Работа", personal: "Личное" };
 const colors = ["var(--accent)", "var(--success)", "color-mix(in srgb, var(--accent) 45%, var(--success))", "var(--warning)", "var(--danger)"];
 let selected = dateKey(new Date()), period = "week", screen = "overview", distribution = "activity";
 let records = [], report = null, reportPeriod = "", activityDirty = true, dataDirty = true, loading = false;
 let visibleRecords = [], visibleActivities = [], categories = new Map(), customKeys = [], filter = "all", limit = 30;
 let visibleDays = [];
-const activityName = name => name.trim().replace(/\s+/g, " ").normalize("NFC");
-const isStudy = name => /^(учусь|уч[её]ба|уч[её]бный блок|уч[её]бные блоки|занимаюсь уч[её]бой)$/iu.test(name);
-
-function duration(ms) {
-  const minutes = Math.floor(ms / minute);
-  if (minutes < 1) return ms > 0 ? "< 1 мин" : "0 мин";
-  const hours = Math.floor(minutes / 60);
-  return hours ? `${hours} ч${minutes % 60 ? ` ${minutes % 60} мин` : ""}` : `${minutes} мин`;
-}
-
+let olderHistory = [], historyCursor = "", historyLoading = false, historyDone = false, historyRequest = 0;
 function range() {
   let start = startOfDay(selected);
   if (period === "month") start.setDate(1);
@@ -40,37 +28,6 @@ function range() {
   if (period === "month") after.setMonth(after.getMonth() + 1);
   else after.setDate(after.getDate() + (period === "week" ? 7 : 1));
   return { start, after, key: dateKey(start) + "/" + dateKey(after) };
-}
-
-function activityKey(name) {
-  // Короткое имя файла и на ПК, и на телефоне. В значении хранится само название.
-  let hash = 0xcbf29ce484222325n;
-  for (const byte of nameEncoder.encode(name)) {
-    hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
-  }
-  return namedAssignments + hash.toString(16);
-}
-
-function activityCategories() {
-  const legacy = new Map();
-  for (const { id, name, startedAt } of records) {
-    const category = hub.data.peek(legacyAssignments + id);
-    if (!categories.has(category)) continue;
-    const label = activityName(name);
-    const previous = legacy.get(label);
-    if (!previous || startedAt > previous.startedAt || (startedAt === previous.startedAt && id > previous.id)) {
-      legacy.set(label, { category, startedAt, id });
-    }
-  }
-  const lookup = new Map();
-  return name => {
-    if (!lookup.has(name)) {
-      const saved = hub.data.peek(activityKey(name));
-      const id = saved && Object.hasOwn(saved, name) ? saved[name] : legacy.get(name)?.category || (isStudy(name) ? "blocks" : unassigned);
-      lookup.set(name, categories.has(id) ? id : unassigned);
-    }
-    return lookup.get(name);
-  };
 }
 
 function categoryOptions(all = false) {
@@ -107,7 +64,7 @@ function makeDays({ start, after }, plans, reviews) {
   }
   for (const plan of plans) days.get(plan.date).plan += (plan.minutes || 0) * minute;
   for (const review of reviews) days.get(review.date).answers = review.answers;
-  const now = Date.now(), categoryFor = activityCategories(), activities = new Map();
+  const now = Date.now(), categoryFor = activityCategories(records, categories, key => hub.data.peek(key)), activities = new Map();
   visibleRecords = [];
   for (const record of records) {
     const from = Math.max(record.startedAt, +start);
@@ -181,20 +138,20 @@ function categoryDistribution() {
   return [...groups].sort((a, b) => b[1] - a[1]);
 }
 
-function renderCategoryChart(distributed, total) {
+function renderDistributionChart(entries, total, details = "") {
   if (!total) return '<p class="hub-muted">Нет записанного времени за этот период.</p>';
   let from = 0;
-  const segments = distributed.map(([id, ms]) => {
+  const segments = entries.map(({ ms, color }) => {
     const to = from + 100 * ms / total;
-    const segment = `${categoryColor(id)} ${from}% ${Math.min(100, to)}%`;
+    const segment = `${color} ${from}% ${Math.min(100, to)}%`;
     from = to;
     return segment;
   });
-  const rows = distributed.map(([id, ms]) => `<li class="stat-line"><span><i class="swatch" style="--swatch:${categoryColor(id)}"></i>${
-    esc(categories.get(id) || "Без категории")
-  }</span><b>${esc(duration(ms))} · ${Math.round(100 * ms / total)}%</b></li>`);
+  const rows = entries.map(({ name, color, ms, count }) => `<li class="stat-line"><span><i class="swatch" style="--swatch:${color}"></i>${
+    esc(name)
+  }</span><b>${esc(duration(ms))} · ${Math.round(100 * ms / total)}%${count ? ` · ${esc(count)}` : ""}</b></li>`);
   return `<div class="donut" style="--segments:conic-gradient(${segments.join(",")})" aria-hidden="true"><b>Хронос</b></div>
-    <ul class="category-legend">${rows.join("")}</ul>`;
+    <ul class="category-legend">${rows.join("")}</ul>${details}`;
 }
 
 function barList(entries, max) {
@@ -206,16 +163,19 @@ function barList(entries, max) {
 function renderDistribution(total) {
   $("distribution-title").textContent = distribution === "activity" ? "Время по делам" : "Время по категориям";
   if (distribution === "category") {
-    $("category-chart").innerHTML = renderCategoryChart(categoryDistribution(), total);
+    const entries = categoryDistribution().map(([id, ms]) => ({ name: categories.get(id) || "Без категории", ms, color: categoryColor(id) }));
+    $("category-chart").innerHTML = renderDistributionChart(entries, total);
     return;
   }
   const entries = [...visibleActivities].sort((a, b) => b.ms - a.ms || a.name.localeCompare(b.name, "ru"));
-  const list = rows => barList(rows.map(({ name, ms, sessions }) => ({
-    name, value: ms, label: `${duration(ms)} · ${H.plural(sessions, ["запись", "записи", "записей"])}`,
-  })), total);
-  $("category-chart").innerHTML = total ? list(entries.slice(0, 8)) + (entries.length > 8
-    ? `<details class="chart-data"><summary>Ещё ${H.plural(entries.length - 8, ["дело", "дела", "дел"])}</summary>${list(entries.slice(8))}</details>` : "")
-    : '<p class="hub-muted">Нет записанного времени за этот период.</p>';
+  const count = sessions => H.plural(sessions, ["запись", "записи", "записей"]);
+  const shown = entries.slice(0, colors.length).map((entry, i) => ({ ...entry, color: colors[i], count: count(entry.sessions) }));
+  const other = entries.slice(shown.length);
+  if (other.length) shown.push({ name: "Остальные дела", color: "var(--text-muted)", ms: other.reduce((sum, entry) => sum + entry.ms, 0) });
+  const details = other.length ? `<details class="chart-data"><summary>Ещё ${H.plural(other.length, ["дело", "дела", "дел"])}</summary>${
+    barList(other.map(({ name, ms, sessions }) => ({ name, value: ms, label: `${duration(ms)} · ${count(sessions)}` })), total)
+  }</details>` : "";
+  $("category-chart").innerHTML = renderDistributionChart(shown, total, details);
 }
 
 function renderRhythm(days, total) {
@@ -251,25 +211,6 @@ function renderInbox(inbox) {
   })), totals[1]) : '<p class="hub-muted">За этот период принятых перемещений нет.</p>';
 }
 
-function diaryDays(days, diary, columns) {
-  const entries = new Map(diary.map(entry => [`${entry.date}/${entry.id}`, entry]));
-  return days.filter(day => day.start <= Date.now()).map(day => {
-    const cells = columns.map(column => {
-      const entry = entries.get(`${day.date}/${column.id}`);
-      const tracked = column.type === "blocks" && day.tracked.get(column.id);
-      if (tracked) return { text: duration(tracked), source: "Хронос", ms: tracked, active: true };
-      if (!entry) return { text: "—", ms: 0 };
-      if (entry.type === "blocks" || entry.type === "minutes") return {
-        text: duration(entry.minutes * minute), ms: entry.minutes * minute, source: entry.type === "blocks" ? "Дневник" : "",
-      };
-      if (entry.type === "check") return { text: entry.value ? "Да" : "Нет", active: entry.value };
-      return { text: entry.value === column.rest ? "Отдых" : entry.value, active: entry.value !== column.rest };
-    });
-    const study = cells.reduce((sum, cell, i) => sum + (columns[i].type === "blocks" ? cell.ms || 0 : 0), 0);
-    return { ...day, cells, study };
-  });
-}
-
 function renderDiary(days, diary, columns) {
   const history = diaryDays(days, diary, columns);
   const filled = history.filter(day => day.cells.some(cell => cell.text !== "—")).length;
@@ -295,12 +236,57 @@ function renderDiary(days, diary, columns) {
       ${barChart(history, [["Учёба", "actual", "study"]], duration, timeStep)}</div>
     ${history.length > 1 ? `<div><h3 class="hub-section-title">Среднее время учёбы по дням недели</h3>
       ${barList(averages, Math.max(...averages.map(day => day.value)))}</div>` : ""}</div>` : "";
+  renderDiaryTable([...history].reverse().concat(olderHistory), columns);
+}
+
+function renderDiaryTable(history, columns) {
   $("diary-history").innerHTML = history.length ? `<table class="stats-table"><thead><tr><th scope="col">День</th>${
     columns.map(column => `<th scope="col">${esc(column.name)}</th>`).join("")
-  }</tr></thead><tbody>${[...history].reverse().map(day => `<tr><th scope="row">
-    <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" data-diary-date="${day.date}">${shortDate.format(day.start)}</button></th>${
+  }</tr></thead><tbody>${history.map(day => `<tr><th scope="row">
+    <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" data-diary-date="${day.date}">${dateFormat.format(day.start)}</button></th>${
     day.cells.map(cell => `<td>${esc(cell.text)}${cell.source ? `<small>${cell.source}</small>` : ""}</td>`).join("")
   }</tr>`).join("")}</tbody></table>` : '<p class="hub-muted">За этот период записей пока нет.</p>';
+}
+
+function resetDiaryHistory() {
+  historyRequest++;
+  olderHistory = [];
+  historyCursor = "";
+  historyLoading = historyDone = false;
+  $("diary-status").hidden = true;
+}
+
+async function loadOlderDiary() {
+  if (historyLoading || historyDone) return;
+  const after = historyCursor || dateKey(range().start);
+  const first = dateKey(nextDate(startOfDay(after), -14));
+  if (first < "2000-01-01") return;
+  const request = ++historyRequest;
+  historyLoading = true;
+  $("diary-more").disabled = true;
+  $("diary-status").hidden = true;
+  try {
+    const page = await hub.stats.diary(first, after);
+    if (historyRequest !== request) return;
+    if (page.oldest && page.oldest < after) {
+      olderHistory.push(...page.days.filter(day => day.date >= page.oldest).reverse());
+      historyCursor = first;
+    }
+    historyDone = !page.oldest || page.oldest >= first;
+    if (historyDone) {
+      $("diary-status").textContent = "Начало истории";
+      $("diary-status").hidden = false;
+    }
+  } catch (error) {
+    if (historyRequest !== request) return;
+    $("diary-status").textContent = error.message || "Не удалось загрузить дни. Повторите ещё раз.";
+    $("diary-status").hidden = false;
+  } finally {
+    if (historyRequest === request) {
+      historyLoading = false;
+      render();
+    }
+  }
 }
 
 function renderOverview(days, plans, reviews, diary, diaryColumns, inbox) {
@@ -368,6 +354,8 @@ function render() {
   visibleDays = days;
   $("stats-overview").hidden = screen !== "overview" || (!report && !records.length && loading);
   $("stats-categories").hidden = screen !== "categories";
+  $("diary-more").disabled = !current || historyLoading;
+  $("diary-more").hidden = historyDone;
   if (screen === "overview") renderOverview(days, plans, reviews, diary, diaryColumns, inbox);
   else renderCategoryScreen(diary);
 }
@@ -406,6 +394,7 @@ async function refresh() {
 }
 
 function changePeriod() {
+  resetDiaryHistory();
   limit = 30;
   dataDirty = true;
   void refresh();
@@ -449,6 +438,7 @@ for (const button of document.querySelectorAll("[data-distribution]")) button.on
   document.querySelectorAll("[data-distribution]").forEach(el => el.setAttribute("aria-pressed", String(el === button)));
   renderDistribution(visibleActivities.reduce((sum, item) => sum + item.ms, 0));
 };
+$("diary-more").onclick = () => { void loadOlderDiary(); };
 $("diary-history").onclick = event => {
   const date = event.target.closest("[data-diary-date]")?.dataset.diaryDate;
   if (date) hub.stats.screen("planner", date).catch(showError);
@@ -456,7 +446,7 @@ $("diary-history").onclick = event => {
 
 for (const button of document.querySelectorAll("[data-screen]")) button.onclick = () => {
   const value = button.dataset.screen;
-  if (value !== "planner") showScreen(value);
+  if (value === "overview" || value === "categories") showScreen(value);
   hub.stats.screen(value).catch(showError);
 };
 $("review-details").onclick = () => hub.stats.screen("review").catch(showError);
@@ -598,8 +588,8 @@ $("export-form").onsubmit = e => {
   $("export-dialog").close();
 };
 
-hub.on("stats.activity-changed", () => { activityDirty = true; void refresh(); });
-hub.on("stats.report-changed", () => { dataDirty = true; void refresh(); });
+hub.on("stats.activity-changed", () => { resetDiaryHistory(); activityDirty = true; void refresh(); });
+hub.on("stats.report-changed", () => { resetDiaryHistory(); dataDirty = true; void refresh(); });
 hub.on("app.visibility", visible => { if (visible) { render(); void refresh(); } });
 hub.data.watch("categories/", () => { void loadCategories().then(render).catch(showError); });
 hub.data.watch(legacyAssignments, render);

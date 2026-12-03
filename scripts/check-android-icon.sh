@@ -36,3 +36,7 @@ for alias in MainActivity:hub_launcher OrbitLauncher:hub_launcher_orbit; do
   fi
 done
 echo "В APK оба переключаемых значка Хаба открывают главное окно"
+test -n "$(resource_id xml/hub_inbox_widget_info)"
+test -n "$(resource_id layout/hub_inbox_widget)"
+grep -Fq 'local.hub.mobile.InboxWidget' <<< "$manifest"
+echo "В APK зарегистрирован виджет Корзины"

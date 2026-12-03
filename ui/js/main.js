@@ -251,8 +251,8 @@ function openApp(id, action, event) {
   if (!host.apps.has(id)) return;
   recentApps.splice(0, recentApps.length, id, ...recentApps.filter(x => x !== id).slice(0, 5));
   closeSnoozeMenu();
-  const screen = id === "statistics" && ["planner", "review", "categories"].includes(action?.open) ? action.open : null;
-  const repeatScreen = ["planner", "review"].includes(screen) && host.apps.get("repetition")?.source === "builtin"
+  const screen = id === "statistics" && ["planner", "review", "categories", "diary-settings"].includes(action?.open) ? action.open : null;
+  const repeatScreen = ["planner", "review", "diary-settings"].includes(screen) && host.apps.get("repetition")?.source === "builtin"
     && host.apps.get(id)?.source === "builtin";
   const target = repeatScreen ? "repetition" : id;
   view = { name: "app", app: id, screen };
@@ -1288,6 +1288,7 @@ async function lockNow() {
   }
   html.dataset.view = "none"; renderNavbar();
   closeSnoozeMenu();
+  captureDialog?.querySelector("form").reset();
   document.querySelectorAll("dialog").forEach(d => d.close());
   if (host) host.reset();
   core.driveCancel().catch(() => {});
@@ -1355,17 +1356,55 @@ core.onDataChanged(async ({ namespaces = [], keys = {} } = {}) => {
 
 /* ───────── запуск ───────── */
 let platform = "pc", wired = false;
-let checkingWidget = false;
-async function openChronosFromWidget() {
-  if (!inTauri || platform !== "phone" || !unlocked || checkingWidget || !host?.apps.has("chronos")) return;
+let checkingWidget = false, widgetsReady = false, captureDialog;
+function showWidgetCapture() {
+  if (!captureDialog) {
+    captureDialog = $("#widget-capture-template").content.firstElementChild.cloneNode(true);
+    document.body.append(captureDialog);
+    const form = captureDialog.querySelector("form"), input = form.elements.text;
+    const alert = form.querySelector("[role=alert]");
+    const send = form.querySelector("[type=submit]");
+    const cancel = form.querySelector("[data-widget-cancel]");
+    cancel.onclick = () => captureDialog.close();
+    captureDialog.oncancel = event => { if (send.disabled) event.preventDefault(); };
+    captureDialog.onclose = () => { alert.hidden = true; };
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const text = input.value.trim();
+      if (!text || send.disabled) return;
+      input.readOnly = send.disabled = cancel.disabled = true;
+      alert.hidden = true;
+      try {
+        const result = await core.quickCapture(text, []);
+        input.value = "";
+        captureDialog.close();
+        toast(result?.status === "sealed" ? "Мысль сохранена и появится в Корзине после входа" : "Мысль в Корзине", { icon: "check" });
+      } catch (error) {
+        alert.textContent = error.message || String(error);
+        alert.hidden = false;
+        input.focus();
+      } finally { input.readOnly = send.disabled = cancel.disabled = false; }
+    };
+  }
+  if (!captureDialog.open) captureDialog.showModal();
+  captureDialog.querySelector("input").focus();
+}
+
+async function openFromWidget() {
+  if (!inTauri || platform !== "phone" || !widgetsReady || checkingWidget) return;
   checkingWidget = true;
   try {
-    if (await core.chronosWidgetTakeOpen() && unlocked) openApp("chronos", { open: "quick" }, "app.open");
+    if (await core.inboxWidgetTakeOpen()) {
+      showWidgetCapture();
+      await core.inboxWidgetShowKeyboard();
+    } else if (unlocked && host?.apps.has("chronos") && await core.chronosWidgetTakeOpen() && unlocked) {
+      openApp("chronos", { open: "quick" }, "app.open");
+    }
   } catch { /* виджет доступен в Android */ }
   finally { checkingWidget = false; }
 }
-window.addEventListener("focus", openChronosFromWidget);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) void openChronosFromWidget(); });
+window.addEventListener("focus", openFromWidget);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) void openFromWidget(); });
 async function start() {
   watchSecrets();
   core.onHotkey(handleHotkey);
@@ -1384,7 +1423,12 @@ async function start() {
   restoreLauncherBrand(platform);
   window.__hubShell = { state, core, go, openApp, lockNow, get host() { return host; }, get unlocked() { return unlocked; } };   // для тестов и отладки
   if (!st.setupDone) await runSetup(st);
-  else if (!st.unlocked) await runLock();
+  else if (!st.unlocked) {
+    const unlock = runLock();
+    widgetsReady = true;
+    void openFromWidget();
+    await unlock;
+  }
   await enterHub();
 }
 
@@ -1430,7 +1474,8 @@ async function enterHub() {
   phoneCapture();
   document.querySelector(".hub-backdrop").setAttribute("data-scene", "open");
   go("today");
-  void openChronosFromWidget();
+  widgetsReady = true;
+  void openFromWidget();
 }
 start().catch(e => {
   console.error(e);

@@ -1330,6 +1330,8 @@ await test("Хронос: импорт без дублей, таймер, ста
     await cal.locator("#day-list [data-activity=history]").click();
     await app.locator("#record-dialog[open]").waitFor();
     eq(await app.locator('[name="name"]').inputValue(), "Исправлено с телефона");
+    const colorControl = app.getByRole("checkbox", { name: "Свой цвет в календаре" });
+    assert(await colorControl.evaluate(el => el.getBoundingClientRect().width <= 24), "чекбокс цвета не растягивается");
     await chronos.screenshot({ path: join(out, "19-chronos-mobile.png"), animations: "disabled" });
     await app.locator('[name="name"]').fill("Чтение вечером");
     await app.getByRole("checkbox", { name: "Свой цвет в календаре" }).check();
@@ -1428,7 +1430,7 @@ await test("Статистика: дела, Корзина, автоматиче
       const day = Date.parse("2026-12-02") / 86400000;
       await core.set("repetition", "localstorage/tb-log", [[day, "q1", 1, 0], [day, "q2", 0, 0]]);
       await core.set("repetition", "localstorage/tb-meta", { legacyByDay: { "2026-11-30": 3 } });
-      await core.set("repetition", "localstorage/tb-plan", { seeded: true, days: { "2026-12-02": { blocks: 50 } } });
+      await core.set("repetition", "localstorage/tb-plan", { seeded: true, days: { "2026-12-02": { blocks: 50 }, "2026-11-20": { blocks: 34 } } });
       await host.refreshData("repetition", ["localstorage/tb-log", "localstorage/tb-meta", "localstorage/tb-plan"]);
       const note = state.add("Текст заметки");
       const trash = state.add("Текст для мусора");
@@ -1449,6 +1451,7 @@ await test("Статистика: дела, Корзина, автоматиче
     assert((await stats.locator("#stats-reviews-info").innerText()).includes("50%"));
     await stats.getByRole("heading", { name: "Время по делам" }).waitFor();
     await stats.locator("#category-chart").getByText("Учусь", { exact: true }).waitFor();
+    assert(await stats.locator("#category-chart .donut").isVisible(), "для дел есть круговая диаграмма");
     await stats.getByRole("button", { name: "По категориям" }).click();
     await stats.locator("#category-chart").getByText("Учебные блоки", { exact: true }).waitFor();
     await stats.getByRole("button", { name: "По делам" }).click();
@@ -1457,6 +1460,10 @@ await test("Статистика: дела, Корзина, автоматиче
     const historyDay = stats.locator("#diary-history tr").filter({ has: stats.locator('[data-diary-date="2026-12-02"]') });
     await historyDay.getByText("1 ч 15 мин", { exact: false }).waitFor();
     eq(await historyDay.getByText("Хронос", { exact: true }).count(), 1);
+    await stats.getByRole("button", { name: "Показать ещё 14 дней" }).click();
+    const olderDiary = stats.locator("#diary-history tr").filter({ has: stats.locator('[data-diary-date="2026-11-20"]') });
+    await olderDiary.getByText("34 мин", { exact: false }).waitFor();
+    eq(await stats.locator("#stats-total").innerText(), "2 ч 5 мин", "подгрузка дневника не меняет период отчёта");
     await overview.screenshot({ path: join(out, "21-statistics-overview.png"), animations: "disabled" });
 
     await stats.getByRole("button", { name: "Категории", exact: true }).click();
@@ -1512,7 +1519,9 @@ await test("Статистика: дела, Корзина, автоматиче
     const repetition = overview.frameLocator("iframe[data-app=repetition]");
     await repetition.getByRole("heading", { name: "Дневник плана", exact: true }).waitFor();
     await repetition.locator(".plan-date-nav time[datetime='2026-12-01']").waitFor();
-    assert(!await repetition.getByText("История дневника", { exact: true }).isVisible(), "история перенесена в обзор");
+    await repetition.getByRole("heading", { name: "История дневника" }).waitFor();
+    await repetition.locator("#plan-history-table").getByText("1 ч 40 мин", { exact: false }).waitFor();
+    eq(await repetition.getByRole("button", { name: "Дела и перенос" }).count(), 0, "настройки открываются из обзора");
     eq(await repetition.locator("#section-plan input[type=number]").count(), 0, "в плане остаются отметки");
     await repetition.getByRole("button", { name: "Следующий день" }).click();
     await repetition.locator(".plan-date-nav time[datetime='2026-12-02']").waitFor();
@@ -1532,6 +1541,10 @@ await test("Статистика: дела, Корзина, автоматиче
     eq((await repetition.locator("#repetition-tabs button").allTextContents()).map(text => text.trim()), ["Повторение", "База", "Плеер"]);
 
     await overview.evaluate(() => window.__hubShell.openApp("statistics"));
+    await stats.getByRole("button", { name: "Дела и перенос" }).click();
+    await repetition.getByRole("heading", { name: "Дела и перенос", exact: true }).waitFor();
+    await repetition.getByText("Перенос из Obsidian", { exact: true }).waitFor();
+    await repetition.getByRole("button", { name: "К обзору" }).click();
     await stats.getByRole("button", { name: "Подробнее", exact: true }).click();
     await repetition.getByRole("heading", { name: "Подробно о повторении" }).waitFor();
     await repetition.getByRole("button", { name: "Обзор", exact: true }).click();
@@ -1637,6 +1650,43 @@ await test("Тема по времени меняется через полно�
     }, await code.inputValue());
     eq(status, { old: false, password: true, newKey: true });
   } finally { await config.close(); }
+});
+
+await test("Android: виджет Корзины принимает мысль до разблокировки", async () => {
+  const phone = await browser.newPage({ viewport: { width: 360, height: 800 } });
+  try {
+    await phone.addInitScript(() => {
+      if (window !== window.top) return;
+      window.__inboxWidgetTest = { pending: true, saved: [] };
+      window.__TAURI__ = { event: { listen: async () => {} }, core: {
+        convertFileSrc: () => location.origin + "/hubapp/",
+        async invoke(command, args) {
+          if (command === "hub_status") return { setupDone: true, unlocked: false, platform: "phone" };
+          if (command === "inbox_widget_take_open") {
+            const { pending } = window.__inboxWidgetTest;
+            window.__inboxWidgetTest.pending = false;
+            return pending;
+          }
+          if (command === "quick_capture") {
+            window.__inboxWidgetTest.saved.push(args.text);
+            return { status: "sealed" };
+          }
+        },
+      } };
+    });
+    await phone.goto(URL0);
+    const dialog = phone.getByRole("dialog", { name: "Мысль в Корзину" });
+    await dialog.waitFor();
+    await dialog.getByLabel("Что записать").pressSequentially("a");
+    eq(await dialog.getByLabel("Что записать").inputValue(), "a");
+    await dialog.getByLabel("Что записать").fill("Мысль с виджета");
+    await dialog.getByRole("button", { name: "В Корзину", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    await phone.getByText("Мысль сохранена и появится в Корзине после входа").waitFor();
+    eq(await phone.evaluate(() => window.__inboxWidgetTest.saved), ["Мысль с виджета"]);
+    assert(!await phone.evaluate(() => window.__hubShell.unlocked), "ввод с виджета не разблокирует Хаб");
+    await phone.getByText("Нажмите любую клавишу").waitFor();
+  } finally { await phone.close(); }
 });
 
 await test("Android: виджет открывает быстрые занятия и получает текущее время", async () => {

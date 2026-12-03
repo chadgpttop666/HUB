@@ -436,6 +436,7 @@ export function runLock() {
       }, 30e3);
     }
     function onKey(e) {
+      if (e.target.closest?.("#widget-capture")) return;
       if (mode === "lock") {
         if (e.ctrlKey || e.altKey || e.metaKey) return;
         e.preventDefault();

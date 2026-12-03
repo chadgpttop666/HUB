@@ -31,3 +31,5 @@ body.statistics-view { padding: clamp(14px, 3vw, 36px); }
   .pl-day .pl-k:not(:first-child) { border-top: 1px solid var(--line-soft); padding-top: var(--space-2); }
   .plan-heading { align-items: flex-start; }
 }
+
+.plan-history td small { display: block; color: var(--text-muted); }

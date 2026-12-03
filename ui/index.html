@@ -11,6 +11,7 @@
 <script src="hub/hub-ui.js"></script>
 <script src="hub/hub-keys.js"></script>
 <script src="apps/calendar/model.js"></script>
+<script src="hub/statistics-model.js"></script>
 <script type="module" src="js/main.js"></script>
 </head>
 <body>
@@ -77,6 +78,19 @@
 </div>
 
 <div class="shell-lock" id="screen-lock" hidden></div>
+<template id="widget-capture-template">
+<dialog class="hub-dialog shell-widget-capture" id="widget-capture" aria-labelledby="widget-capture-title">
+  <form>
+    <h2 class="hub-dialog__title" id="widget-capture-title">Мысль в Корзину</h2>
+    <input class="hub-input" name="text" type="text" maxlength="4000" aria-label="Что записать" enterkeyhint="send" autocomplete="off" required>
+    <p class="hub-hint hub-hint--error" role="alert" hidden></p>
+    <div class="hub-dialog__actions">
+      <button class="hub-btn hub-btn--quiet" type="button" data-widget-cancel>Отмена</button>
+      <button class="hub-btn hub-btn--primary" type="submit">В Корзину</button>
+    </div>
+  </form>
+</dialog>
+</template>
 
 <!-- Оболочка приложения -->
 <div class="hub-shell" id="screen-shell" hidden>

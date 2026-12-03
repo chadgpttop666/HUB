@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hub_inbox_widget_name">Хаб · Корзина</string>
+    <string name="hub_inbox_widget_prompt">Мысль в Корзину…</string>
+    <string name="hub_inbox_widget_description">Откройте строку ввода и сохраните мысль в Корзину Хаба.</string>
+</resources>

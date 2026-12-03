@@ -78,3 +78,9 @@ body { padding: clamp(14px, 3vw, 36px); }
 #category-chart .chart-data { margin-top: var(--space-2); }
 #study-chart .chart-grid { margin-block: var(--space-2); }
 #study-chart .chart-bars, #study-chart .chart-axis { height: calc(var(--space-16) + var(--space-12)); }
+.diary-history-footer { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); }
+.diary-history-footer p { margin: 0; }
+#diary-history th[scope="row"] button { white-space: nowrap; padding-inline: var(--space-1); }
+@media (max-width: 480px) {
+  #category-chart .stat-line { flex-wrap: wrap; gap: var(--space-1); }
+}

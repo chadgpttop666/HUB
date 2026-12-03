@@ -634,6 +634,10 @@ pub fn run() {
             chronos_widget::chronos_widget_set,
             #[cfg(target_os = "android")]
             chronos_widget::chronos_widget_take_open,
+            #[cfg(target_os = "android")]
+            chronos_widget::inbox_widget_take_open,
+            #[cfg(target_os = "android")]
+            chronos_widget::inbox_widget_show_keyboard,
             updates::update_check,
             updates::update_install,
             #[cfg(desktop)]

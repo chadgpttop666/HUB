@@ -236,6 +236,7 @@
       initialScreen: boot.statisticsScreen || "",
       activity: function () { return call("stats.activity", {}); },
       report: function (first, after) { return call("stats.report", { first: first, after: after }); },
+      diary: function (first, after) { return call("stats.diary", { first: first, after: after }); },
       screen: function (open, date) { return call("stats.screen", { open: open, date: date }); }
     },
     chronos: appId === "chronos" && boot.platform === "phone" ? {

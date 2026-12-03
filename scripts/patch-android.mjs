@@ -89,13 +89,23 @@ if (!m.includes('android:name="local.hub.mobile.ChronosWidget"')) {
     </receiver>
   </application>`);
 }
+if (!m.includes('android:name="local.hub.mobile.InboxWidget"')) {
+  m = m.replace("</application>", `    <receiver android:name="local.hub.mobile.InboxWidget"
+      android:label="@string/hub_inbox_widget_name" android:exported="false">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+      </intent-filter>
+      <meta-data android:name="android.appwidget.provider" android:resource="@xml/hub_inbox_widget_info" />
+    </receiver>
+  </application>`);
+}
 writeFileSync(manifestPath, m);
 const kotlin = join(sources, "java", "local", "hub", "mobile");
 const xml = join(sources, "res", "xml");
 mkdirSync(kotlin, { recursive: true });
 mkdirSync(xml, { recursive: true });
 rmSync(join(kotlin, "MainActivity.kt"), { force: true });
-for (const name of ["CalendarReminders.kt", "ChronosWidget.kt", "HubActivity.kt", "LauncherIcon.kt", "SystemBars.kt", "UpdateInstaller.kt"]) {
+for (const name of ["CalendarReminders.kt", "ChronosWidget.kt", "HubActivity.kt", "InboxWidget.kt", "LauncherIcon.kt", "SystemBars.kt", "UpdateInstaller.kt"]) {
   copyFileSync(join("src-tauri", "android", name), join(kotlin, name));
 }
 cpSync(join("src-tauri", "android", "res"), join(sources, "res"), { recursive: true });

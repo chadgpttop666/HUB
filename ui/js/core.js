@@ -64,6 +64,8 @@ const tauriCore = {
   rotateRecovery: password => T.core.invoke("rotate_recovery", { password }),
   chronosWidgetSet: timer => T.core.invoke("chronos_widget_set", { timer }),
   chronosWidgetTakeOpen: () => T.core.invoke("chronos_widget_take_open"),
+  inboxWidgetTakeOpen: () => T.core.invoke("inbox_widget_take_open"),
+  inboxWidgetShowKeyboard: () => T.core.invoke("inbox_widget_show_keyboard"),
   lock: () => T.core.invoke("lock"),
 
   /* синхронизация */

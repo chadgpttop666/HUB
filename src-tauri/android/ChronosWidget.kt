@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
 import android.widget.RemoteViews
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -39,10 +41,24 @@ class ChronosWidgetPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
-    fun takeOpenRequest(invoke: Invoke) {
+    fun takeOpenRequest(invoke: Invoke) = takeRequest(invoke, OPEN_CHRONOS_WIDGET)
+
+    @Command
+    fun takeCaptureOpenRequest(invoke: Invoke) = takeRequest(invoke, OPEN_INBOX_WIDGET)
+
+    @Command
+    fun showCaptureKeyboard(invoke: Invoke) {
+        activity.runOnUiThread {
+            WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                .show(WindowInsetsCompat.Type.ime())
+            invoke.resolve()
+        }
+    }
+
+    private fun takeRequest(invoke: Invoke, action: String) {
         activity.runOnUiThread {
             val intent = activity.intent
-            val open = intent?.action == OPEN_CHRONOS_WIDGET
+            val open = intent?.action == action
             if (open) intent?.action = null
             val result = JSObject()
             result.put("open", open)

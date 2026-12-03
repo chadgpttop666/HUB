@@ -18,13 +18,37 @@ export function affectsStatistics(app, keys) {
   return app === "repetition" && (!keys?.length || keys.some(key => repetitionKeys.includes(key)));
 }
 
-export async function statisticsReport(first, after, builtIn, state) {
-  const { validDate, occursOn, interval } = window.HubCalendar;
+function reportDates(first, after) {
+  const { validDate } = window.HubCalendar;
   if (!validDate(first) || !validDate(after)) throw new Error("Проверьте даты отчёта");
   const start = Date.parse(first), days = (Date.parse(after) - start) / dayMs;
   if (days < 1 || days > 31) throw new Error("Выберите период до 31 дня");
-  const dates = Array.from({ length: days }, (_, i) => new Date(start + i * dayMs).toISOString().slice(0, 10));
-  const read = (app, keys) => builtIn(app) ? (keys ? core.dumpKeys(app, keys) : core.dump(app)) : { json: {} };
+  return Array.from({ length: days }, (_, i) => new Date(start + i * dayMs).toISOString().slice(0, 10));
+}
+
+const readData = (builtIn, app, keys) => builtIn(app)
+  ? (keys ? core.dumpKeys(app, keys) : core.dump(app)) : { json: {} };
+
+export async function readChronosActivity(builtIn) {
+  const { json } = await readData(builtIn, "chronos");
+  const entries = [];
+  for (const [key, record] of Object.entries(json)) {
+    if (!key.startsWith("records/r-") || !record) continue;
+    const { id, name, startedAt, endedAt } = record;
+    if (typeof id !== "string" || !/^[a-zA-Z0-9._-]{1,90}$/.test(id) || key !== `records/r-${id}`
+      || typeof name !== "string" || !name.trim() || name.length > 180
+      || !Number.isSafeInteger(startedAt) || startedAt <= 0
+      || (endedAt !== null && (!Number.isSafeInteger(endedAt) || endedAt <= startedAt))) continue;
+    const color = window.HubCalendar.validColor(record.color) ? record.color : undefined;
+    entries.push({ id, name, startedAt, endedAt, color });
+  }
+  return entries;
+}
+
+export async function statisticsReport(first, after, builtIn, state) {
+  const { validDate, occursOn, interval } = window.HubCalendar;
+  const dates = reportDates(first, after), start = Date.parse(first);
+  const read = (app, keys) => readData(builtIn, app, keys);
   const [{ json: calendar }, { json: repetition }, { json: lists }] = await Promise.all([
     read("calendar"), read("repetition", repetitionKeys), read("nine-lists"),
   ]);
@@ -56,21 +80,26 @@ export async function statisticsReport(first, after, builtIn, state) {
   }
   const plan = repetition[planKey];
   const old = repetition["localstorage/tb-meta"]?.legacyByDay;
+  for (const day of reviews) {
+    day.answers += positive(old?.[day.date]);
+    day.sessions = positive(plan?.sessions?.[day.date]);
+    day.seconds = positive(plan?.timed?.[day.date]);
+  }
+  return { plans, reviews, ...diaryEntries(dates, plan), inbox: inboxReport(dates, state, lists) };
+}
+
+function diaryEntries(dates, plan) {
   const acts = Array.isArray(plan?.acts) ? plan.acts.filter(a =>
     typeof a?.name === "string" && typeof a.id === "string" && ["check", "minutes", "blocks", "choice"].includes(a.type)) : defaultActs;
   const diary = [];
-  for (const day of reviews) {
-    const { date } = day;
-    day.answers += positive(old?.[date]);
-    day.sessions = positive(plan?.sessions?.[date]);
-    day.seconds = positive(plan?.timed?.[date]);
+  for (const date of dates) {
     const values = plan?.days?.[date];
     for (const { id, name, type, auto } of acts) {
       const raw = values && Object.hasOwn(values, id) ? values[id] : undefined;
       const title = id === "balcony" && name === "Балкон" ? "Прогулка" : name;
       if (type === "minutes" || type === "blocks") {
         const manual = typeof raw === "number" && Number.isFinite(raw) ? raw : 0;
-        const minutes = Math.max(0, manual + (auto === "cards" ? Math.round(day.seconds / 60) : 0));
+        const minutes = Math.max(0, manual + (auto === "cards" ? Math.round(positive(plan?.timed?.[date]) / 60) : 0));
         if (minutes || typeof raw === "number") diary.push({ date, id, title, type, minutes });
       } else if (type === "check" && typeof raw === "boolean") {
         diary.push({ date, id, title, type, value: raw });
@@ -81,11 +110,52 @@ export async function statisticsReport(first, after, builtIn, state) {
   }
   const diaryColumns = acts.filter(act => !act.hidden).map(({ id, name, type, rest }) =>
     ({ id, name, type, rest: typeof rest === "string" ? rest : undefined }));
-  return {
-    plans, reviews, diary, diaryColumns,
-    blocks: acts.filter(act => act.type === "blocks").map(({ id, name }) => ({ id, name })),
-    inbox: inboxReport(dates, state, lists),
-  };
+  const blocks = acts.filter(act => act.type === "blocks").map(({ id, name }) => ({ id, name }));
+  const valid = window.HubCalendar.validDate;
+  const diarySince = [...Object.keys(plan?.days || {}), ...Object.keys(plan?.timed || {})].filter(valid).sort()[0] || "";
+  return { diary, diaryColumns, blocks, diarySince };
+}
+
+export async function statisticsDiary(first, after, builtIn) {
+  const dates = reportDates(first, after);
+  const [{ json: repetition }, { json: statistics }, records] = await Promise.all([
+    readData(builtIn, "repetition", [planKey]),
+    readData(builtIn, "statistics"),
+    readChronosActivity(builtIn),
+  ]);
+  const { diary, diaryColumns, blocks, diarySince } = diaryEntries(dates, repetition[planKey]);
+  const { activityName, activityCategories, diaryDays } = window.HubStatisticsModel;
+  const categories = new Map([["blocks", "Учебные блоки"], ...blocks.map(({ id, name }) => [id, name])]);
+  for (const [key, name] of Object.entries(statistics)) {
+    if (key.startsWith("categories/") && typeof name === "string" && name.trim()) categories.set(key.slice("categories/".length), name);
+  }
+  const categoryFor = activityCategories(records, categories, key => statistics[key]);
+  const studyColumns = new Set(diaryColumns.filter(column => column.type === "blocks").map(column => column.id));
+  const days = dates.map(date => {
+    const start = new Date(date + "T00:00"), end = new Date(start);
+    end.setDate(end.getDate() + 1);
+    return { date, start: +start, end: +end, tracked: new Map() };
+  });
+  const now = Date.now();
+  let oldest = diarySince;
+  for (const record of records) {
+    const category = categoryFor(activityName(record.name));
+    if (!studyColumns.has(category) || record.startedAt >= now) continue;
+    const date = localDate(new Date(record.startedAt));
+    if (!oldest || date < oldest) oldest = date;
+    const end = Math.min(record.endedAt ?? now, now);
+    if (end <= days[0].start || record.startedAt >= days.at(-1).end) continue;
+    for (const day of days) {
+      const ms = Math.min(day.end, end) - Math.max(day.start, record.startedAt);
+      if (ms > 0) day.tracked.set(category, (day.tracked.get(category) || 0) + ms);
+    }
+  }
+  return { columns: diaryColumns, days: diaryDays(days, diary, diaryColumns, now), oldest };
+}
+
+function localDate(date) {
+  const pad = number => String(number).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
 function inboxReport(dates, { items, trashItems, deliveries, inboxMetrics }, lists) {
@@ -93,8 +163,7 @@ function inboxReport(dates, { items, trashItems, deliveries, inboxMetrics }, lis
   const dayFor = iso => {
     const date = new Date(Date.parse(iso));
     if (!Number.isFinite(+date)) return undefined;
-    const pad = number => String(number).padStart(2, "0");
-    return days.get(`${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`);
+    return days.get(localDate(date));
   };
   const captures = new Map(), trash = new Map(), destinations = new Map();
   for (const [key, record] of Object.entries(lists)) {

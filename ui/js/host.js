@@ -4,7 +4,7 @@
    Страница собирается в srcdoc: хаб читает index.html приложения и вставляет в <head> политику CSP
    (сеть закрыта), <base> на папку приложения, токены темы, hub.css, данные приложения и hub-app.js. */
 import { core } from "./core.js";
-import { affectsStatistics, statisticsReport } from "./statistics-data.js";
+import { affectsStatistics, readChronosActivity, statisticsDiary, statisticsReport } from "./statistics-data.js";
 import { calendarAction, reminderAction, confirmAppAlarm, checkedFiles, pickFiles } from "./app-api.js";
 
 const SANDBOX = "allow-scripts allow-downloads allow-modals";
@@ -147,7 +147,8 @@ export class AppHost {
       `<script>window.__HUB_BOOT__=${safeJson(boot)};</script>` +
       `<script src="${escAttr(base)}_hub/hub-keys.js"></script>` +
       `<script src="${escAttr(base)}_hub/hub-app.js"></script>` +
-      `<script src="${escAttr(base)}_hub/hub-ui.js"></script>`;
+      `<script src="${escAttr(base)}_hub/hub-ui.js"></script>` +
+      (id === "statistics" && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/statistics-model.js"></script>` : "");
     const frameHtml = injectPrelude(html, prelude);
     if (ticket) {
       await core.appDocument(id, ticket, frameHtml, csp);
@@ -230,9 +231,14 @@ export class AppHost {
     for (const [id, event] of [["calendar", "calendar.activity-changed"], ["statistics", "stats.activity-changed"]]) {
       if (this.apps.get(id)?.source === "builtin") this.post(id, event);
     }
+    if (this.apps.get("repetition")?.source === "builtin") this.post("repetition", "stats.diary-changed");
   }
 
   statisticsChanged(id, keys) {
+    if (this.apps.get(id)?.source === "builtin" && this.apps.get("repetition")?.source === "builtin" &&
+      ((id === "repetition" && affectsStatistics(id, keys)) || id === "statistics")) {
+      this.post("repetition", "stats.diary-changed");
+    }
     if ((id === "hub" || this.apps.get(id)?.source === "builtin")
       && this.apps.get("statistics")?.source === "builtin" && affectsStatistics(id, keys)) {
       this.post("statistics", "stats.report-changed");
@@ -500,14 +506,26 @@ export class AppHost {
           reply(report);
           break;
         }
+        case "stats.diary": {
+          active();
+          const builtin = app => this.apps.get(app)?.source === "builtin";
+          if (!builtin(id) || !builtin("statistics") ||
+            !(id === "statistics" || id === "repetition" && f.statisticsScreen === "planner")) {
+            throw new Error("История доступна встроенной Статистике");
+          }
+          const diary = await statisticsDiary(p.first, p.after, builtin);
+          current();
+          reply(diary);
+          break;
+        }
         case "stats.screen": {
           active();
           if (this.apps.get(id)?.source !== "builtin" || this.apps.get("statistics")?.source !== "builtin") {
             throw new Error("Экран доступен встроенным приложениям");
           }
-          const screens = id === "statistics" ? ["overview", "categories", "planner", "review"] :
+          const screens = id === "statistics" ? ["overview", "categories", "planner", "review", "diary-settings"] :
             id === "repetition" ? ["overview", "planner", "categories"] : [];
-          if (!screens.includes(p.open) || ((p.open === "planner" || p.open === "review")
+          if (!screens.includes(p.open) || (["planner", "review", "diary-settings"].includes(p.open)
             && this.apps.get("repetition")?.source !== "builtin")) throw new Error("Такой экран недоступен");
           const date = p.open === "planner" && window.HubCalendar.validDate(p.date) ? p.date : undefined;
           this.onOpenApp("statistics", { open: p.open, date }, "app.open");
@@ -518,20 +536,8 @@ export class AppHost {
         case "stats.activity": {
           const reader = m.method === "calendar.activity" ? "calendar" : "statistics";
           if (id !== reader || this.apps.get(id)?.source !== "builtin") throw new Error("Журнал доступен встроенному приложению");
-          if (this.apps.get("chronos")?.source !== "builtin") { reply([]); break; }
-          const { json } = await core.dump("chronos");
+          const entries = await readChronosActivity(app => this.apps.get(app)?.source === "builtin");
           current();
-          const entries = [];
-          for (const [key, record] of Object.entries(json)) {
-            if (!key.startsWith("records/r-") || !record) continue;
-            const { id, name, startedAt, endedAt } = record;
-            if (typeof id !== "string" || !/^[a-zA-Z0-9._-]{1,90}$/.test(id) || key !== `records/r-${id}`
-              || typeof name !== "string" || !name.trim() || name.length > 180
-              || !Number.isSafeInteger(startedAt) || startedAt <= 0
-              || (endedAt !== null && (!Number.isSafeInteger(endedAt) || endedAt <= startedAt))) continue;
-            const color = window.HubCalendar.validColor(record.color) ? record.color : undefined;
-            entries.push({ id, name, startedAt, endedAt, color });
-          }
           reply(entries);
           break;
         }

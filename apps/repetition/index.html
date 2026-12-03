@@ -400,7 +400,6 @@
 <div class="wrap" id="repetition-page">
   <header id="statistics-header" class="stats-header hidden">
     <h1 class="hub-page-title">Статистика</h1>
-    <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" id="plan-options" data-plan-mode="settings">Дела и перенос</button>
     <nav class="stats-nav" aria-label="Разделы статистики">
       <button type="button" data-statistics-screen="overview">Обзор</button>
       <button type="button" data-statistics-screen="planner">План</button>
@@ -3182,21 +3181,65 @@ function setVal(d, id, v) {
   saveDB();
 }
 // ---------- вкладка «План» ----------
-let planSel = null, planMode = "main";
+let planSel = null;
+let planHistory = null, planHistoryWeek = "", planHistoryError = "", planHistoryRequest = 0;
 function renderPlan() {
   const el = $("section-plan"), t = todayISO(), d = planSel || t;
-  const settings = planMode === "settings", options = $("plan-options");
-  options.dataset.planMode = settings ? "main" : "settings";
-  options.textContent = settings ? "К дневнику" : "Дела и перенос";
-  const controls = settings ? "" : `<div class="plan-date-nav">
+  const controls = `<div class="plan-date-nav">
     <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" data-plan-step="-1" aria-label="Предыдущий день"><i data-icon="chevron-left"></i></button>
     <time datetime="${d}">${fmt(d)}</time>
     <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" data-plan-step="1" aria-label="Следующий день"${d >= t ? " disabled" : ""}><i data-icon="chevron-right"></i></button>
   </div>`;
-  el.innerHTML = `<div class="plan-heading"><h2 class="hub-section-title">${settings ? "Дела и перенос" : "Дневник плана"}</h2>${controls}</div>${
-    settings ? planSettingsHTML() : planDayHTML(d, t)
-  }`;
+  el.innerHTML = `<div class="plan-heading"><h2 class="hub-section-title">Дневник плана</h2>${controls}</div>${planDayHTML(d, t)}
+    <section class="stats-panel">
+      <h3 class="hub-section-title">История дневника</h3>
+      <div class="plan-history" id="plan-history-table" tabindex="0" role="region" aria-label="Таблица дневника"></div>
+    </section>`;
   window.HubUI?.icons(el);
+  void loadPlanHistory(d);
+  renderPlanHistory();
+}
+
+async function loadPlanHistory(day, force = false) {
+  const first = addDays(day, -((wdOf(day) + 6) % 7)), after = addDays(first, 7);
+  if (!force && planHistoryWeek === first) return;
+  if (planHistoryWeek !== first) planHistory = null;
+  planHistoryWeek = first;
+  planHistoryError = "";
+  const request = ++planHistoryRequest;
+  try {
+    const history = await hub.stats.diary(first, after);
+    if (request === planHistoryRequest) planHistory = history;
+  } catch (error) {
+    if (request === planHistoryRequest) planHistoryError = error.message || "Не удалось загрузить дни";
+  }
+  if (request === planHistoryRequest && statisticsScreen === "planner") renderPlanHistory();
+}
+
+function renderPlanHistory() {
+  const table = $("plan-history-table");
+  if (!table) return;
+  if (planHistoryError) {
+    table.innerHTML = `<p class="hub-hint hub-hint--error" role="status">${esc(planHistoryError)}
+      <button type="button" class="hub-btn hub-btn--sm" data-plan-retry>Повторить</button></p>`;
+    return;
+  }
+  if (!planHistory) {
+    table.innerHTML = '<p class="hub-muted" role="status">Загружаем историю…</p>';
+    return;
+  }
+  const { columns, days } = planHistory;
+  const selected = planSel || todayISO();
+  const cellText = (column, cell, date) => {
+    const value = actValue(column.id, date);
+    if (column.type === "check") return value === undefined ? "—" : value ? "Да" : "Нет";
+    if (column.type === "choice") return value === undefined ? "—" : value === column.rest ? "Отдых" : value;
+    return cell.text;
+  };
+  table.innerHTML = `<table class="pl-table"><thead><tr><th scope="col">День</th>${columns.map(column => `<th scope="col">${esc(column.name)}</th>`).join("")}</tr></thead>
+    <tbody>${[...days].reverse().map(day => `<tr class="pl-row${day.date === selected ? " sel" : ""}"><th scope="row">
+      <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" data-plan-sel="${day.date}"${day.date === selected ? ' aria-current="date"' : ""}>${fmtShort(day.date)}</button></th>
+      ${day.cells.map((cell, i) => `<td>${esc(cellText(columns[i], cell, day.date))}${cell.source ? `<small>${esc(cell.source)}</small>` : ""}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
 }
 function planDayHTML(d, t) {
   const n = planDayNum(d), isToday = d === t;
@@ -3207,7 +3250,7 @@ function planDayHTML(d, t) {
       ${n ? `<span class="hub-muted">День ${n}</span>` : ""}
       ${isToday ? "" : '<button type="button" class="hub-btn hub-btn--quiet hub-btn--sm" data-plan-sel="">К сегодня</button>'}
     </div>
-    ${rows ? `<div class="pl-grid">${rows}</div>` : '<p class="hub-muted">Добавьте занятие через «Дела и перенос».</p>'}
+    ${rows ? `<div class="pl-grid">${rows}</div>` : '<p class="hub-muted">Настроить отметки можно через «Дела и перенос» в «Обзоре».</p>'}
   </section>`;
 }
 function actControlHTML(a, d) {
@@ -3253,7 +3296,7 @@ function importObsidian(text, start) {
   Object.assign(db.plan.days, r.days);
   if (!db.plan.start || start < db.plan.start) db.plan.start = start;
   db.plan.seeded = true;
-  saveDB(); planMode = "main"; render();
+  saveDB(); render();
   toast(`Перенесено дней: ${n}${r.skipped.length ? `, пропущено строк: ${r.skipped.length}` : ""}.`);
 }
 
@@ -3306,7 +3349,7 @@ document.body.addEventListener("click", e => {
     return;
   }
   if (d.planSel !== undefined) { planSel = d.planSel || null; render(); window.scrollTo(0, 0); return; }
-  if (d.planMode) { planMode = d.planMode; render(); window.scrollTo(0, 0); return; }
+  if (d.planRetry !== undefined) { void loadPlanHistory(planSel || todayISO(), true); return; }
   if (d.planExport) { exportPlanOnly(); return; }
   if (d.obImport) { importObsidian(($("ob-text") || {}).value || "", ($("ob-start") || {}).value || todayISO()); return; }
   if (d.pvToggle) { const [id, day] = d.pvToggle.split("|"); setVal(day, id, !actValue(id, day)); render(); return; }
@@ -3450,10 +3493,9 @@ async function importData(input) {
 let renderedDay;
 let statisticsScreen = window.hub?.stats?.initialScreen || "";
 function renderStatisticsScreen() {
-  const planner = statisticsScreen === "planner";
+  const planner = statisticsScreen === "planner", settings = statisticsScreen === "diary-settings";
   $("repetition-page").classList.add("hub-statistics");
   document.body.classList.add("statistics-view");
-  $("plan-options").classList.toggle("hidden", !planner);
   document.querySelectorAll("[data-statistics-screen]").forEach(button => {
     const active = button.dataset.statisticsScreen === (planner ? "planner" : "overview");
     button.setAttribute("aria-pressed", String(active));
@@ -3461,13 +3503,16 @@ function renderStatisticsScreen() {
   for (const id of ["repetition-header", "repetition-search", "repetition-tabs", "section-rep", "section-base",
     "section-search", "section-settings", "section-player"]) $(id).classList.add("hidden");
   $("statistics-header").classList.remove("hidden");
-  $("section-plan").classList.toggle("hidden", !planner);
-  $("section-statistics-review").classList.toggle("hidden", planner);
+  $("section-plan").classList.toggle("hidden", !planner && !settings);
+  $("section-statistics-review").classList.toggle("hidden", planner || settings);
   $("timerbar").classList.toggle("hidden", !planner || !db.plan.timer);
   document.body.classList.remove("wide");
   if (planner) {
     renderTimerBar();
     renderPlan();
+  } else if (settings) {
+    $("section-plan").innerHTML = `<div class="plan-heading"><h2 class="hub-section-title">Дела и перенос</h2>
+      <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" data-statistics-screen="overview">К обзору</button></div>${planSettingsHTML()}`;
   } else renderStats();
 }
 function setStatisticsScreen(screen) {
@@ -3896,7 +3941,7 @@ function timerLoop() {
 function renderTimerBar() {
   const el = $("timerbar"), t = db.plan.timer;
   if (!el) return;
-  if (!t || statisticsScreen === "review") { el.classList.add("hidden"); document.title = baseTitle; return; }
+  if (!t || (statisticsScreen && statisticsScreen !== "planner")) { el.classList.add("hidden"); document.title = baseTitle; return; }
   el.classList.remove("hidden");
   if (t.kind === "block") {
     const left = blockLeft(t), frac = 1 - left / t.dur;
@@ -4340,14 +4385,17 @@ if (window.hub) {
     render();
   });
 
+  hub.on("stats.diary-changed", () => {
+    if (statisticsScreen === "planner" && hub.visible) void loadPlanHistory(planSel || todayISO(), true);
+  });
   hub.apps?.onOpen(a => {
-    if (a.open === "planner" || a.open === "review") {
+    if (["planner", "review", "diary-settings"].includes(a.open)) {
       if (a.open === "planner" && typeof a.date === "string" && a.date <= todayISO()) {
         planSel = a.date === todayISO() ? null : a.date;
-        planMode = "main";
         if (statisticsScreen === "planner") render();
       }
       setStatisticsScreen(a.open);
+      if (a.open === "planner") void loadPlanHistory(planSel || todayISO(), true);
       return;
     }
     setStatisticsScreen("");

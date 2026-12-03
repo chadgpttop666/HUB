@@ -27,7 +27,7 @@ body { padding: clamp(14px, 3vw, 36px); }
 .log-row .duration { font-variant-numeric: tabular-nums; color: var(--accent); }
 .chronos-dialog { width: min(30rem, calc(100% - 24px)); max-height: calc(100% - 24px); overflow: auto; }
 .chronos-dialog form { display: grid; gap: var(--space-3); }
-.chronos-dialog input { width: 100%; min-width: 0; }
+.chronos-dialog .hub-input:not([type="color"]) { width: 100%; min-width: 0; }
 .quick-dialog[open], .quick-pins { display: grid; gap: var(--space-3); }
 .quick-header, .quick-header h2, .quick-timer { display: flex; gap: var(--space-2); align-items: center; }
 .quick-header { justify-content: space-between; }
@@ -61,5 +61,7 @@ body { padding: clamp(14px, 3vw, 36px); }
   .quick-form input { grid-column: 1 / -1; }
 }
 
-.chronos-color { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
-.chronos-color input[type="color"] { width: var(--space-12); padding: var(--space-1); }
+.chronos-color { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); }
+.chronos-color .hub-check { align-items: center; min-width: 0; gap: var(--space-2); }
+.chronos-color .hub-check input { margin-top: 0; }
+.chronos-color input[type="color"] { width: var(--control-lg); min-height: var(--control-lg); padding: var(--space-1); }
