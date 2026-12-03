@@ -18,7 +18,10 @@ import (
 
 const githubRepo = "chadgpttop666/HUB"
 const githubReleases = "https://github.com/" + githubRepo + "/releases/tag/"
+const githubDownloads = "https://github.com/" + githubRepo + "/releases/download/"
 const githubTokenPage = "https://github.com/settings/personal-access-tokens/new"
+const windowsInstaller = "windows-x64-setup.exe"
+const androidInstaller = "android-arm64.apk"
 
 type githubClient struct {
 	http    *http.Client
@@ -68,7 +71,10 @@ func (g githubClient) request(method, endpoint, contentType string, data []byte,
 		return 0, errors.New("не удалось подготовить запрос к GitHub")
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("Authorization", "Bearer "+g.token)
+	req.Header.Set("User-Agent", "HUB-Update-Signer")
+	if g.token != "" {
+		req.Header.Set("Authorization", "Bearer "+g.token)
+	}
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -85,6 +91,9 @@ func (g githubClient) request(method, endpoint, contentType string, data []byte,
 		}
 		return res.StatusCode, nil
 	case http.StatusUnauthorized, http.StatusForbidden:
+		if g.token == "" {
+			return res.StatusCode, errors.New("GitHub ограничил получение списка релизов. Попробуйте позже")
+		}
 		return res.StatusCode, errors.New("GitHub отклонил запрос. Проверьте срок действия токена и право Contents: Read and write для репозитория HUB")
 	case http.StatusNotFound:
 		return res.StatusCode, errors.New("GitHub не нашёл релиз или токен не имеет доступа к репозиторию HUB")
@@ -143,7 +152,7 @@ func compareVersions(left, right string) int {
 func (g githubClient) publish(result signingResult, key ed25519.PublicKey) (string, error) {
 	tag := "v" + result.version
 	prefix := "Hub-" + result.version + "-"
-	suffixes := []string{"windows-x64-setup.exe", "android-arm64.apk"}
+	suffixes := []string{windowsInstaller, androidInstaller}
 	if len(result.files) != len(suffixes) {
 		return "", errors.New("для публикации выберите оба установщика одной версии")
 	}

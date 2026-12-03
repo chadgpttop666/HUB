@@ -24,8 +24,9 @@ const maxInstallerSize = 128 * 1024 * 1024
 var installerName = regexp.MustCompile(`^Hub-((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))-(windows-x64-setup\.exe|android-arm64\.apk)$`)
 
 type installer struct {
-	path     string
-	platform string
+	path           string
+	platform       string
+	expectedDigest string
 }
 
 type signedFile struct {
@@ -117,6 +118,9 @@ func signInstaller(file installer, key ed25519.PrivateKey) (signedFile, string, 
 	}
 
 	digest := fmt.Sprintf("%x", hash.Sum(nil))
+	if file.expectedDigest != "" && file.expectedDigest != digest {
+		return signedFile{}, "", fmt.Errorf("контрольная сумма %q изменилась после загрузки", name)
+	}
 	version := match[1]
 	return signedFile{name: name + ".sig", sha256: digest, signature: ed25519.Sign(key, signedDescription(version, name, size, digest))}, version, nil
 }
@@ -201,24 +205,35 @@ func saveSignatures(parent, version string, files []signedFile) (string, error) 
 	return folder, nil
 }
 
+func signingKey(keyPath string, password []byte, publicKey string) (ed25519.PrivateKey, error) {
+	expected, err := base64.StdEncoding.DecodeString(strings.TrimSpace(publicKey))
+	if err != nil || len(expected) != ed25519.PublicKeySize {
+		return nil, errors.New("доверенный публичный ключ должен содержать 32 байта в Base64")
+	}
+	key, err := readPrivateKey(keyPath, password)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(key.Public().(ed25519.PublicKey), expected) {
+		clear(key)
+		return nil, errors.New("закрытый ключ не соответствует доверенному ключу обновлений Хаба")
+	}
+	return key, nil
+}
+
 func signRelease(keyPath string, password []byte, publicKey string, installers []installer, parent string) (signingResult, error) {
 	if len(installers) == 0 {
 		return signingResult{}, errors.New("выберите установщик Windows или APK Android")
 	}
-
-	expected, err := base64.StdEncoding.DecodeString(strings.TrimSpace(publicKey))
-	if err != nil || len(expected) != ed25519.PublicKeySize {
-		return signingResult{}, errors.New("доверенный публичный ключ должен содержать 32 байта в Base64")
-	}
-	key, err := readPrivateKey(keyPath, password)
+	key, err := signingKey(keyPath, password, publicKey)
 	if err != nil {
 		return signingResult{}, err
 	}
 	defer clear(key)
-	if !bytes.Equal(key.Public().(ed25519.PublicKey), expected) {
-		return signingResult{}, errors.New("закрытый ключ не соответствует доверенному ключу обновлений Хаба")
-	}
+	return signInstallers(key, installers, parent)
+}
 
+func signInstallers(key ed25519.PrivateKey, installers []installer, parent string) (signingResult, error) {
 	var version string
 	files := make([]signedFile, 0, len(installers))
 	for _, installer := range installers {

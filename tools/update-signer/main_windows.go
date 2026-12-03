@@ -8,33 +8,135 @@ import (
 
 	"github.com/lxn/walk"
 	d "github.com/lxn/walk/declarative"
+	"golang.org/x/sys/windows"
 )
 
 func main() {
 	var window *walk.MainWindow
 	var keyPath, password, publicKey, windowsPath, androidPath, outputPath *walk.LineEdit
-	var sign, publish, access, openFolder, openRelease *walk.PushButton
-	var inputs *walk.Composite
+	var sign, publish, access, openFolder, openRelease, refresh *walk.PushButton
+	var inputs, releaseInputs, manualInputs *walk.Composite
+	var source, releasePicker *walk.ComboBox
+	var includeWindows, includeAndroid *walk.CheckBox
+	var catalogStatus *walk.Label
 	var status *walk.TextEdit
+	var catalog []githubRelease
+	var busy, loading bool
 	var result signingResult
 	var releaseURL string
 
-	updateButtons := func() {
-		sign.SetEnabled(keyPath.Text() != "" && (windowsPath.Text() != "" || androidPath.Text() != ""))
-		publish.SetEnabled(releaseURL == "" && (len(result.files) == 2 || (keyPath.Text() != "" && windowsPath.Text() != "" && androidPath.Text() != "")))
-		if len(result.files) == 2 {
-			publish.SetText("Опубликовать подписи")
-		} else {
-			publish.SetText("Подписать и опубликовать")
+	fromGitHub := func() bool { return source.CurrentIndex() != 1 }
+	selectedRelease := func() githubRelease {
+		index := releasePicker.CurrentIndex()
+		if index >= 0 && index < len(catalog) {
+			return catalog[index]
 		}
-		openFolder.SetEnabled(result.folder != "")
-		openRelease.SetEnabled(releaseURL != "")
+		return githubRelease{}
+	}
+	selectedPlatforms := func(release githubRelease) []string {
+		var platforms []string
+		if _, ok := release.installer(windowsInstaller); ok && includeWindows.Checked() {
+			platforms = append(platforms, windowsInstaller)
+		}
+		if _, ok := release.installer(androidInstaller); ok && includeAndroid.Checked() {
+			platforms = append(platforms, androidInstaller)
+		}
+		return platforms
+	}
+	updateButtons := func() {
+		manualWindows, manualAndroid := windowsPath.Text() != "", androidPath.Text() != ""
+		picked := 0
+		signText, publishText := "Подписать локально", "Подписать и опубликовать"
+		auto := fromGitHub()
+		if auto {
+			picked = len(selectedPlatforms(selectedRelease()))
+			signText, publishText = "Скачать и подписать", "Скачать, подписать и опубликовать"
+		} else {
+			if manualWindows {
+				picked++
+			}
+			if manualAndroid {
+				picked++
+			}
+		}
+		ready := keyPath.Text() != ""
+		sign.SetText(signText)
+		if len(result.files) == 2 {
+			publishText = "Опубликовать подписи"
+		}
+		publish.SetText(publishText)
+		canStart := !busy && (!auto || !loading)
+		sign.SetEnabled(canStart && ready && picked > 0)
+		publish.SetEnabled(canStart && releaseURL == "" && (len(result.files) == 2 || (ready && picked == 2)))
+		openFolder.SetEnabled(!busy && result.folder != "")
+		openRelease.SetEnabled(!busy && releaseURL != "")
+		access.SetEnabled(!busy)
+		refresh.SetEnabled(!busy && !loading)
 	}
 	resetResult := func() {
 		result = signingResult{}
 		releaseURL = ""
-		status.SetText("Выберите ключ и хотя бы один установщик.")
+		status.SetText("")
 		updateButtons()
+	}
+	releaseChanged := func() {
+		release := selectedRelease()
+		_, windowsOK := release.installer(windowsInstaller)
+		_, androidOK := release.installer(androidInstaller)
+		includeWindows.SetEnabled(windowsOK)
+		includeAndroid.SetEnabled(androidOK)
+		includeWindows.SetChecked(windowsOK)
+		includeAndroid.SetChecked(androidOK)
+		if fromGitHub() && !busy {
+			resetResult()
+		}
+	}
+	loadReleases := func() {
+		if loading || busy {
+			return
+		}
+		tag := selectedRelease().Tag
+		loading = true
+		catalogStatus.SetText("Загружаю список релизов GitHub…")
+		updateButtons()
+		go func() {
+			releases, err := newGitHubClient("").releases()
+			if err != nil {
+				if token, tokenErr := loadGitHubToken(); tokenErr == nil && token != "" {
+					releases, err = newGitHubClient(token).releases()
+				}
+			}
+			window.Synchronize(func() {
+				loading = false
+				defer updateButtons()
+				if err != nil {
+					catalogStatus.SetText("Список недоступен. Обновите список или проверьте доступ к GitHub.")
+					return
+				}
+				catalog = releases
+				var labels []string
+				selected := 0
+				for i, release := range catalog {
+					labels = append(labels, release.Tag)
+					if release.Tag == tag {
+						selected = i
+					}
+				}
+				if err := releasePicker.SetModel(labels); err != nil {
+					catalog = nil
+					catalogStatus.SetText("Не удалось показать список релизов. Нажмите «Обновить».")
+					releaseChanged()
+					return
+				}
+				if len(labels) == 0 {
+					catalogStatus.SetText("Опубликованных релизов с установщиками пока нет.")
+				} else {
+					releasePicker.SetCurrentIndex(selected)
+					catalogStatus.SetText("")
+				}
+				releaseChanged()
+			})
+		}()
 	}
 	pick := func(target *walk.LineEdit, title, filter string) {
 		dialog := walk.FileDialog{Title: title, Filter: filter}
@@ -71,6 +173,25 @@ func main() {
 		}
 	}
 	startSigning := func(online bool) {
+		if busy {
+			return
+		}
+		auto := fromGitHub()
+		release := selectedRelease()
+		platforms := selectedPlatforms(release)
+		output := outputPath.Text()
+		prepared := signingResult{}
+		if online && len(result.files) == 2 {
+			prepared = result
+		}
+		if auto && prepared.folder == "" && output == "" {
+			var err error
+			output, err = windows.KnownFolderPath(windows.FOLDERID_Downloads, windows.KF_FLAG_CREATE)
+			if err != nil {
+				status.SetText("Не удалось открыть «Загрузки». Выберите папку для подписей.")
+				return
+			}
+		}
 		var token string
 		if online {
 			var err error
@@ -89,46 +210,44 @@ func main() {
 		}
 		var files []installer
 		if path := windowsPath.Text(); path != "" {
-			files = append(files, installer{path, "windows-x64-setup.exe"})
+			files = append(files, installer{path: path, platform: windowsInstaller})
 		}
 		if path := androidPath.Text(); path != "" {
-			files = append(files, installer{path, "android-arm64.apk"})
+			files = append(files, installer{path: path, platform: androidInstaller})
 		}
-		key, secret, public, output := keyPath.Text(), []byte(password.Text()), publicKey.Text(), outputPath.Text()
+		key, secret, public := keyPath.Text(), []byte(password.Text()), publicKey.Text()
 		password.SetText("")
-		prepared := signingResult{}
-		if online && len(result.files) == 2 {
-			prepared = result
-		}
 		releaseURL = ""
+		busy = true
 		inputs.SetEnabled(false)
-		sign.SetEnabled(false)
-		publish.SetEnabled(false)
-		access.SetEnabled(false)
-		openFolder.SetEnabled(false)
-		openRelease.SetEnabled(false)
+		updateButtons()
 		if prepared.folder == "" {
-			status.SetText("Проверяю ключ и подписываю установщики…")
+			status.SetText("Проверяю ключ…")
 		}
 		go func() {
 			finished := prepared
 			var signErr, uploadErr error
 			var published string
+			progress := func(message string) {
+				window.Synchronize(func() { status.SetText(message) })
+			}
 			if finished.folder == "" {
-				finished, signErr = signRelease(key, secret, public, files, output)
+				if auto {
+					finished, signErr = newInstallerDownloader().signRelease(key, secret, public, output, release, platforms, progress)
+				} else {
+					finished, signErr = signRelease(key, secret, public, files, output)
+				}
 			}
 			clear(secret)
 			if online && signErr == nil {
-				window.Synchronize(func() {
-					status.SetText("Сверяю установщики и загружаю подписи в GitHub…")
-				})
+				progress("Загружаю подписи в GitHub…")
 				published, uploadErr = publishSignatures(token, finished)
 			}
 			window.Synchronize(func() {
 				result = finished
 				releaseURL = published
+				busy = false
 				inputs.SetEnabled(true)
-				access.SetEnabled(true)
 				updateButtons()
 				if signErr != nil {
 					status.SetText("Подпись не создана. " + signErr.Error())
@@ -140,7 +259,7 @@ func main() {
 				} else if published != "" {
 					message = "Обе подписи на GitHub. Релиз v" + result.version + " отмечен как Latest для автообновления."
 				}
-				lines := []string{message}
+				lines := []string{message, result.folder}
 				for _, file := range result.files {
 					lines = append(lines, "", file.name, "SHA-256 установщика: "+file.sha256)
 				}
@@ -159,27 +278,46 @@ func main() {
 	ui := d.MainWindow{
 		AssignTo: &window,
 		Title:    "Подпись релиза HUB",
-		Size:     d.Size{Width: 830, Height: 600},
+		Size:     d.Size{Width: 850, Height: 610},
 		MinSize:  d.Size{Width: 730, Height: 550},
 		Font:     d.Font{Family: "Segoe UI", PointSize: 10},
 		Layout:   d.VBox{Margins: d.Margins{Left: 24, Top: 20, Right: 24, Bottom: 20}, Spacing: 12},
 		Children: []d.Widget{
 			d.Label{Text: "Подпись релиза HUB", Font: d.Font{Family: "Segoe UI", PointSize: 20, Bold: true}},
-			d.Label{Text: "Выберите локальный ключ и готовые установщики. Обе подписи можно сразу отправить в релиз GitHub."},
 			d.Composite{
 				AssignTo: &inputs,
 				Layout:   d.VBox{MarginsZero: true, Spacing: 8},
 				Children: []d.Widget{
+					d.Composite{Layout: d.HBox{MarginsZero: true, Spacing: 8}, Children: []d.Widget{
+						d.Label{Text: "Источник", MinSize: d.Size{Width: 130}},
+						d.ComboBox{AssignTo: &source, Model: []string{"Релизы GitHub", "Файлы с компьютера"}, CurrentIndex: 0, StretchFactor: 1},
+					}},
+					d.Composite{AssignTo: &releaseInputs, Layout: d.VBox{MarginsZero: true, Spacing: 8}, Children: []d.Widget{
+						d.Composite{Layout: d.HBox{MarginsZero: true, Spacing: 8}, Children: []d.Widget{
+							d.Label{Text: "Релиз", MinSize: d.Size{Width: 130}},
+							d.ComboBox{AssignTo: &releasePicker, StretchFactor: 1},
+							d.PushButton{AssignTo: &refresh, Text: "Обновить", OnClicked: loadReleases},
+						}},
+						d.Composite{Layout: d.HBox{MarginsZero: true, Spacing: 8}, Children: []d.Widget{
+							d.Label{Text: "Платформы", MinSize: d.Size{Width: 130}},
+							d.CheckBox{AssignTo: &includeWindows, Text: "Windows x64", OnClicked: resetResult},
+							d.CheckBox{AssignTo: &includeAndroid, Text: "Android ARM64", OnClicked: resetResult},
+							d.HSpacer{},
+						}},
+						d.Label{AssignTo: &catalogStatus},
+					}},
+					d.Composite{AssignTo: &manualInputs, Visible: false, Layout: d.VBox{MarginsZero: true, Spacing: 8}, Children: []d.Widget{
+						row("Windows x64", &windowsPath, "Установщики (*.exe)|*.exe"),
+						row("Android ARM64", &androidPath, "Установщики (*.apk)|*.apk"),
+					}},
 					row("Закрытый ключ", &keyPath, "Ключ PEM (*.pem)|*.pem|Все файлы (*.*)|*.*"),
 					d.Composite{Layout: d.HBox{MarginsZero: true, Spacing: 8}, Children: []d.Widget{
 						d.Label{Text: "Пароль ключа", MinSize: d.Size{Width: 130}},
 						d.LineEdit{AssignTo: &password, PasswordMode: true, CueBanner: "Только для зашифрованного ключа", StretchFactor: 1},
 					}},
-					row("Windows x64", &windowsPath, "Установщики (*.exe)|*.exe"),
-					row("Android ARM64", &androidPath, "Установщики (*.apk)|*.apk"),
 					d.Composite{Layout: d.HBox{MarginsZero: true, Spacing: 8}, Children: []d.Widget{
 						d.Label{Text: "Папка сохранения", MinSize: d.Size{Width: 130}},
-						d.LineEdit{AssignTo: &outputPath, ReadOnly: true, CueBanner: "Рядом с установщиком", StretchFactor: 1},
+						d.LineEdit{AssignTo: &outputPath, ReadOnly: true, CueBanner: "Загрузки", StretchFactor: 1},
 						d.PushButton{Text: "Выбрать…", OnClicked: chooseFolder},
 						d.PushButton{Text: "Убрать", OnClicked: func() { outputPath.SetText(""); resetResult() }},
 					}},
@@ -196,7 +334,12 @@ func main() {
 					d.PushButton{AssignTo: &sign, Text: "Подписать локально", OnClicked: func() { startSigning(false) }},
 					d.PushButton{AssignTo: &publish, Text: "Подписать и опубликовать", OnClicked: func() { startSigning(true) }},
 					d.HSpacer{},
-					d.PushButton{AssignTo: &access, Text: "Доступ к GitHub…", OnClicked: func() { editGitHubAccess(window) }},
+					d.PushButton{AssignTo: &access, Text: "Доступ к GitHub…", OnClicked: func() {
+						editGitHubAccess(window)
+						if fromGitHub() && len(catalog) == 0 {
+							loadReleases()
+						}
+					}},
 				}},
 			d.Composite{Layout: d.HBox{MarginsZero: true, Spacing: 8}, Children: []d.Widget{
 				d.PushButton{AssignTo: &openFolder, Text: "Открыть папку", OnClicked: func() {
@@ -215,6 +358,19 @@ func main() {
 		walk.MsgBox(nil, "Подпись релиза HUB", err.Error(), walk.MsgBoxIconError)
 		return
 	}
-	resetResult()
+	releasePicker.CurrentIndexChanged().Attach(releaseChanged)
+	source.CurrentIndexChanged().Attach(func() {
+		auto := fromGitHub()
+		releaseInputs.SetVisible(auto)
+		manualInputs.SetVisible(!auto)
+		cue := "Рядом с установщиком"
+		if auto {
+			cue = "Загрузки"
+		}
+		outputPath.SetCueBanner(cue)
+		resetResult()
+	})
+	releaseChanged()
+	loadReleases()
 	window.Run()
 }
