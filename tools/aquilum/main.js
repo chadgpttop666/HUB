@@ -17,6 +17,14 @@ import { isFrontmatterExpanded, setFrontmatterExpanded } from "../src/components
 import { frontmatterRange } from "../src/modules/docs/frontmatter";
 import { noteStarterTemplate } from "../src/modules/templates/starter";
 import { applyPlaceholders } from "../src/modules/templates/placeholders";
+import { attachmentByTarget, attachmentTarget, attachmentUrl, downloadAttachment, forgetAttachmentUrls, isBook, isImage, listAttachments, saveAttachment } from "./attachments.js";
+import { openReader, closeReader } from "./reader.js";
+import { folderPath, initializeFolders, inSelectedFolder, newNoteFolder } from "./folders.js";
+import { configureDataview, notePath } from "./dataview-gateway.js";
+import { dataviewTheme } from "../src/components/Editor/extensions/dataview";
+import { findDataviewBlocks } from "../src/components/Editor/extensions/dataview/constructs";
+import { evaluateDataviewQuery } from "../src/components/Editor/extensions/dataview/run";
+import { dataviewDataReady } from "../src/components/Editor/extensions/dataview/prefetch";
 import "../src/styles/index.css";
 import "./app.css";
 
@@ -41,6 +49,10 @@ const graphCanvas = element("graph-canvas");
 const graphOptions = element("graph-options");
 const historyButton = element("history-button");
 const historyDialog = element("history-dialog");
+const attachButton = element("attach");
+const library = element("library");
+let attaching = false;
+let queryTimer;
 let graphCamera = null;
 let graphRevision = 0;
 let graphTheme = 0;
@@ -62,7 +74,9 @@ function activeNote() {
 function updateControls() {
   const job = saves.get(activeId);
   reviewButton.disabled = !notes.has(activeId) || drafts.has(activeId);
-  trashButton.disabled = reviewButton.disabled;
+  trashButton.disabled = reviewButton.disabled || attaching;
+  attachButton.disabled = !notes.has(activeId) || attaching;
+  element("move-note").disabled = activeId === null;
   historyButton.disabled = !notes.has(activeId);
   if (!graphPanel.hidden) return;
   if (job?.conflict) status.textContent = "Получена другая версия. Ctrl+S — сохранить открытый текст.";
@@ -73,7 +87,7 @@ function updateControls() {
 }
 
 function sameContent(left, right) {
-  return left?.title === right?.title && left?.body === right?.body;
+  return left?.title === right?.title && left?.body === right?.body && (left?.folderId ?? null) === (right?.folderId ?? null);
 }
 
 function shouldSave(id) {
@@ -126,6 +140,7 @@ async function persist(id, explicit = false) {
       if (sameContent(current, note)) drafts.delete(id);
       else if (current && !current.createdAt) drafts.set(id, { ...current, createdAt: note.createdAt });
       renderLists();
+      refreshQueries();
     }
   } catch {
     job.error = true;
@@ -143,8 +158,12 @@ function flushDrafts() {
 function findNote(target) {
   if (!trash.has(target) && (notes.has(target) || drafts.has(target))) return drafts.get(target) ?? notes.get(target);
   const name = target.split("#")[0].replace(/\.md$/i, "").trim().toLocaleLowerCase();
-  return [...new Map([...notes, ...drafts]).values()].find(note => !trash.has(note.id) && note.title.trim().toLocaleLowerCase() === name);
+  const all = availableNotes();
+  if (name.includes("/")) return all.find(note => notePath(note).replace(/\.md$/i, "").toLocaleLowerCase() === name.replace(/^\//, ""));
+  return all.find(note => note.title.trim().toLocaleLowerCase() === name);
 }
+
+const availableNotes = () => [...new Map([...notes, ...drafts]).values()].filter(note => !trash.has(note.id));
 
 function noteButton(note) {
   const button = document.createElement("button");
@@ -157,10 +176,9 @@ function noteButton(note) {
 
 function renderLists() {
   const query = element("search").value.trim().toLocaleLowerCase();
-  const all = [...new Map([...notes, ...drafts]).values()].filter(note => !trash.has(note.id))
-    .sort((a, b) => a.title.localeCompare(b.title, "ru"));
+  const all = availableNotes().sort((a, b) => a.title.localeCompare(b.title, "ru"));
   element("note-list").replaceChildren(...all.filter(note =>
-    (note.title + "\n" + note.body).toLocaleLowerCase().includes(query)
+    inSelectedFolder(note) && (note.title + "\n" + note.body).toLocaleLowerCase().includes(query)
   ).map(noteButton));
 
   const inbound = all.filter(note => note.id !== activeId &&
@@ -203,24 +221,30 @@ function updateProperties() {
 function updateDraft(body) {
   const current = activeNote();
   if (!current) return;
-  const draft = { ...current, title: title.value, body };
-  if (!saves.get(activeId)?.writing && sameContent(notes.get(activeId), draft)) {
-    drafts.delete(activeId);
-    const job = saves.get(activeId);
-    if (job) stopTimer(job);
-    saves.delete(activeId);
-  } else {
-    drafts.set(activeId, draft);
-    scheduleSave(activeId);
-  }
-  renderLists();
+  queueDraft({ ...current, title: title.value, body });
   renderOutline();
   updateProperties();
+}
+
+function queueDraft(draft) {
+  const { id } = draft;
+  if (!saves.get(id)?.writing && sameContent(notes.get(id), draft)) {
+    drafts.delete(id);
+    const job = saves.get(id);
+    if (job) stopTimer(job);
+    saves.delete(id);
+  } else {
+    drafts.set(id, draft);
+    scheduleSave(id);
+  }
+  renderLists();
+  refreshQueries();
   updateControls();
 }
 
 function renderGraph() {
-  setGraphNotes([...notes.values()].filter(note => !trash.has(note.id)));
+  setGraphNotes([...notes.values()].filter(note => !trash.has(note.id))
+    .map(note => ({ ...note, folder: folderPath(note.folderId) })));
   render(h(GraphView, {
     key: graphTheme,
     workspacePath: "knowledge",
@@ -255,9 +279,38 @@ function showGraph(open) {
 }
 
 function openWiki(target) {
+  const file = attachmentByTarget(target);
+  if (file && !trash.has(file.noteId)) { void openAttachment(file).catch(showError); return; }
   const linked = findNote(target);
   if (linked) openNote(linked.id);
   else status.textContent = "Заметка по этой ссылке пока отсутствует.";
+}
+
+function refreshQueries() {
+  clearTimeout(queryTimer);
+  const editor = view, id = activeId;
+  if (!editor) return;
+  const queries = [...new Set(findDataviewBlocks(editor.state).map(block => block.query).filter(Boolean))];
+  if (!queries.length) return;
+  queryTimer = setTimeout(async () => {
+    await Promise.all(queries.map(query => evaluateDataviewQuery("knowledge", id, query)));
+    if (view === editor) editor.dispatch({ effects: dataviewDataReady.of(null) });
+  }, 200);
+}
+
+function toggleQueryTask(target, line) {
+  const note = findNote(target);
+  if (!note) throw new Error("Заметка с задачей отсутствует");
+  const lines = note.body.split("\n");
+  const before = lines[line - 1];
+  const after = before?.replace(/^(\s*(?:[-+*]|\d+[.)])\s+\[)([^\]])(?=\])/, (_, start, mark) => start + (mark === " " ? "x" : " "));
+  if (after === before) throw new Error("Задача уже изменилась");
+  lines[line - 1] = after;
+  const body = lines.join("\n");
+  if (note.id === activeId && view) {
+    const editorLine = view.state.doc.line(line);
+    view.dispatch({ changes: { from: editorLine.from, to: editorLine.to, insert: after } });
+  } else queueDraft({ ...note, body });
 }
 
 function showExternalUrl() {
@@ -294,14 +347,18 @@ function openNote(id, { external = false } = {}) {
       doc: note.body,
       extensions: [
         bodySetup, editorMarkdownSupport, syntaxHighlighting(markdownStyles), tablesExtension, frontmatterBlock,
-        aquilumEditorTheme, EditorView.lineWrapping,
+        aquilumEditorTheme, dataviewTheme, EditorView.lineWrapping,
         livePreviewExtension({
-          workspacePath: null,
+          workspacePath: "knowledge",
           notePath: () => id,
-          resolveWikiLinks: async targets => ({ paths: targets.map(target => findNote(target)?.id ?? null), complete: true }),
+          resolveWikiLinks: async targets => ({ paths: targets.map(target => findNote(target)?.id ?? (attachmentByTarget(target) ? target : null)), complete: true }),
           onOpenWikiLink: openWiki,
           onOpenExternalUrl: showExternalUrl,
-          onReadBook: () => { status.textContent = "Читалка Aquilum доступна в настольной версии."; },
+          onReadBook: ({ bookFile }) => {
+            const file = attachmentByTarget(bookFile);
+            if (file && !trash.has(file.noteId)) void openAttachment(file).catch(showError);
+            else status.textContent = "Прикрепи файл книги к заметке.";
+          },
         }),
         editorLinkExtension(openWiki, showExternalUrl, false),
         EditorView.contentAttributes.of({ "aria-label": "Текст заметки" }),
@@ -315,24 +372,30 @@ function openNote(id, { external = false } = {}) {
   renderOutline();
   updateProperties();
   updateControls();
+  void renderAttachments();
+  refreshQueries();
 }
 
 function closeNote() {
   view?.destroy();
   view = null;
   activeId = null;
+  closeReader();
+  forgetAttachmentUrls();
   if (historyDialog.open) historyDialog.close();
   element("outline-panel").hidden = true;
   element("note").hidden = true;
   element("note-actions").hidden = true;
   element("empty").hidden = !graphPanel.hidden;
   updateControls();
+  void renderAttachments();
 }
 
 function renderNoteIndex() {
   renderLists();
   if (!graphPanel.hidden) renderGraph();
   view?.dispatch({ effects: invalidateWikiLinks.of(undefined) });
+  refreshQueries();
 }
 
 function receiveTrashChanges(changes, { source }) {
@@ -400,7 +463,7 @@ function receiveChanges(changes, { source }) {
 
 function makeNote(titleText = "", body = "") {
   const id = crypto.randomUUID();
-  drafts.set(id, { id, title: titleText, body });
+  drafts.set(id, { id, title: titleText, body, folderId: newNoteFolder() });
   openNote(id);
   scheduleSave(id);
   title.focus();
@@ -412,12 +475,84 @@ async function importNotes() {
     id: crypto.randomUUID(),
     title: file.name.replace(/\.(?:md|markdown|txt)$/i, "").slice(0, title.maxLength),
     body: await file.text(),
+    folderId: newNoteFolder(),
   })));
   for (const note of imported) {
     drafts.set(note.id, note);
     scheduleSave(note.id);
   }
   if (imported.length) openNote(imported[0].id);
+}
+
+function insertAtEnd(id, text) {
+  const note = drafts.get(id) ?? notes.get(id);
+  if (!note || trash.has(id)) return;
+  const addition = `${note.body.trim() ? "\n\n" : ""}${text}\n`;
+  if (activeId === id && view) view.dispatch({ changes: { from: view.state.doc.length, insert: addition } });
+  else queueDraft({ ...note, body: note.body + addition });
+}
+
+async function openAttachment(file) {
+  if (isBook(file)) {
+    await openReader(file, passage => insertAtEnd(file.noteId, passage.split("\n").map(line => `> ${line}`).join("\n")));
+  } else {
+    await downloadAttachment(file);
+  }
+}
+
+function attachmentButton(file) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = file.name;
+  button.title = isBook(file) ? "Открыть книгу" : "Скачать файл";
+  button.addEventListener("click", () => {
+    if (library.open) library.close();
+    void openAttachment(file).catch(showError);
+  });
+  return button;
+}
+
+async function renderAttachments() {
+  const panel = element("attachments");
+  const id = activeId;
+  const files = id ? await listAttachments(id) : [];
+  if (id !== activeId) return;
+  panel.replaceChildren(...files.map(attachmentButton));
+  panel.hidden = !files.length;
+}
+
+async function attachFiles() {
+  if (!notes.has(activeId) || attaching) return;
+  const id = activeId;
+  attaching = true;
+  updateControls();
+  try {
+    const files = await hub.files.pick({ multiple: true });
+    for (const [index, picked] of files.entries()) {
+      if (trash.has(id) || !notes.has(id)) throw new Error("Заметка уже в мусоре");
+      status.textContent = `Добавляется файл ${index + 1} из ${files.length}…`;
+      const file = await saveAttachment(id, picked);
+      const target = attachmentTarget(file);
+      if (isImage(file)) await attachmentUrl("knowledge", target);
+      const name = file.name.replace(/[\[\]#|\n\r]/g, "_");
+      insertAtEnd(id, isImage(file) ? `![[${target}]]` : `[[${target}|${name}]]`);
+    }
+  } finally {
+    attaching = false;
+    updateControls();
+    void renderAttachments();
+  }
+}
+
+async function renderLibrary() {
+  const books = (await listAttachments()).filter(file => notes.has(file.noteId) && !trash.has(file.noteId) && isBook(file));
+  const list = element("books");
+  list.replaceChildren(...books.map(file => {
+    const item = document.createElement("li");
+    item.append(attachmentButton(file));
+    return item;
+  }));
+  if (!books.length) list.textContent = "Прикрепи книгу EPUB, FB2, MOBI или AZW3 к заметке.";
 }
 
 function exportNote() {
@@ -481,6 +616,21 @@ async function start() {
   }
   hub.data.watch(prefix, receiveChanges);
   hub.data.watch(trashPrefix, receiveTrashChanges);
+  await initializeFolders(renderNoteIndex, activeNote, (id, folderId) => {
+    const note = drafts.get(id) ?? notes.get(id);
+    if (note && !trash.has(id)) queueDraft({ ...note, folderId });
+  });
+  configureDataview(availableNotes, findNote, toggleQueryTask);
+  hub.data.watch("attachments/", async (changes, { source }) => {
+    if (source !== "external") return;
+    void renderAttachments();
+    if (library.open) void renderLibrary();
+    const editor = view;
+    if (!editor || !changes.some(change => change.key.startsWith(`attachments/${activeId}/`))) return;
+    const files = await listAttachments(activeId);
+    await Promise.all(files.filter(isImage).map(file => attachmentUrl("knowledge", attachmentTarget(file))));
+    if (view === editor) editor.dispatch({ effects: dataviewDataReady.of(null) });
+  });
   hub.apps.onOpen(action => {
     if (action.open === "note") openNote(action.id);
   });
@@ -494,6 +644,11 @@ async function start() {
   });
   element("import-notes").addEventListener("click", () => void importNotes().catch(showError));
   element("export-note").addEventListener("click", exportNote);
+  attachButton.addEventListener("click", () => void attachFiles().catch(showError));
+  element("library-open").addEventListener("click", () => {
+    library.showModal();
+    void renderLibrary().catch(showError);
+  });
   trashButton.addEventListener("click", () => void trashNote());
   element("open-trash").addEventListener("click", () => {
     void hub.apps.open("nine-lists", { open: "trash" }).catch(showError);
@@ -534,5 +689,6 @@ async function start() {
     void hub.apps.open("repetition", { open: "knowledge-question", id: activeId }).catch(showError);
   });
   renderLists();
+  document.querySelector(".knowledge").inert = false;
 }
 void start().catch(showError);

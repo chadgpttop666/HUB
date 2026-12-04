@@ -9,17 +9,27 @@ export default defineConfig({
   resolve: {
     alias: {
       "@tauri-apps/api/event": fileURLToPath(new URL("./aquilum-events.js", import.meta.url)),
+      "foliate-js": fileURLToPath(new URL("../vendor/foliate-js", import.meta.url)),
     },
   },
   plugins: [
     preact(),
     {
-      name: "hub-graph-data",
+      name: "hub-aquilum-data",
       enforce: "pre",
       load(id) {
-        if (!id.replaceAll("\\", "/").endsWith("/src/modules/graph/gateway.ts")) return;
-        const gateway = fileURLToPath(new URL("./graph-gateway.js", import.meta.url));
-        return "export { loadGraphSnapshot, loadGraphPaths } from " + JSON.stringify(gateway) + ";";
+        const path = id.replaceAll("\\", "/");
+        const adapters = [
+          ["graph/gateway", "graph-gateway", "loadGraphSnapshot, loadGraphPaths"],
+          ["docs/dataview", "dataview-gateway", "runDataviewQuery, dataviewErrorMessage"],
+          ["documents/toggleTaskInFile", "dataview-gateway", "toggleTaskInFile"],
+          ["docs/vaultAttachments", "attachments", "attachmentUrl, cachedAttachmentUrl, forgetAttachmentUrls"],
+        ];
+        const adapter = adapters.find(([module]) => path.endsWith(`/src/modules/${module}.ts`));
+        if (!adapter) return;
+        const [, file, exports] = adapter;
+        const gateway = fileURLToPath(new URL(`./${file}.js`, import.meta.url));
+        return `export { ${exports} } from ${JSON.stringify(gateway)};`;
       },
     },
   ],

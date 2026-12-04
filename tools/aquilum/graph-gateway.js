@@ -70,10 +70,13 @@ function layout(degrees, edges) {
 
 export async function loadGraphSnapshot() {
   const byTitle = new Map();
+  const byPath = new Map();
   noteIds.clear();
   paths = notes.map((note, index) => {
     const title = normalizeTitle(note.title);
     if (title && !byTitle.has(title)) byTitle.set(title, index);
+    const relative = normalizeTitle([note.folder, note.title].filter(Boolean).join("/"));
+    if (relative && !byPath.has(relative)) byPath.set(relative, index);
     const path = '/' + note.id + '/' + (note.title.trim().replace(/[\\/]/g, '∕') || 'Без названия') + '.md';
     noteIds.set(path, note.id);
     return path;
@@ -83,7 +86,8 @@ export async function loadGraphSnapshot() {
   const seen = new Set();
   for (const [source, note] of notes.entries()) {
     for (const target of wikiTargets(note.body)) {
-      const index = byTitle.get(normalizeTitle(target));
+      const name = normalizeTitle(target).replace(/^\//, "");
+      const index = name.includes("/") ? byPath.get(name) : byTitle.get(name);
       if (index === undefined || index === source) continue;
       const key = Math.min(index, source) + "/" + Math.max(index, source);
       if (seen.has(key)) continue;

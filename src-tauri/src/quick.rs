@@ -10,6 +10,8 @@
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
+
+pub(crate) const ATTACHMENT_LIMIT: u64 = 128 * 1024 * 1024;
 use crypto_box::{PublicKey, SecretKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -113,9 +115,9 @@ impl Quick {
         if text.is_empty() && files.is_empty() {
             return Err("Напишите мысль или добавьте файл".into());
         }
-        const LIMIT: usize = 24 * 1024 * 1024;
+        const LIMIT: usize = ATTACHMENT_LIMIT as usize;
         if files.len() > 8 || files.iter().map(|file| file.data.len()).sum::<usize>() > LIMIT / 3 * 4 + 8 * 4 {
-            return Err("До 8 файлов общим размером до 24 МиБ".into());
+            return Err("До 8 файлов общим размером до 128 МиБ".into());
         }
         let mut item = make_item(text, device);
         if !files.is_empty() {
@@ -128,7 +130,7 @@ impl Quick {
                 size += bytes.len();
                 attachments.push(json!({"name": file.name, "type": file.mime, "lastModified": file.last_modified, "size": bytes.len()}));
             }
-            if size > LIMIT { return Err("Суммарный размер вложений превышает 24 МиБ".into()); }
+            if size > LIMIT { return Err("Суммарный размер вложений превышает 128 МиБ".into()); }
             item["attachments"] = json!(attachments);
         }
         let pending = Pending { item, files };

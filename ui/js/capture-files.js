@@ -19,7 +19,7 @@ export async function readDroppedFiles(paths, capture = false) {
     const bytes = await core.readDroppedFile(path);
     const name = droppedName(path), file = new File([bytes], name, { type: photoType({ name }) });
     total += file.size;
-    if (!capture && total > 64 * 1024 * 1024) throw new Error("Файлы занимают больше 64 МБ");
+    if (!capture && total > attachmentLimits.bytes) throw new Error("Общий размер файлов должен быть до 128 МБ");
     files.push(file);
     if (capture) checkedFiles(files);
   }

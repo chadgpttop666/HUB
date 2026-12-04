@@ -534,9 +534,9 @@ async fn read_dropped_file(window: WebviewWindow, store: State<'_, Store>, files
         }
         let file = fs::File::open(path).map_err(|e| format!("Не удалось открыть файл: {e}"))?;
         let mut bytes = Vec::new();
-        file.take(packages::MAX_TOTAL + 1).read_to_end(&mut bytes).map_err(|e| format!("Не удалось прочитать файл: {e}"))?;
-        if bytes.len() as u64 > packages::MAX_TOTAL {
-            return Err("Файл больше 64 МБ. Откройте его через выбор файла в приложении".into());
+        file.take(quick::ATTACHMENT_LIMIT + 1).read_to_end(&mut bytes).map_err(|e| format!("Не удалось прочитать файл: {e}"))?;
+        if bytes.len() as u64 > quick::ATTACHMENT_LIMIT {
+            return Err("Файл больше 128 МБ".into());
         }
         Ok(Response::new(bytes))
     }).await.map_err(|e| e.to_string())?

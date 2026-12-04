@@ -29,6 +29,28 @@ let receivingTrash = 0, trashLoading = false, trashFailed = false, sharedTrash =
 let organization = { sections: [], placements: {} }, preferences = {};
 let menuAnchor = null, menuActions = [], confirmation = null, editorSnapshot = "", editorTrigger = null;
 let drag = null, dropHint = null, ignoreDragClick = false;
+let manageProjectList = false;
+const projectWrites = new Map();
+const projects = window.HubProjects({
+  render, confirm: confirmAction, newId,
+  error: error => H.toast(errorText(error), { tone: "warning", icon: "circle-alert" }),
+  project: id => records.has(id) && currentRecord(records.get(id)),
+  taskExists: id => records.has(id),
+  detachTask: async id => {
+    if (!id || !records.has(id)) return;
+    const task = currentRecord(records.get(id));
+    delete task.projectStep;
+    await save(task, { changed: true });
+  },
+  switchLayout: () => { manageProjectList = true; render(); },
+  saveField: saveProjectField,
+  menu: (id, button) => showMenu(button, [
+    ["Изменить параметры", () => edit(currentRecord(records.get(id)), button), "pencil"],
+    ["Переместить проект", () => openMove([id]), "arrow-right"],
+    ["Завершить проект", () => complete(id, button), "circle-check"],
+    ["В мусор", () => trashRecord(id), "trash-2"],
+  ]),
+});
 
 const isTrash = () => selected === "trash";
 const supportsSections = list => Object.hasOwn(lists, list) && list !== "done";
@@ -105,6 +127,11 @@ function currentRecord(entry) {
     (placement.recordRevision ?? null) === (entry.placementRevision ?? null)
     ? { ...entry, list: placement.list, sectionId: placement.sectionId, completedAt: placement.completedAt, completedFrom: placement.completedFrom }
     : entry;
+  const step = projects.read(current.projectStep);
+  if (step?.completed && current.list !== "done") return { ...classify(current, "done", null), completedAt: step.completedAt };
+  if (step && !step.completed && current.list === "done") {
+    return classify(current, current.completedFrom?.list || "backlog", current.completedFrom?.sectionId);
+  }
   return { ...current, sectionId: validSection(current.list, current.sectionId) };
 }
 
@@ -138,6 +165,19 @@ async function save(entry, { changed = false } = {}) {
   return next;
 }
 
+function saveProjectField(id, field, value) {
+  const saved = (projectWrites.get(id) || Promise.resolve()).catch(() => {}).then(async () => {
+    if (!records.has(id)) throw new Error("Проект уже удалён");
+    const project = currentRecord(records.get(id));
+    if (project.trashedAt) throw new Error("Проект перемещён в мусор");
+    if (field === "text" && !value.trim()) throw new Error("Введи название проекта");
+    await save({ ...project, [field]: field === "text" ? value.trim() : value }, { changed: true });
+  });
+  projectWrites.set(id, saved);
+  void saved.finally(() => { if (projectWrites.get(id) === saved) projectWrites.delete(id); }).catch(() => {});
+  return saved;
+}
+
 function sectionIcon(section) {
   const icon = Object.hasOwn(sectionIcons, section?.icon) ? section.icon : "folder";
   const color = Object.hasOwn(sectionColors, section?.color) ? section.color : "neutral";
@@ -145,7 +185,7 @@ function sectionIcon(section) {
 }
 
 function details(entry) {
-  const pairs = entry.list === "projects" ? [["Результат", entry.outcome], ["Первый шаг", entry.nextStep]]
+  const pairs = entry.list === "projects" ? [["Результат", entry.completionCriteria ?? entry.outcome], ["Первый шаг", entry.nextStep]]
     : entry.list === "waiting" ? [["От кого ждём", entry.who]] : [];
   const visible = pairs.filter(([, value]) => value);
   return visible.length ? `<dl class="lists-details">${visible.map(([label, value]) => `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join("")}</dl>` : "";
@@ -190,6 +230,7 @@ function recordHTML(entry, searching) {
 
 function matchesSearch(entry, words, includeSection = false) {
   const values = [titleOf(entry), entry.who, entry.outcome, entry.nextStep, lists[entry.list]?.title,
+    entry.decomposition, entry.completionCriteria, entry.discussionNotes,
     entry.trashOrigin === "knowledge" ? "База знаний" : "",
     includeSection ? findSection(entry.list, entry.sectionId)?.name : "", ...(entry.tags || []), ...(entry.attachments || []).map(file => file.name)];
   return searchMatches(normalizeSearch(values.join(" ")), words);
@@ -286,6 +327,7 @@ function render() {
   const query = searching ? words : localWords;
   const rows = sorted(query.length ? unfiltered.filter(entry => matchesSearch(entry, query, searching)) : [...unfiltered],
     searching ? "default" : sortingFor(selected));
+  const projectWorkspace = loaded && selected === "projects" && !searching && !manageProjectList;
   const canAdd = loaded && !searching && supportsSections(selected);
 
   for (const button of $("tabs").querySelectorAll("[data-list]")) {
@@ -313,7 +355,7 @@ function render() {
   $("move-selected").disabled = checked.size === 0;
   $("overview").hidden = !overview;
   $("overview").innerHTML = overview ? overviewHTML(sections, groups, localWords) : "";
-  $("layout").hidden = overview;
+  $("layout").hidden = overview || projectWorkspace;
   $("sidebar").hidden = searching || !sections.length;
   $("layout").classList.toggle("lists-layout--sections", !$("sidebar").hidden);
   $("section-panel").classList.toggle("lists-section-panel--open", mobileSections);
@@ -338,6 +380,10 @@ function render() {
   $("more").hidden = rows.length <= limit;
   $("more").textContent = `Показать ещё ${Math.min(pageSize, Math.max(0, rows.length - limit))}`;
   $("add-row").hidden = !canAdd || !rows.length || overview || choosing;
+  $("list-title").closest("header").hidden = projectWorkspace;
+  if (projectWorkspace) $("local-search-box").hidden = true;
+  $("project-workspace-return").hidden = selected !== "projects" || !manageProjectList || searching;
+  projects.render(sorted([...listEntries], sortingFor(selected)), projectWorkspace);
 
   if (focus?.isConnected) return;
   if (focusedRow) focusRecord(focusedRow.dataset.id, focus.dataset.action || "edit");
@@ -373,11 +419,13 @@ function select(id, options = {}) {
     trashFailed = false;
   }
   if (id !== selected) {
+    manageProjectList = false;
     localSearch.value = "";
     localSearchOpen = false;
   }
   stopChoosing();
   selected = id;
+  if (id === "projects" && options.section && options.section !== "all") manageProjectList = true;
   search.value = "";
   returnQuery = options.returnQuery || "";
   if (options.section) remember({ mode: "list", section: options.section });
@@ -428,7 +476,7 @@ function updateSectionPicker(selectElement, fieldId, list, selectedSection) {
 
 function updateEditor(sectionId = "") {
   $("who-field").hidden = fields.list.value !== "waiting";
-  $("project-fields").hidden = fields.list.value !== "projects";
+  $("project-fields").hidden = fields.list.value !== "projects" || (!!editing && selected === "projects" && !manageProjectList);
   updateSectionPicker(fields.section, "entry-section-field", fields.list.value, sectionId);
 }
 
@@ -504,8 +552,11 @@ form.onsubmit = event => {
     const entry = editing?.entry || { id: newId(), created: new Date().toISOString(), tags: [] };
     const next = classify({ ...entry, text }, fields.list.value, fields.section.value);
     for (const field of ["who", "outcome", "nextStep"]) {
-      if (field === "who" ? next.list === "waiting" : next.list === "projects") next[field] = fields[field].value.trim();
+      if (field === "who" ? next.list === "waiting" : !$("project-fields").hidden) next[field] = fields[field].value.trim();
     }
+    const linkedStep = projects.read(entry.projectStep);
+    if (linkedStep && linkedStep.completed !== (next.list === "done")) await projects.complete(linkedStep, next.list === "done");
+    if (next.list === "projects") projects.select(next.id);
     await save(next, { changed: !!editing });
     if (!search.value.trim() && next.list !== selected) select(next.list, { section: next.sectionId || "all", returnQuery });
     editor.close();
@@ -644,6 +695,10 @@ async function moveRecords(entries, list, sectionId) {
     if (records.has(id) && (placement.recordRevision ?? null) !== (records.get(id).placementRevision ?? null)) placements.delete(id);
   }
   await saveOrganization({ ...organization, placements: Object.fromEntries(placements) });
+  for (const entry of entries) {
+    const step = projects.read(entry.entry.projectStep);
+    if (step && step.completed !== (list === "done")) await projects.complete(step, list === "done");
+  }
   stopChoosing();
   render();
   H.toast(entries.length === 1 ? "Запись перемещена" : "Записи перемещены", { icon: "check" });
@@ -697,6 +752,15 @@ async function download(entry, index, fromInbox) {
 function complete(id, button) {
   void run(async () => {
     const entry = capture(id).entry;
+    const step = projects.read(entry.projectStep);
+    if (step) {
+      await projects.complete(step, true);
+      H.toast("Шаг проекта выполнен", { icon: "check", action: "Отменить", onAction: () => void run(async () => {
+        const current = projects.read(entry.projectStep);
+        if (current?.completed) await projects.complete(current, false);
+      }) });
+      return;
+    }
     const saved = await save(classify(entry, "done", null), { changed: true });
     H.toast("Перенесено в «Сделано»", { icon: "check", action: "Отменить", timeout: 6000, onAction: () => void run(async () => {
       if (!sameData(records.get(id), saved) || currentRecord(saved).list !== "done" || currentRecord(saved).trashedAt) {
@@ -767,7 +831,9 @@ function purgeRecord(entry) {
 }
 
 function locate(entry) {
+  if (entry.list === "projects") projects.select(entry.id);
   select(entry.list, { section: entry.sectionId || (sectionsFor(entry.list).length ? "unassigned" : "all"), returnQuery: search.value });
+  if (entry.list === "projects" && !$("project-workspace").hidden) { $("project-name").focus(); return; }
   const position = [...records.values()].map(currentRecord).filter(item => item.list === entry.list &&
     !item.trashedAt && (selection() === "all" || (item.sectionId || "unassigned") === selection()));
   const index = sorted(position, sortingFor(selected)).findIndex(item => item.id === entry.id);
@@ -956,6 +1022,7 @@ for (const dialog of [$("move-dialog"), $("section-editor"), $("confirmation")])
   dialog.addEventListener("cancel", event => { if (saving) event.preventDefault(); });
 }
 $("trash").onclick = () => select("trash");
+$("project-workspace-return").onclick = () => { manageProjectList = false; render(); };
 $("search-clear").onclick = () => { search.value = ""; resetRows(); render(); search.focus(); };
 search.addEventListener("input", () => { stopChoosing(); resetRows(); render(); });
 localSearch.addEventListener("input", () => { resetRows(); render(); });
@@ -1115,7 +1182,7 @@ async function load() {
   render();
 }
 
-const ready = load();
+const ready = Promise.all([projects.load(), load()]).then(() => render());
 hub.data.watch("", async (changes, { source }) => {
   if (source !== "external") return;
   await ready;
@@ -1125,6 +1192,8 @@ hub.data.watch("", async (changes, { source }) => {
       organization = readOrganization(change.value);
     } else if (change.key.startsWith(orderPrefix)) {
       readOrder(change.key, change.value);
+    } else if (change.key.startsWith("project-steps/")) {
+      projects.accept(change.key, change.value);
     } else if (change.key.startsWith(prefix)) {
       const id = change.key.slice(prefix.length);
       if (validRecord(change.key, change.value)) records.set(id, change.value);
@@ -1138,7 +1207,11 @@ hub.data.watch("", async (changes, { source }) => {
 hub.inbox.onItem(async (item, { id: deliveryId, type }) => {
   await ready;
   if (!Object.hasOwn(lists, type)) return false;
-  if (records.has(item.id)) return;
+  if (records.has(item.id)) {
+    const step = projects.read(item.projectStep);
+    if (step && type === "done" && records.get(item.id)?.inboxDeliveryId === deliveryId) await projects.complete(step, true);
+    return;
+  }
   if (imports.has(item.id)) return imports.get(item.id);
   const receive = (async () => {
     const attachments = [];
@@ -1147,8 +1220,11 @@ hub.inbox.onItem(async (item, { id: deliveryId, type }) => {
       await hub.data.set(key, file);
       attachments.push({ key, name: file.name, size: file.size });
     }
-    const { id, text, created, device, tags, source } = item;
-    await save(classify({ id, text, created, device, tags, source, attachments, inboxDeliveryId: deliveryId }, type, null));
+    const { id, text, created, device, tags, source, projectStep } = item;
+    const step = projects.read(projectStep);
+    const entry = { id, text, created, device, tags, source, attachments, inboxDeliveryId: deliveryId, ...(projectStep ? { projectStep } : {}) };
+    await save(classify(entry, step && type === "done" ? "backlog" : type, null));
+    if (step && type === "done") await projects.complete(step, true);
   })();
   imports.set(item.id, receive);
   try { await receive; } finally { imports.delete(item.id); }

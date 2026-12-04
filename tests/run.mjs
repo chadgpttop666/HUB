@@ -1869,6 +1869,60 @@ await test("База знаний: общий мусор, восстановле
   } finally { await box.close(); }
 });
 
+await test("Проекты: шаги и задачи Корзины разделяют состояние выполнения", async () => {
+  const box = await browser.newPage({ viewport: { width: 1000, height: 820 } });
+  try {
+    await box.addInitScript(password => {
+      if (window !== window.top) return;
+      localStorage.setItem("hubdev-keys", password);
+      if (!sessionStorage.getItem("project-test")) {
+        localStorage.setItem("hubdev:nine-lists:records/legacy-project", JSON.stringify({
+          id: "legacy-project", list: "projects", text: "Поступление", outcome: "Получить документы", nextStep: "Собрать список вузов",
+        }));
+        sessionStorage.setItem("project-test", "1");
+      }
+    }, PASSWORD);
+    async function openProjects() {
+      await box.getByText("Нажмите любую клавишу").waitFor();
+      await box.keyboard.press("Space");
+      await box.fill(".hub-lock__form input", PASSWORD);
+      await box.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("nine-lists"));
+      await box.evaluate(() => window.__hubShell.openApp("nine-lists"));
+      await app.locator('[data-list="projects"]').click();
+    }
+    const app = box.frameLocator('iframe[data-app="nine-lists"]');
+    await box.goto(URL0);
+    await openProjects();
+    eq(await app.getByLabel("Критерий завершения").inputValue(), "Получить документы");
+    eq(await app.locator("#project-next-text").innerText(), "Собрать список вузов");
+    await app.getByLabel("Декомпозиция").fill("Сроки\nДокументы");
+    await app.getByRole("button", { name: "Добавить шаг" }).click();
+    const second = app.getByRole("textbox", { name: "Шаг 2" });
+    await second.fill("Записаться на консультацию");
+    await second.press("Enter");
+    await app.locator(".project-step").nth(1).getByRole("button", { name: "Перетащить шаг" }).press("ArrowUp");
+    await app.locator("#project-next-text").getByText("Записаться на консультацию").waitFor();
+    const first = app.locator(".project-step").first();
+    await first.getByRole("button", { name: "Отправить шаг в Корзину" }).click();
+    await first.getByText("В Корзине", { exact: true }).waitFor();
+    eq(await box.evaluate(() => window.__hubShell.state.items.length), 1);
+    assert(await first.getByRole("button", { name: "Отправить шаг в Корзину" }).isDisabled(), "повторная отправка недоступна");
+    await box.evaluate(() => window.__hubShell.go("triage"));
+    await box.getByRole("button", { name: "Готово", exact: true }).click();
+    await box.waitForFunction(() => !window.__hubShell.state.items.length);
+    await box.evaluate(() => window.__hubShell.openApp("nine-lists"));
+    await first.getByRole("button", { name: "Отменить выполнение шага" }).waitFor({ timeout: 12000 });
+    assert((await app.locator("#project-progress").innerText()).includes("50%"), "прогресс обновился из Корзины");
+    await first.getByRole("button", { name: "Отменить выполнение шага" }).click();
+    await app.locator('[data-list="backlog"]').click();
+    await app.getByRole("button", { name: "Записаться на консультацию" }).waitFor();
+    await box.reload();
+    await openProjects();
+    eq(await app.getByLabel("Декомпозиция").inputValue(), "Сроки\nДокументы");
+    eq(await app.getByRole("textbox", { name: "Шаг 1" }).inputValue(), "Записаться на консультацию");
+  } finally { await box.close(); }
+});
+
 await test("9 списков: направления разбора, календарь, сделано и восстановление мусора на телефоне", async () => {
   const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, deviceScaleFactor: 1 });
   try {
@@ -1907,6 +1961,7 @@ await test("9 списков: направления разбора, кален�
       ["backlog", "projects", "waiting", "someday"], "порядок вкладок 9 списков");
     for (const index of [0, 2, 3, 4, 1]) {
       await app.getByRole("button", { name: destinations[index], exact: true }).click();
+      if (destinations[index] === "Проекты") await app.getByRole("button", { name: "Управление списком" }).click();
       await row(texts[index]).waitFor();
     }
     await row(texts[1]).getByRole("button", { name: "Действия записи" }).click();
@@ -2015,6 +2070,7 @@ await test("9 списков: направления разбора, кален�
     await app.getByRole("button", { name: "Мусор", exact: true }).click();
     await row(persisted.text).waitFor();
     await app.getByRole("button", { name: "Проекты", exact: true }).click();
+    await app.getByRole("button", { name: "Управление списком" }).click();
     await row(texts[1]).getByText("Снять размеры").waitFor();
     await phone.evaluate(async () => {
       const { core, host } = window.__hubShell;

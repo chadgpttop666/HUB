@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>9 списков</title>
   <link rel="stylesheet" href="lists.css">
+  <link rel="stylesheet" href="projects.css">
+  <script defer src="projects.js"></script>
   <script defer src="lists.js"></script>
 </head>
 <body>
@@ -27,6 +29,7 @@
         <p class="hub-muted lists-count" id="list-count" aria-live="polite"></p>
       </div>
       <div class="lists-controls">
+        <button class="hub-btn hub-btn--sm hub-btn--quiet" id="project-workspace-return" type="button" hidden>Рабочее пространство</button>
         <button class="hub-btn hub-btn--sm" id="first-section" type="button" data-action="new-section"><i data-icon="folder-plus"></i>Создать подраздел</button>
         <div class="lists-modes" id="modes" role="group" aria-label="Представление">
           <button class="hub-btn hub-btn--sm hub-btn--icon" data-mode="list" type="button" aria-label="Список" title="Список" aria-pressed="true"><i data-icon="panel-left"></i></button>
@@ -52,6 +55,37 @@
       <button class="hub-btn hub-btn--sm hub-btn--quiet" type="button" data-action="cancel-selection">Отмена</button>
     </div>
     <div id="overview" class="lists-overview" hidden></div>
+    <div id="project-workspace" class="project-workspace" hidden>
+      <aside class="project-sidebar" aria-label="Проекты">
+        <header class="project-line"><h2>Проекты</h2><button class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" type="button" data-action="add" aria-label="Создать проект"><i data-icon="plus"></i></button></header>
+        <nav id="project-picker" aria-label="Выбрать проект"></nav>
+        <button class="hub-btn hub-btn--sm hub-btn--quiet" type="button" data-action="add"><i data-icon="plus"></i>Новый проект</button>
+        <button class="hub-btn hub-btn--sm hub-btn--quiet" id="project-layout-switch" type="button">Управление списком</button>
+      </aside>
+      <section id="project-detail" class="project-detail" aria-label="Выбранный проект" hidden>
+        <header class="project-heading">
+          <div class="project-line">
+            <input id="project-name" aria-label="Название проекта" maxlength="4000">
+            <button id="project-menu" class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" type="button" aria-label="Действия проекта" aria-expanded="false"><i data-icon="ellipsis"></i></button>
+          </div>
+          <p id="project-progress" class="hub-muted"></p>
+        </header>
+        <button id="project-next" type="button" class="project-next"><span>Следующее действие</span><strong id="project-next-text"></strong></button>
+        <div class="project-columns">
+          <section class="project-card project-steps" aria-labelledby="project-steps-title">
+            <h3 id="project-steps-title"><i data-icon="list-checks"></i>Шаги</h3>
+            <ol id="project-steps"></ol>
+            <button id="project-add-step" class="hub-btn hub-btn--sm hub-btn--quiet" type="button"><i data-icon="plus"></i>Добавить шаг</button>
+          </section>
+          <aside class="project-info" aria-label="Информация о проекте">
+            <label class="project-card"><span><i data-icon="brain"></i>Декомпозиция</span><textarea data-project-field="decomposition" placeholder="Идеи, вопросы и варианты"></textarea></label>
+            <label class="project-card"><span><i data-icon="circle-check"></i>Критерий завершения</span><textarea data-project-field="completionCriteria" placeholder="Как понять, что проект завершён?"></textarea></label>
+            <label class="project-card"><span><i data-icon="notebook-pen"></i>С кем обсудить</span><textarea data-project-field="discussionNotes" placeholder="Люди и вопросы для обсуждения"></textarea></label>
+          </aside>
+        </div>
+      </section>
+      <p class="hub-muted project-empty" id="project-empty">Создай проект или перенеси его из Корзины.</p>
+    </div>
     <div class="lists-layout" id="layout">
       <aside class="lists-sidebar" id="sidebar" aria-label="Подразделы" hidden>
         <button class="hub-btn hub-btn--sm lists-mobile-sections" id="mobile-sections" type="button" data-action="toggle-sections" aria-controls="section-panel" aria-expanded="false"></button>

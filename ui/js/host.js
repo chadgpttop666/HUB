@@ -16,7 +16,7 @@ const LS_CHARS = new RegExp("[" + String.fromCharCode(0x2028) + String.fromCharC
 export const safeJson = v => JSON.stringify(v).replace(/</g, "\\u003c").replace(LS_CHARS, c => "\\u" + c.charCodeAt(0).toString(16));
 const escAttr = s => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 
-export function buildCsp(base, appBase, network) {
+export function buildCsp(base, appBase, network, wasm = false) {
   const hub = base;                     // папка с hub.css, шрифтами и hub-app.js
   const own = appBase;                  // папка самого приложения
   const net = (Array.isArray(network) ? network.slice(0, 32) : []).flatMap(value => {
@@ -28,7 +28,7 @@ export function buildCsp(base, appBase, network) {
   });
   return [
     "default-src 'none'",
-    `script-src 'unsafe-inline' ${hub}_hub/ ${own}`,
+    `script-src 'unsafe-inline' ${wasm ? "'wasm-unsafe-eval' " : ""}${hub}_hub/ ${own}`,
     `style-src 'unsafe-inline' ${hub}_hub/ ${own}`,
     `font-src ${hub}_hub/ ${own} data:`,
     `img-src ${own} ${hub}_hub/ data: blob:`,
@@ -138,7 +138,7 @@ export class AppHost {
     f.patchId = 0;
     const boot = { appId: id, session, platform: document.documentElement.dataset.platform || "pc", data: dump.json, blobs: dump.blobs, theme: this.getTheme(), shortcuts: this.getShortcuts(), visible: this.active === id, statisticsScreen: f.statisticsScreen };
     const network = (app.manifest.permissions && app.manifest.permissions.network) || [];
-    const csp = buildCsp(base, appBase, network);
+    const csp = buildCsp(base, appBase, network, id === "knowledge" && app.source === "builtin");
     const prelude =
       `<meta http-equiv="Content-Security-Policy" content="${escAttr(csp)}">` +
       `<base href="${escAttr(appBase)}">` +
@@ -229,6 +229,10 @@ export class AppHost {
 
   knowledgeTrashChanged(keys) {
     if (!keys?.length || keys.some(key => key.startsWith("trash/"))) this.trashChanged();
+  }
+
+  projectInboxChanged() {
+    if (this.active === "nine-lists" && this.apps.get("nine-lists")?.source === "builtin") this.post("nine-lists", "inbox.project-step-changed");
   }
 
   activityChanged(keys) {
@@ -466,6 +470,40 @@ export class AppHost {
           if (files.length) { permission("files"); active(); }
           const item = await this.state.addWithFiles(p.text, { tags: Array.isArray(p.tags) ? p.tags : [], source: id }, files, files.length ? active : undefined);
           reply(item ? { id: item.id } : null);
+          break;
+        }
+        case "inbox.project-step.list":
+        case "inbox.project-step.send":
+        case "inbox.project-step.completed": {
+          if (id !== "nine-lists" || this.apps.get(id)?.source !== "builtin") throw new Error("Доступно встроенным «9 спискам»");
+          active();
+          if (m.method === "inbox.project-step.list") {
+            reply(this.state.items.filter(item => item.projectStep).map(item => item.id));
+            break;
+          }
+          const valid = value => typeof value === "string" && /^[a-z0-9-]{1,60}$/.test(value);
+          if (!valid(p.projectId) || !valid(p.stepId)) throw new Error("Шаг проекта отсутствует");
+          await this.enqueue(f, async () => {
+            const step = await core.get(id, `project-steps/${p.projectId}/${p.stepId}`);
+            const taskId = `project-step-${p.projectId}-${p.stepId}`;
+            if (step?.id !== p.stepId || step.projectId !== p.projectId || step.linkedTaskId !== taskId) throw new Error("Шаг проекта отсутствует");
+            active();
+            const item = this.state.items.find(entry => entry.id === taskId);
+            if (m.method === "inbox.project-step.completed") {
+              if (item && step.completed) {
+                await this.state.deliver(item, { appId: id, type: "backlog", label: "Бэклог" }, 0);
+                void this.flushDeliveries(id);
+              }
+            } else if (!step.completed && !item && !this.state.trashItems.some(entry => entry.id === taskId) &&
+              !this.state.deliveries.some(delivery => delivery.item.id === taskId) && !await core.get(id, `records/${taskId}`)) {
+              active();
+              const parent = await core.get(id, `records/${step.projectId}`);
+              if (!parent || parent.trashedAt) throw new Error("Проект отсутствует");
+              await this.state.restoreDeliveryItem({ id: taskId, text: step.text, source: id, tags: [], created: new Date().toISOString(),
+                projectStep: { projectId: p.projectId, stepId: p.stepId } });
+            }
+          });
+          reply(true);
           break;
         }
         case "inbox.trash.list":

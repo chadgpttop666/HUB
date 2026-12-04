@@ -37,12 +37,15 @@ export async function changeKnowledgeTrash({ id, trashedAt, purge, active, chang
       await core.set(namespace, markerKey, { ...marker, purging: true }, snapshot.basis?.[markerKey] || {});
       changed.add(markerKey);
     }
-    const versions = await core.dump(namespace, `versions/${id}`);
+    const [versions, attachments] = await Promise.all([
+      core.dump(namespace, `versions/${id}`), core.dump(namespace, `attachments/${id}`),
+    ]);
     snapshot = await read();
     const current = snapshot.json[markerKey];
     if (!current?.purging || current.trashedAt !== trashedAt) return false;
     active();
     for (const key of Object.keys(versions.json)) await remove(key, versions.basis);
+    for (const key of [...Object.keys(attachments.blobs), ...Object.keys(attachments.json)]) await remove(key, attachments.basis);
     if (snapshot.json[noteKey]) await remove(noteKey, snapshot.basis);
   }
   await remove(markerKey, snapshot.basis);

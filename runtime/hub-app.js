@@ -189,6 +189,12 @@
     file: function (id, index) { return call("inbox.trash.file", { id: id, index: index }); },
     watch: function (fn) { return on("inbox.trash-changed", fn); }
   };
+  if (appId === "nine-lists") inbox.projectStep = {
+    send: function (projectId, stepId) { return call("inbox.project-step.send", { projectId: projectId, stepId: stepId }); },
+    completed: function (projectId, stepId) { return call("inbox.project-step.completed", { projectId: projectId, stepId: stepId }); },
+    list: function () { return call("inbox.project-step.list", {}); },
+    watch: function (fn) { return on("inbox.project-step-changed", fn); }
+  };
 
   /* ───────── тема ───────── */
   var theme = boot.theme || { id: "forest", base: "dark", tokens: {} };

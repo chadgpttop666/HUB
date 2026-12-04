@@ -554,7 +554,7 @@ function listAction(type) {
   return host.targets().find(t => t.appId === "nine-lists" && t.type === type);
 }
 function triageTargets(item) {
-  const targets = host.targets().filter(t => !item?.attachments?.length || t.files);
+  const targets = host.targets().filter(t => (!item?.attachments?.length || t.files) && (!item?.projectStep || t.appId === "nine-lists"));
   const builtin = t => host.apps.get(t.appId)?.source === "builtin";
   const primary = primaryTargets.flatMap(([app, type, name, icon]) => {
     const index = targets.findIndex(t => t.appId === app && t.type === type && builtin(t));
@@ -1235,6 +1235,7 @@ state.addEventListener("change", e => {
     host?.statisticsChanged("hub", [what === "inbox-metrics" ? "inbox-metrics/" : `${what}/`]);
   }
   if (what === "trash" && unlocked) host?.trashChanged();
+  if ((what === "inbox" || what === "deliveries") && unlocked) host?.projectInboxChanged();
   if (what === "inbox") {
     renderNavbar();
     if (view.name === "today") renderToday();
@@ -1351,7 +1352,10 @@ core.onDataChanged(async ({ namespaces = [], keys = {} } = {}) => {
     if (view.name === "today") renderToday();
     else if (view.name === "triage" && !tri.busy && !tri.menu) renderTriage();
     renderRail(); renderSyncPills();
-    if (!keys.hub?.length || keys.hub.some(key => key.startsWith("inbox/"))) host.trashChanged();
+    if (!keys.hub?.length || keys.hub.some(key => key.startsWith("inbox/"))) {
+      host.trashChanged();
+      host.projectInboxChanged();
+    }
     host.flushAll();
   }
 });

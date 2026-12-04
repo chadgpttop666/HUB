@@ -6,7 +6,7 @@
   <title>База знаний</title>
 </head>
 <body>
-  <main class="knowledge">
+  <main class="knowledge" inert>
     <aside class="notes">
       <div class="sidebar-heading">
         <h2>Заметки</h2>
@@ -22,6 +22,11 @@
           <input id="search" type="search" aria-label="Поиск заметок" placeholder="Поиск заметок">
         </label>
         <button id="open-trash" class="icon-action" type="button" aria-label="Открыть мусор" title="Открыть мусор в списках"><i data-icon="trash-2"></i></button>
+      </div>
+      <div class="note-filters folder-bar">
+        <select id="folders" aria-label="Папка заметок"><option value="">Все заметки</option></select>
+        <button id="manage-folders" class="icon-action" type="button" aria-label="Настроить папки" title="Настроить папки"><i data-icon="folder"></i></button>
+        <button id="library-open" class="icon-action" type="button" aria-label="Библиотека" title="Библиотека"><i data-icon="book-open"></i></button>
       </div>
       <nav id="note-list" aria-label="Заметки"></nav>
     </aside>
@@ -42,12 +47,15 @@
         <button id="graph-options" class="icon-action" type="button" aria-label="Настройки графа" aria-expanded="false"><i data-icon="sliders-horizontal"></i></button>
       </div>
       <footer id="note-footer" class="note-footer">
+        <div id="attachments" aria-label="Вложения" hidden></div>
         <div id="status" role="status" aria-live="polite"></div>
         <div id="note-actions" class="note-actions" hidden>
           <button id="properties" type="button" aria-pressed="false" hidden>Свойства</button>
           <button id="history-button" type="button">История</button>
           <button id="export-note" type="button">Скачать Markdown</button>
           <button id="review" type="button"><i data-icon="layers"></i>В повторение</button>
+          <button id="attach" class="icon-action" type="button" aria-label="Прикрепить файлы" title="Прикрепить файлы"><i data-icon="file-text"></i></button>
+          <button id="move-note" class="icon-action" type="button" aria-label="Переместить заметку в папку" title="Переместить в папку"><i data-icon="folder"></i></button>
           <button id="trash-note" class="icon-action" type="button" aria-label="Переместить заметку в мусор" title="В мусор"><i data-icon="trash-2"></i></button>
         </div>
       </footer>
@@ -67,6 +75,37 @@
       <button id="history-close" class="icon-action" type="button" aria-label="Закрыть историю"><i data-icon="x"></i></button>
     </div>
     <div id="history-list"></div>
+  </dialog>
+  <dialog id="folder-dialog" class="knowledge-dialog" aria-labelledby="folder-title">
+    <div class="history-heading"><h2 id="folder-title">Папки</h2><form method="dialog"><button aria-label="Закрыть папки">Закрыть</button></form></div>
+    <form id="folder-form">
+      <label>Название <input id="folder-name" required maxlength="80"></label>
+      <label>Внутри <select id="folder-parent"></select></label>
+      <div id="folder-fields">
+        <button type="submit" id="folder-save">Создать папку</button>
+        <button type="button" id="folder-edit" hidden>Изменить текущую папку</button>
+      </div>
+    </form>
+    <form id="move-form" hidden>
+      <label>Папка <select id="move-folder"></select></label>
+      <button type="submit">Переместить</button>
+    </form>
+    <p id="folder-error" role="status"></p>
+  </dialog>
+  <dialog id="library" class="knowledge-dialog" aria-labelledby="library-title">
+    <div class="history-heading"><h2 id="library-title">Библиотека</h2><form method="dialog"><button aria-label="Закрыть библиотеку">Закрыть</button></form></div>
+    <ul id="books"></ul>
+  </dialog>
+  <dialog id="book-reader" class="knowledge-dialog" aria-labelledby="reader-title">
+    <div class="history-heading"><h2 id="reader-title">Читалка</h2><button id="reader-close" type="button" aria-label="Закрыть книгу">Закрыть</button></div>
+    <article id="reader-text" tabindex="0" aria-label="Текст книги"></article>
+    <footer class="reader-controls">
+      <button id="reader-prev" type="button" aria-label="Предыдущий раздел">←</button>
+      <output id="reader-location" aria-live="polite"></output>
+      <button id="reader-next" type="button" aria-label="Следующий раздел">→</button>
+      <label>Размер текста <input id="reader-font" type="range" min="14" max="30" value="18"></label>
+      <button id="reader-quote" type="button">В заметку</button>
+    </footer>
   </dialog>
   <script type="module" src="./main.js"></script>
 </body>
