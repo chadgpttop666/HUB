@@ -797,7 +797,7 @@ function restore(entry, button) {
       delete next.trashedAt;
       await save(next, { changed: true });
     }
-    const restored = entry.trashOrigin === "knowledge" ? "Заметка возвращена в Базу знаний"
+    const restored = entry.trashOrigin === "knowledge" ? (entry.trashKind === "folder" ? "Папка возвращена в Базу знаний" : "Заметка возвращена в Базу знаний")
       : entry.trashOrigin === "inbox" ? "Возвращено в Корзину" : "Запись восстановлена";
     H.toast(restored, { icon: "undo-2" });
   }, button);
@@ -805,7 +805,7 @@ function restore(entry, button) {
 
 function purgeRecord(entry) {
   const snapshot = entry.trashOrigin ? null : capture(entry.id);
-  const detail = entry.trashOrigin === "knowledge" ? "Из Базы знаний будут удалены заметка и история её версий."
+  const detail = entry.trashOrigin === "knowledge" ? (entry.trashKind === "folder" ? "Папка, её заметки, вложения и история версий будут удалены." : "Из Базы знаний будут удалены заметка и история её версий.")
     : "Запись и её вложения будут удалены без возможности восстановления.";
   confirmAction("Удалить запись навсегда?", detail, "Удалить навсегда", async () => {
     if (entry.trashOrigin) {

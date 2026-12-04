@@ -293,7 +293,10 @@ export class HubState extends EventTarget {
   }
 
   setSetting(key, value) {
-    this.settings[key] = value;
+    this.updateSettings({ [key]: value });
+  }
+  updateSettings(patch) {
+    Object.assign(this.settings, patch);
     this.save("settings", this.settings);
     this.changed("settings");
   }

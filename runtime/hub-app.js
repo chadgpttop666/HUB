@@ -1,3 +1,4 @@
+document.addEventListener("contextmenu", event => event.preventDefault());
 /* hub-app.js — обвязка приложения внутри Хаба: window.hub (Hub API) и подмены браузерных хранилищ.
 
    Хаб подставляет этот файл в страницу каждого приложения до его собственных скриптов.

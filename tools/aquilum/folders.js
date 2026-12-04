@@ -1,58 +1,68 @@
-const { hub } = window;
+import { currentVault, vaultOf } from "./vaults.js";
+import { contextRow } from "./context-menu.js";
+
+const { hub, HubUI } = window;
 const prefix = "folders/";
-const select = document.getElementById("folders");
+const tree = document.getElementById("note-list");
 const dialog = document.getElementById("folder-dialog");
-const folderForm = document.getElementById("folder-form");
-const moveForm = document.getElementById("move-form");
-const parentField = document.getElementById("folder-parent");
-const nameField = document.getElementById("folder-name");
+const form = document.getElementById("move-form");
 const moveField = document.getElementById("move-folder");
-const save = document.getElementById("folder-save");
-const edit = document.getElementById("folder-edit");
 const error = document.getElementById("folder-error");
 const folders = new Map();
-const root = "root";
-let editing = null;
+const expanded = new Map();
+let selected = null;
+let editing;
+let api;
 
-export const selectedFolder = () => select.value;
-export const newNoteFolder = () => folders.has(select.value) ? select.value : null;
+function expansion() {
+  const vault = currentVault();
+  if (!expanded.has(vault)) {
+    let saved;
+    try { saved = JSON.parse(localStorage.getItem(`folders-open/${vault}`)); } catch { saved = []; }
+    expanded.set(vault, new Set(Array.isArray(saved) ? saved : []));
+  }
+  return expanded.get(vault);
+}
 
-export function folderPath(id) {
+function rememberExpansion() {
+  localStorage.setItem(`folders-open/${currentVault()}`, JSON.stringify([...expansion()]));
+}
+
+export const folderOf = id => folders.get(id);
+export function folderTrail(id) {
   const parts = [];
   const seen = new Set();
   while (id && folders.has(id) && !seen.has(id)) {
     seen.add(id);
     const folder = folders.get(id);
-    parts.unshift(folder.name);
+    parts.unshift(folder);
     id = folder.parent;
   }
-  return parts.join("/");
+  return parts;
+}
+export const folderPath = id => folderTrail(id).map(folder => folder.name).join("/");
+export const newNoteFolder = () => validFolder(selected) ? selected : null;
+export const folderIsHidden = id => folderTrail(id).some(folder => api?.isTrashed(folder.id));
+
+function validFolder(id) {
+  const folder = folders.get(id);
+  return folder && vaultOf(folder) === currentVault() && !folderIsHidden(id);
 }
 
-function within(child, parent) {
-  const seen = new Set();
-  while (child && !seen.has(child)) {
-    if (child === parent) return true;
-    seen.add(child);
-    child = folders.get(child)?.parent;
-  }
-  return false;
+export function resetFolderSelection() {
+  selected = null;
+  editing = undefined;
 }
 
-export function inSelectedFolder(note) {
-  if (!select.value) return true;
-  if (select.value === root) return !folders.has(note.folderId);
-  return within(note.folderId, select.value);
+export function revealFolder(id) {
+  for (const folder of folderTrail(id)) expansion().add(folder.id);
+  rememberExpansion();
 }
 
-function options(control, choices, value) {
-  control.replaceChildren(...choices.map(([id, label]) => new Option(label, id)));
-  control.value = choices.some(([id]) => id === value) ? value : choices[0][0];
-}
-
-function choices(exclude) {
-  return [...folders.keys()].filter(id => !exclude || !within(id, exclude))
-    .map(id => [id, folderPath(id)]).sort((a, b) => a[1].localeCompare(b[1], "ru"));
+function folderChoices(excluded) {
+  return [...folders.values()].filter(folder => validFolder(folder.id) &&
+    !folderTrail(folder.id).some(ancestor => ancestor.id === excluded))
+    .map(folder => [folder.id, folderPath(folder.id)]).sort((a, b) => a[1].localeCompare(b[1], "ru"));
 }
 
 function assign(key, value) {
@@ -60,81 +70,216 @@ function assign(key, value) {
   else folders.delete(key.slice(prefix.length));
 }
 
-export async function initializeFolders(onChange, activeNote, moveNote) {
-  const refresh = (preferred = select.value) => {
-    options(select, [["", "Все заметки"], [root, "Без папки"], ...choices()], preferred);
-    onChange();
+export function openMoveDialog(entry, change, isFolder = false) {
+  error.textContent = "";
+  const current = isFolder ? entry.parent : entry.folderId;
+  moveField.replaceChildren(new Option("В корне хранилища", ""),
+    ...folderChoices(isFolder ? entry.id : undefined).map(([id, label]) => new Option(label, id)));
+  moveField.value = current || "";
+  if (moveField.selectedIndex < 0) moveField.value = "";
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const id = moveField.value || null;
+    const button = form.querySelector("[type=submit]");
+    if (button.disabled) return;
+    if (id && !validFolder(id)) { error.textContent = "Папка изменилась. Выбери её снова."; return; }
+    button.disabled = true;
+    try {
+      await change(id);
+      revealFolder(id);
+      dialog.close();
+      api.changed();
+    } catch (issue) { error.textContent = issue.message; }
+    finally { button.disabled = false; }
   };
+  dialog.showModal();
+}
+
+async function saveFolder(folder) {
+  if (!folder.name || /[\\/]/.test(folder.name) || [".", ".."].includes(folder.name)) {
+    throw new Error("Укажи название папки без косых черт");
+  }
+  if (folder.parent && (!validFolder(folder.parent) || folderTrail(folder.parent).some(entry => entry.id === folder.id))) {
+    throw new Error("Выбери другую родительскую папку");
+  }
+  if ([...folders.values()].some(entry => entry.id !== folder.id && vaultOf(entry) === vaultOf(folder) &&
+    !folderIsHidden(entry.id) && (entry.parent || null) === folder.parent &&
+    entry.name.toLocaleLowerCase() === folder.name.toLocaleLowerCase())) throw new Error("Папка с таким названием уже есть");
+  await hub.data.set(prefix + folder.id, folder);
+  folders.set(folder.id, folder);
+}
+
+export async function ensureFolderPath(parts, vaultId) {
+  let parent = null;
+  for (const name of parts) {
+    if (!name || name === "." || name === ".." || /[\\/]/.test(name)) throw new Error("Путь содержит недопустимое название папки");
+    let folder = [...folders.values()].find(entry => vaultOf(entry) === vaultId &&
+      (entry.parent || null) === parent && !folderIsHidden(entry.id) && entry.name.toLocaleLowerCase() === name.toLocaleLowerCase());
+    if (!folder) {
+      folder = { id: crypto.randomUUID(), vaultId, name, parent };
+      if (vaultId !== currentVault()) throw new Error("Хранилище изменилось во время импорта");
+      await saveFolder(folder);
+    }
+    parent = folder.id;
+  }
+  return parent;
+}
+
+function editFolder(folder, create) {
+  editing = { ...folder, create };
+  if (create && folder.parent) revealFolder(folder.parent);
+  api.treeChanged();
+  const input = tree.querySelector(".tree-edit input");
+  input?.focus();
+  input?.select();
+}
+
+function inlineEditor(folder, depth) {
+  const form = document.createElement("form");
+  form.className = "tree-edit";
+  form.style.setProperty("--depth", depth);
+  const input = document.createElement("input");
+  input.required = true;
+  input.maxLength = 80;
+  input.value = folder.name;
+  input.setAttribute("aria-label", "Название папки");
+  const submit = document.createElement("button");
+  submit.type = "submit";
+  submit.setAttribute("aria-label", "Сохранить папку");
+  submit.append(icon("check"));
+  form.append(icon("folder"), input, submit);
+  const cancel = () => { editing = undefined; api.treeChanged(); };
+  input.onkeydown = event => {
+    if (event.key === "Escape") { event.preventDefault(); cancel(); }
+  };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const { create, ...record } = folder;
+    submit.disabled = true;
+    try {
+      await saveFolder({ ...record, name: input.value.trim() });
+      selected = folder.id;
+      cancel();
+      revealFolder(folder.id);
+      api.changed();
+      tree.querySelector(`[data-folder="${folder.id}"]`)?.focus();
+    } catch (issue) {
+      if (form.isConnected) { submit.disabled = false; input.focus(); }
+      HubUI.toast(issue.message, { tone: "warning", icon: "circle-alert" });
+    }
+  };
+  return form;
+}
+
+function icon(name) {
+  const node = document.createElement("i");
+  node.dataset.icon = name;
+  return node;
+}
+
+export function createFolder(parent = newNoteFolder()) {
+  editFolder({ id: crypto.randomUUID(), name: "Новая папка", parent, vaultId: currentVault() }, true);
+}
+
+export function folderActions(folder) {
+  return [
+    ["Новая заметка", "file-text", () => api.makeNote(folder.id)],
+    ["Новая папка", "folder-plus", () => createFolder(folder.id)],
+    null,
+    ["Переименовать", "pencil", () => editFolder(folder, false)],
+    ["Переместить", "arrow-right", () => openMoveDialog(folder, parent => saveFolder({ ...folder, parent }), true)],
+    ["Удалить", "trash-2", () => api.trashFolder(folder), true],
+  ];
+}
+
+export function renderTree(notes, files, search) {
+  const oldInput = tree.querySelector(".tree-edit input");
+  if (editing && oldInput && document.activeElement === oldInput) {
+    editing.name = oldInput.value;
+    return;
+  }
+  const byParent = new Map(), byFolder = new Map(), fileRows = new Map();
+  const visible = new Set();
+  const foldersInVault = [...folders.values()].filter(entry => validFolder(entry.id));
+  const scoped = new Set(foldersInVault.map(entry => entry.id));
+  const parentOf = id => scoped.has(id) ? id : null;
+  const add = (map, id, entity) => {
+    const group = map.get(id) || [];
+    group.push(entity);
+    map.set(id, group);
+  };
+  const noteById = new Map(notes.map(note => [note.id, note]));
+  const hits = notes.filter(note => !search || [note.title, note.body, folderPath(note.folderId)].join("\n").toLocaleLowerCase().includes(search));
+  const matchingFiles = files.filter(file => noteById.has(file.noteId) &&
+    (!search || file.name.toLocaleLowerCase().includes(search)));
+  if (search) {
+    for (const note of hits) for (const folder of folderTrail(note.folderId)) visible.add(folder.id);
+    for (const file of matchingFiles) for (const folder of folderTrail(noteById.get(file.noteId).folderId)) visible.add(folder.id);
+    for (const folder of foldersInVault) if (folder.name.toLocaleLowerCase().includes(search)) {
+      for (const ancestor of folderTrail(folder.id)) visible.add(ancestor.id);
+    }
+  }
+  for (const folder of foldersInVault) if (!search || visible.has(folder.id)) add(byParent, parentOf(folder.parent), folder);
+  for (const note of hits) add(byFolder, parentOf(note.folderId), note);
+  for (const file of matchingFiles) add(fileRows, parentOf(noteById.get(file.noteId).folderId), file);
+  const seen = new Set();
+  const order = (a, b) => (a.name || a.title || "").localeCompare(b.name || b.title || "", "ru", { numeric: true });
+  const fragment = document.createDocumentFragment();
+  const renderFolders = (items, depth) => {
+    for (const folder of [...items].sort(order)) {
+      if (seen.has(folder.id)) continue;
+      seen.add(folder.id);
+      if (editing?.id === folder.id) fragment.append(inlineEditor(editing, depth));
+      else {
+        const row = document.createElement("button");
+        const opened = search || expansion().has(folder.id);
+        row.type = "button";
+        row.className = "tree-row tree-folder";
+        row.dataset.folder = folder.id;
+        row.style.setProperty("--depth", Math.min(depth, 12));
+        row.setAttribute("aria-expanded", String(Boolean(opened)));
+        if (selected === folder.id) row.dataset.selected = "true";
+        const name = document.createElement("span");
+        name.textContent = folder.name;
+        row.append(icon(opened ? "chevron-down" : "chevron-right"), icon("folder"), name);
+        row.onclick = () => {
+          selected = folder.id;
+          if (opened) expansion().delete(folder.id); else expansion().add(folder.id);
+          rememberExpansion();
+          api.treeChanged();
+          tree.querySelector(`[data-folder="${folder.id}"]`)?.focus({ preventScroll: true });
+        };
+        contextRow(row, event => { selected = folder.id; api.context(event, folderActions(folder)); });
+        fragment.append(row);
+      }
+      if (search || expansion().has(folder.id)) renderChildren(folder.id, depth + 1);
+    }
+  };
+  const renderChildren = (parent, depth) => {
+    if (editing?.create && editing.parent === parent) fragment.append(inlineEditor(editing, depth));
+    renderFolders(byParent.get(parent) || [], depth);
+    for (const note of [...(byFolder.get(parent) || [])].sort(order)) fragment.append(api.noteRow(note, depth));
+    for (const file of [...(fileRows.get(parent) || [])].sort(order)) fragment.append(api.fileRow(file, depth));
+  };
+  renderChildren(null, 0);
+  if (!fragment.childNodes.length && search) {
+    const notice = document.createElement("p");
+    notice.className = "tree-empty";
+    notice.textContent = "Ничего не найдено";
+    fragment.append(notice);
+  }
+  tree.replaceChildren(fragment);
+  HubUI.icons(tree);
+}
+
+export async function initializeFolders(callbacks) {
+  api = callbacks;
   for (const key of await hub.data.keys(prefix)) assign(key, hub.data.peek(key));
   hub.data.watch(prefix, (changes, { source }) => {
     if (source !== "external") return;
     for (const { key, value } of changes) assign(key, value);
-    refresh();
+    api.changed();
   });
-  refresh();
-  select.addEventListener("change", onChange);
-  document.getElementById("manage-folders").onclick = () => {
-    editing = null;
-    error.textContent = "";
-    folderForm.hidden = false;
-    moveForm.hidden = true;
-    edit.hidden = !folders.has(select.value);
-    nameField.value = "";
-    save.textContent = "Создать папку";
-    options(parentField, [["", "В корне"], ...choices()], select.value);
-    dialog.showModal();
-  };
-  edit.onclick = () => {
-    const folder = folders.get(select.value);
-    if (!folder) return;
-    editing = folder.id;
-    nameField.value = folder.name;
-    options(parentField, [["", "В корне"], ...choices(editing)], folder.parent || "");
-    save.textContent = "Сохранить папку";
-    edit.hidden = true;
-    nameField.focus();
-  };
-  folderForm.onsubmit = async event => {
-    event.preventDefault();
-    if (save.disabled) return;
-    const name = nameField.value.trim();
-    const parent = parentField.value || null;
-    if (!name || /[\\/]/.test(name)) { error.textContent = "Название папки должно быть заполнено и не содержать косых черт"; return; }
-    if ((parent && !folders.has(parent)) || (editing && (!folders.has(editing) || within(parent, editing)))) {
-      error.textContent = "Папки изменились. Открой настройки снова.";
-      return;
-    }
-    if ([...folders.values()].some(folder => folder.id !== editing && folder.parent === parent && folder.name.toLowerCase() === name.toLowerCase())) {
-      error.textContent = "Папка с таким названием уже есть";
-      return;
-    }
-    const folder = { id: editing || crypto.randomUUID(), name, parent };
-    save.disabled = true;
-    try {
-      await hub.data.set(prefix + folder.id, folder);
-      folders.set(folder.id, folder);
-      refresh(folder.id);
-      dialog.close();
-    } catch (e) { error.textContent = e.message; }
-    finally { save.disabled = false; }
-  };
-  document.getElementById("move-note").onclick = () => {
-    const note = activeNote();
-    if (!note) return;
-    error.textContent = "";
-    folderForm.hidden = true;
-    moveForm.hidden = false;
-    options(moveField, [["", "Без папки"], ...choices()], note.folderId || "");
-    moveForm.onsubmit = event => {
-      event.preventDefault();
-      if (moveField.value && !folders.has(moveField.value)) {
-        error.textContent = "Папка изменилась. Выбери её снова.";
-        return;
-      }
-      moveNote(note.id, moveField.value || null);
-      if (select.value) refresh(moveField.value || root);
-      dialog.close();
-    };
-    dialog.showModal();
-  };
+  document.getElementById("new-folder").onclick = () => createFolder();
 }

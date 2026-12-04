@@ -1,5 +1,6 @@
 /* main.js — оболочка хаба: «Сегодня», строка ввода, разбор корзины, панель приложений, настройки, клавиши. */
 import { core, inTauri } from "./core.js";
+import { arrange, editLayout } from "./layout-editor.js";
 import { HubState, tagsOf, setDevice, DEVICE } from "./state.js";
 import { AppHost } from "./host.js";
 import { runSetup, runLock } from "./lock.js";
@@ -23,6 +24,8 @@ const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&a
 const plural = (n, forms) => H.plural(n, forms);
 const UNSORTED = ["неразобранная", "неразобранные", "неразобранных"];
 const html = document.documentElement;
+
+document.addEventListener("contextmenu", event => event.preventDefault());
 
 const state = new HubState();
 let host = null;
@@ -266,10 +269,34 @@ function openApp(id, action, event) {
 }
 /* порядок в меню — свой (настройки → приложения, ↑↓); он же задаёт Alt+1…9 */
 function appsInOrder() {
-  const order = Array.isArray(state.settings.appOrder) ? state.settings.appOrder : [];
-  const list = host.list();
-  const pos = (a, i) => { const k = order.indexOf(a.id); return k < 0 ? order.length + i : k; };
-  return list.map((a, i) => [a, pos(a, i)]).sort((x, y) => x[1] - y[1]).map(x => x[0]);
+  return arrange(host.list(), state.settings.appOrder);
+}
+
+const layout = () => state.settings.layout || {};
+const railGroups = [
+  { id: "today", name: "Сегодня" }, { id: "inbox", name: "Корзина" },
+  { id: "apps", name: "Приложения" }, { id: "settings", name: "Настройки" },
+];
+const todayBlocks = [
+  { id: "capture", name: "Строка ввода" }, { id: "note", name: "Статус дня" },
+  { id: "cards", name: "Карточки приложений" },
+];
+const inboxBlocks = [
+  { id: "item", name: "Текущая запись" }, { id: "actions", name: "Действия с записью" },
+  { id: "destinations", name: "Куда перенести" },
+];
+const inboxActions = [
+  { id: "done", name: "Готово" }, { id: "snooze", name: "Отложить" },
+  { id: "trash", name: "В мусор" }, { id: "skip", name: "Пропустить" },
+];
+
+function reorderChildren(container, elements, order) {
+  if (!Array.isArray(order)) return;
+  let next = elements[0]?.node;
+  for (const { node } of arrange(elements, order)) {
+    if (node !== next) container.insertBefore(node, next);
+    next = node.nextElementSibling;
+  }
 }
 function moveApp(id, d) {
   const ids = appsInOrder().map(a => a.id);
@@ -348,7 +375,7 @@ function appCard(a) {
 const cardMarkup = new WeakMap();
 function renderToday() {
   renderHello();
-  const cards = [inboxCard(), ...appsInOrder().map(appCard)];
+  const cards = arrange([inboxCard(), ...appsInOrder().map(appCard)], layout().todayOrder, card => card.key);
   const box = $("#today-cards");
   const existing = new Map([...box.children].map(el => [el.dataset.card, el]));
   const template = document.createElement("template");
@@ -374,6 +401,12 @@ function renderToday() {
   const allDone = cards.every(c => c.done);
   note.hidden = !allDone;
   if (allDone) note.textContent = "На сегодня всё.";
+  const container = $("#screen-today");
+  const blockIds = new Map([
+    [container.querySelector(".shell-capture-wrap"), "capture"], [note, "note"], [box, "cards"],
+  ]);
+  reorderChildren(container, [...container.children].filter(node => blockIds.has(node))
+    .map(node => ({ id: blockIds.get(node), node })), layout().todayBlocks || todayBlocks.map(block => block.id));
 }
 
 function bumpInboxCard() {
@@ -520,13 +553,18 @@ function focusCapture() {
 function renderRail() {
   const n = state.visibleCount();
   const cur = (name, app) => (view.name === name && (!app || view.app === app) ? ' aria-current="page"' : "");
-  $("#rail").innerHTML = `
-    <button class="hub-rail__item" type="button" data-go="today" title="Сегодня" aria-label="Сегодня"><i data-icon="house"></i></button>
-    <button class="hub-rail__item" type="button" data-go="triage" title="Корзина" aria-label="Корзина${n ? `, ${n}` : ""}"><i data-icon="inbox"></i>${n ? `<span class="hub-rail__badge">${n > 99 ? "99+" : n}</span>` : ""}</button>
-    <div class="hub-rail__sep"></div>
-    ${appsInOrder().map((a, i) => `<button class="hub-rail__item" type="button" data-open="${esc(a.id)}"
-        title="${esc(a.manifest.name || a.id)}${i < 9 ? ` · ${esc(shortcutLabel(getShortcut(`app:${i + 1}`)))}` : ""}" aria-label="${esc(a.manifest.name || a.id)}"${cur("app", a.id)}>${iconHTML(a.manifest.icon)}</button>`).join("")}
-    <div class="hub-rail__end"><button class="hub-rail__item" type="button" data-go="settings" title="Настройки" aria-label="Настройки"${cur("settings")}><i data-icon="settings"></i></button></div>`;
+  const settings = layout();
+  html.dataset.railSide = settings.railSide === "right" ? "right" : "left";
+  const groups = {
+    today: `<button class="hub-rail__item" type="button" data-go="today" title="Сегодня" aria-label="Сегодня"><i data-icon="house"></i></button>`,
+    inbox: `<button class="hub-rail__item" type="button" data-go="triage" title="Корзина" aria-label="Корзина${n ? `, ${n}` : ""}"><i data-icon="inbox"></i>${n ? `<span class="hub-rail__badge">${n > 99 ? "99+" : n}</span>` : ""}</button>`,
+    apps: `<div class="hub-rail__sep"></div>${appsInOrder().map((a, i) => `<button class="hub-rail__item" type="button" data-open="${esc(a.id)}"
+        title="${esc(a.manifest.name || a.id)}${i < 9 ? ` · ${esc(shortcutLabel(getShortcut(`app:${i + 1}`)))}` : ""}" aria-label="${esc(a.manifest.name || a.id)}"${cur("app", a.id)}>${iconHTML(a.manifest.icon)}</button>`).join("")}`,
+    settings: `<button class="hub-rail__item" type="button" data-go="settings" title="Настройки" aria-label="Настройки"${cur("settings")}><i data-icon="settings"></i></button>`,
+  };
+  const ordered = arrange(railGroups, settings.railOrder);
+  if (ordered.at(-1)?.id === "settings") groups.settings = `<div class="hub-rail__end">${groups.settings}</div>`;
+  $("#rail").innerHTML = ordered.map(({ id }) => groups[id]).join("");
   H.icons($("#rail"));
 }
 
@@ -553,7 +591,8 @@ function listAction(type) {
   if (host.apps.get("nine-lists")?.source !== "builtin") return null;
   return host.targets().find(t => t.appId === "nine-lists" && t.type === type);
 }
-function triageTargets(item) {
+const targetId = target => `${target.appId}/${target.type}`;
+function triageTargets(item, order = layout().inboxTargets) {
   const targets = host.targets().filter(t => (!item?.attachments?.length || t.files) && (!item?.projectStep || t.appId === "nine-lists"));
   const builtin = t => host.apps.get(t.appId)?.source === "builtin";
   const primary = primaryTargets.flatMap(([app, type, name, icon]) => {
@@ -562,7 +601,8 @@ function triageTargets(item) {
     const [target] = targets.splice(index, 1);
     return [{ ...target, name, icon, primary: true }];
   });
-  return primary.concat(targets.filter(t => !(builtin(t) && t.appId === "nine-lists" && t.type === "done")));
+  const destinations = primary.concat(targets.filter(t => !(builtin(t) && t.appId === "nine-lists" && t.type === "done")));
+  return arrange(destinations, order, targetId);
 }
 function originHTML(item) {
   if (item.source) return `${iconHTML((host.apps.get(item.source) || { manifest: {} }).manifest.icon, "hub-icon--sm")}из «${esc(host.name(item.source))}»`;
@@ -623,25 +663,30 @@ function renderTriage() {
   if (triagePhotoItem !== item.id) { clearTriagePhotos(); triagePhotoItem = item.id; }
   const tile = (t, i) => `<button class="hub-target" type="button" data-target="${i}">
     ${iconHTML(t.icon)}<span class="hub-target__name">${esc(t.name)}</span><span class="hub-target__what">${esc(t.label)}</span>${i < 9 ? `<span class="shell-desktop">${shortcutKbd(getShortcut(`target:${i + 1}`))}</span>` : ""}</button>`;
-  const primary = targets.filter(t => t.primary), other = targets.slice(primary.length);
+  const settings = layout();
+  const primary = Array.isArray(settings.inboxTargets) ? targets : targets.filter(t => t.primary);
+  const other = targets.slice(primary.length);
+  const actions = {
+    done: listAction("done") ? '<button class="hub-btn hub-btn--primary" type="button" data-tri="done"><i data-icon="check"></i>Готово</button>' : "",
+    snooze: `<button class="hub-btn" type="button" data-tri="snooze" aria-haspopup="listbox" aria-expanded="false"><i data-icon="alarm-clock"></i>Отложить <span class="shell-desktop">${shortcutKbd(getShortcut("snooze"))}</span></button>`,
+    trash: `<button class="hub-btn hub-btn--quiet" type="button" data-tri="trash"><i data-icon="trash-2"></i>В мусор <span class="shell-desktop">${shortcutKbd(getShortcut("delete"))}</span></button>`,
+    skip: `<button class="hub-btn hub-btn--quiet" type="button" data-tri="skip">Пропустить <span class="shell-desktop">${shortcutKbd(getShortcut("next"))}</span></button>`,
+  };
   el.innerHTML = `
     <div class="hub-triage__head">
       <h1 class="hub-triage__title">Разбор корзины</h1>
       <div class="hub-meter" style="width:240px"><div class="hub-meter__head"><span>элемент</span><b>${tri.pos + 1} из ${items.length}</b></div>
         <progress class="hub-progress" max="${items.length}" value="${tri.pos + 1}"></progress></div>
     </div>
-    <article class="hub-glass hub-triage__item" id="triage-item" data-id="${esc(item.id)}">
+    <article class="hub-glass hub-triage__item" id="triage-item" data-layout-block="item" data-id="${esc(item.id)}">
       <p class="hub-triage__text">${esc(item.text)}</p>
       ${triageAttachments(item)}
       <div class="hub-triage__meta"><span class="shell-row">${originHTML(item)}</span><span>${esc(whenText(item.created))}</span>${(item.tags || []).map(t => `<span class="hub-tag">#${esc(t)}</span>`).join("")}</div>
     </article>
-    <div class="hub-triage__actions">
-      ${listAction("done") ? '<button class="hub-btn hub-btn--primary" type="button" data-tri="done"><i data-icon="check"></i>Готово</button>' : ""}
-      <button class="hub-btn" type="button" data-tri="snooze" aria-haspopup="listbox" aria-expanded="false"><i data-icon="alarm-clock"></i>Отложить <span class="shell-desktop">${shortcutKbd(getShortcut("snooze"))}</span></button>
-      <button class="hub-btn hub-btn--quiet" type="button" data-tri="trash"><i data-icon="trash-2"></i>В мусор <span class="shell-desktop">${shortcutKbd(getShortcut("delete"))}</span></button>
-      <button class="hub-btn hub-btn--quiet" type="button" data-tri="skip">Пропустить <span class="shell-desktop">${shortcutKbd(getShortcut("next"))}</span></button>
+    <div class="hub-triage__actions" data-layout-block="actions">
+      ${arrange(inboxActions, settings.inboxActions).map(({ id }) => actions[id]).join("")}
     </div>
-    <section>
+    <section data-layout-block="destinations">
       <div class="hub-triage__label" style="margin-bottom:var(--space-3)">Куда перенести</div>
       ${primary.length ? `<div class="hub-targets">${primary.map(tile).join("")}</div>` : ""}
       ${other.length ? `${primary.length ? '<h2 class="triage-other-title hub-triage__label">Другие приложения</h2>' : ""}
@@ -649,6 +694,8 @@ function renderTriage() {
       ${targets.length ? "" : '<p class="hub-muted">Пока ни одно приложение не принимает элементы корзины.</p>'}
     </section>
     ${platform !== "phone" ? `<p class="hub-hint" style="justify-content:center">${shortcutKbd(getShortcut("previous"))} — предыдущая мысль</p>` : ""}`;
+  reorderChildren(el, [...el.querySelectorAll("[data-layout-block]")]
+    .map(node => ({ id: node.dataset.layoutBlock, node })), settings.inboxBlocks);
   H.icons(el);
   el.querySelectorAll("img[data-preview]").forEach(img => { void showTriagePhoto(img, item); });
 }
@@ -846,6 +893,35 @@ function triageKey(e) {
 }
 
 /* ───────── настройки ───────── */
+function openLayoutEditor() {
+  const settings = layout();
+  const group = (id, name, items) => ({ id, name, items: arrange(items, settings[id]) });
+  const apps = appsInOrder().map(app => ({ id: app.id, name: app.manifest.name || app.id }));
+  editLayout({
+    railSide: settings.railSide,
+    tabs: [
+      { name: "Меню", side: true, groups: [
+        group("railOrder", "Разделы боковой панели", railGroups),
+        { id: "appOrder", name: "Порядок приложений", items: apps },
+      ] },
+      { name: "Сегодня", groups: [
+        group("todayBlocks", "Блоки экрана", todayBlocks),
+        group("todayOrder", "Порядок карточек", [{ id: "inbox", name: "Корзина" }, ...apps]),
+      ] },
+      { name: "Корзина", groups: [
+        group("inboxBlocks", "Блоки на экране разбора", inboxBlocks),
+        group("inboxActions", "Порядок действий", inboxActions),
+        group("inboxTargets", "Порядок направлений переноса", triageTargets(null, null)
+          .map(target => ({ id: targetId(target), name: target.primary || target.name === target.label ? target.name : `${target.name} · ${target.label}` }))),
+      ] },
+    ],
+    onSave: ({ appOrder, ...layout }) => {
+      state.updateSettings({ appOrder, layout });
+      toast("Расположение сохранено", { icon: "check" });
+    },
+  });
+}
+
 function renderSettings() {
   const el = $("#settings");
   const syncPanel = $("#settings-sync");
@@ -861,6 +937,9 @@ function renderSettings() {
       <label class="hub-field" style="max-width:360px"><span class="hub-label">Как к вам обращаться</span>
         <input class="hub-input" id="set-name" maxlength="40" value="${esc(userName())}" placeholder="Имя для приветствия"></label>
       <p class="hub-hint" style="margin-top:var(--space-3)">Видно в приветствии на «Сегодня» и на экране входа. Своё приветствие можно задать в теме.</p>
+    </section>
+    <section class="shell-section"><h2 class="hub-section-title">Расположение интерфейса</h2>
+      <button class="hub-btn" type="button" data-act="edit-layout"><i data-icon="sliders-horizontal"></i>Редактировать расположение</button>
     </section>
     <section class="shell-section" id="settings-brand"></section>
     <section class="shell-section" id="settings-themes"><h2 class="hub-section-title">Тема</h2>
@@ -1124,6 +1203,7 @@ document.addEventListener("click", e => {
   else if (d.act === "open-data") core.openDataDir().catch(err => toast(`Не открылась: ${err.message || err}`, { tone: "danger" }));
   else if (d.act === "install-folder") pickAndInstall("folder", installCtx());
   else if (d.act === "install-zip") pickAndInstall("zip", installCtx());
+  else if (d.act === "edit-layout") openLayoutEditor();
   else if (d.act === "theme-new") themeEditor(themeCtx());
   else if (d.act === "theme-copy") editTheme(allThemes().find(t => t.id === manualThemeId()) || currentTheme(), true);
   else if (d.act === "ai-app" || d.act === "ai-theme") showAiPrompt(d.act.slice(3), toast);
@@ -1245,6 +1325,11 @@ state.addEventListener("change", e => {
     if (view.name === "today") renderToday();
   } else if (what === "settings") {
     applyTheme();
+    if (unlocked && host) {
+      renderRail();
+      if (view.name === "today") renderToday();
+      if (view.name === "triage" && !tri.busy && !tri.menu) renderTriage();
+    }
     if (view.name === "settings") renderSettings();
   } else if (what === "conflicts") {
     renderSyncPills();

@@ -17,9 +17,11 @@ import { isFrontmatterExpanded, setFrontmatterExpanded } from "../src/components
 import { frontmatterRange } from "../src/modules/docs/frontmatter";
 import { noteStarterTemplate } from "../src/modules/templates/starter";
 import { applyPlaceholders } from "../src/modules/templates/placeholders";
-import { attachmentByTarget, attachmentTarget, attachmentUrl, downloadAttachment, forgetAttachmentUrls, isBook, isImage, listAttachments, saveAttachment } from "./attachments.js";
+import { attachmentByTarget, attachmentTarget, attachmentUrl, downloadAttachment, forgetAttachmentUrls, isBook, isImage, listAttachments, readAttachment, saveAttachment } from "./attachments.js";
 import { openReader, closeReader } from "./reader.js";
-import { folderPath, initializeFolders, inSelectedFolder, newNoteFolder } from "./folders.js";
+import { createFolder, ensureFolderPath, folderIsHidden, folderPath, folderTrail, initializeFolders, newNoteFolder, openMoveDialog, renderTree, resetFolderSelection, revealFolder } from "./folders.js";
+import { currentVault, initializeVaults, selectVault, showVaultDialog, vaultName, vaultOf } from "./vaults.js";
+import { closeContextMenu, contextRow, openContextMenu } from "./context-menu.js";
 import { configureDataview, notePath } from "./dataview-gateway.js";
 import { dataviewTheme } from "../src/components/Editor/extensions/dataview";
 import { findDataviewBlocks } from "../src/components/Editor/extensions/dataview/constructs";
@@ -42,7 +44,6 @@ const demoBody = "Собирай материалы здесь и связыва
 const title = element("title");
 const status = element("status");
 const reviewButton = element("review");
-const trashButton = element("trash-note");
 const graphButton = element("graph-toggle");
 const graphPanel = element("graph");
 const graphCanvas = element("graph-canvas");
@@ -58,6 +59,12 @@ let graphRevision = 0;
 let graphTheme = 0;
 let activeId = null;
 let view = null;
+let tabs = [];
+let filesInWorkspace = [];
+const desktopInspector = window.matchMedia("(min-width: 930px)");
+let inspector;
+let importing = false;
+const pendingTrash = new Set();
 
 setLanguage("ru");
 HubUI.icons();
@@ -74,9 +81,7 @@ function activeNote() {
 function updateControls() {
   const job = saves.get(activeId);
   reviewButton.disabled = !notes.has(activeId) || drafts.has(activeId);
-  trashButton.disabled = reviewButton.disabled || attaching;
   attachButton.disabled = !notes.has(activeId) || attaching;
-  element("move-note").disabled = activeId === null;
   historyButton.disabled = !notes.has(activeId);
   if (!graphPanel.hidden) return;
   if (job?.conflict) status.textContent = "Получена другая версия. Ctrl+S — сохранить открытый текст.";
@@ -92,7 +97,7 @@ function sameContent(left, right) {
 
 function shouldSave(id) {
   const note = drafts.get(id);
-  return Boolean(note && !trash.get(id)?.purging && (notes.has(id) || note.title.trim() || note.body.trim()));
+  return Boolean(note && !trash.get(id)?.purging && !folderTrail(note.folderId).some(folder => trash.get(folder.id)?.purging));
 }
 
 function saveJob(id) {
@@ -114,11 +119,17 @@ function scheduleSave(id) {
   job.timer = setTimeout(() => void persist(id), saveDelay);
 }
 
-async function persist(id, explicit = false) {
+function persist(id, explicit = false) {
   const job = saves.get(id);
-  if (!job) return;
+  if (!job) return Promise.resolve();
   stopTimer(job);
-  if (!shouldSave(id) || job.writing || (job.conflict && !explicit)) return;
+  if (job.pending) return job.pending;
+  if (!shouldSave(id) || (job.conflict && !explicit)) return Promise.resolve();
+  job.pending = writeNote(id, job).finally(() => { job.pending = null; });
+  return job.pending;
+}
+
+async function writeNote(id, job) {
   const draft = drafts.get(id);
   const now = Date.now();
   const note = { ...draft, createdAt: draft.createdAt ?? now, updatedAt: now };
@@ -156,36 +167,80 @@ function flushDrafts() {
 }
 
 function findNote(target) {
-  if (!trash.has(target) && (notes.has(target) || drafts.has(target))) return drafts.get(target) ?? notes.get(target);
+  const direct = getNote(target);
+  if (visibleInVault(direct)) return direct;
   const name = target.split("#")[0].replace(/\.md$/i, "").trim().toLocaleLowerCase();
   const all = availableNotes();
   if (name.includes("/")) return all.find(note => notePath(note).replace(/\.md$/i, "").toLocaleLowerCase() === name.replace(/^\//, ""));
   return all.find(note => note.title.trim().toLocaleLowerCase() === name);
 }
 
-const availableNotes = () => [...new Map([...notes, ...drafts]).values()].filter(note => !trash.has(note.id));
+const getNote = id => drafts.get(id) ?? notes.get(id);
+const isHidden = note => !note || trash.has(note.id) || folderIsHidden(note.folderId);
+const visibleInVault = note => !isHidden(note) && vaultOf(note) === currentVault();
+const availableNotes = () => [...new Map([...notes, ...drafts]).values()].filter(visibleInVault);
+const noteName = note => note.title.trim() || "Без названия";
 
-function noteButton(note) {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.textContent = note.title.trim() || "Без названия";
-  if (note.id === activeId) button.setAttribute("aria-current", "true");
-  button.addEventListener("click", () => openNote(note.id));
-  return button;
+function icon(name) {
+  const node = document.createElement("i");
+  node.dataset.icon = name;
+  return node;
+}
+
+function button(text, onClick) {
+  const node = document.createElement("button");
+  node.type = "button";
+  node.textContent = text;
+  node.onclick = onClick;
+  return node;
+}
+
+function navButton(note) {
+  return button(noteName(note), () => openNote(note.id));
+}
+
+function treeNote(note, depth) {
+  const row = button("", event => openNote(note.id, { replace: !event.ctrlKey && !event.metaKey }));
+  row.className = "tree-row tree-note";
+  row.style.setProperty("--depth", Math.min(depth, 12));
+  row.dataset.note = note.id;
+  const label = document.createElement("span");
+  label.textContent = noteName(note);
+  row.append(icon("file-text"), label);
+  if (note.id === activeId) row.setAttribute("aria-current", "true");
+  contextRow(row, event => openContextMenu(event, noteActions(note)));
+  return row;
+}
+
+function treeFile(file, depth) {
+  const row = button("", () => void openAttachment(file).catch(showError));
+  row.className = "tree-row tree-file";
+  row.style.setProperty("--depth", Math.min(depth, 12));
+  const name = document.createElement("span");
+  name.textContent = file.name;
+  row.title = file.name;
+  const kind = document.createElement("small");
+  kind.textContent = file.name.includes(".") ? file.name.split(".").at(-1).slice(0, 8).toUpperCase() : "";
+  row.append(icon(isImage(file) ? "image" : "file-text"), name, kind);
+  contextRow(row, event => openContextMenu(event, [
+    ["Открыть", "file-text", () => openAttachment(file)],
+    ["Открыть заметку", "notebook-pen", () => openNote(file.noteId)],
+    ["Скачать файл", "download", () => downloadAttachment(file)],
+  ]));
+  return row;
 }
 
 function renderLists() {
   const query = element("search").value.trim().toLocaleLowerCase();
-  const all = availableNotes().sort((a, b) => a.title.localeCompare(b.title, "ru"));
-  element("note-list").replaceChildren(...all.filter(note =>
-    inSelectedFolder(note) && (note.title + "\n" + note.body).toLocaleLowerCase().includes(query)
-  ).map(noteButton));
+  const all = availableNotes();
+  renderTree(all, filesInWorkspace, query);
 
   const inbound = all.filter(note => note.id !== activeId &&
     [...wikiTargets(note.body)].some(target => findNote(target)?.id === activeId));
-  element("backlinks").replaceChildren(...inbound.map(noteButton));
+  element("backlinks").replaceChildren(...inbound.map(navButton));
   const count = all.filter(note => notes.has(note.id)).length;
   hub.today.set({ main: count ? `Заметок: ${count}` : "Заметок пока нет", action: { label: "Открыть", open: "note-list" } });
+  renderTabs();
 }
 
 function renderOutline() {
@@ -243,7 +298,7 @@ function queueDraft(draft) {
 }
 
 function renderGraph() {
-  setGraphNotes([...notes.values()].filter(note => !trash.has(note.id))
+  setGraphNotes([...notes.values()].filter(visibleInVault)
     .map(note => ({ ...note, folder: folderPath(note.folderId) })));
   render(h(GraphView, {
     key: graphTheme,
@@ -268,6 +323,7 @@ function showGraph(open) {
   element("empty").hidden = open || activeId !== null;
   element("note-actions").hidden = open || activeId === null;
   element("note-footer").hidden = open;
+  element("document-toolbar").hidden = open || activeId === null;
   if (open) {
     flushDrafts();
     renderGraph();
@@ -278,9 +334,87 @@ function showGraph(open) {
   }
 }
 
+const tabKey = () => `workspace-tabs/${currentVault()}`;
+
+function renderTabs() {
+  tabs = tabs.filter(id => visibleInVault(getNote(id)));
+  const bar = element("note-tabs");
+  bar.replaceChildren(...tabs.map(id => {
+    const note = getNote(id);
+    const group = document.createElement("div");
+    group.className = "workspace-tab";
+    const tab = button(noteName(note), () => openNote(id));
+    tab.id = `tab-${id}`;
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-controls", "note");
+    tab.setAttribute("aria-selected", String(activeId === id));
+    tab.title = notePath(note);
+    tab.prepend(icon("file-text"));
+    contextRow(tab, event => openContextMenu(event, noteActions(note)));
+    tab.onkeydown = event => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      const position = tabs.indexOf(id);
+      const index = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
+        : (position + (event.key === "ArrowLeft" ? -1 : 1) + tabs.length) % tabs.length;
+      const next = tabs[index];
+      openNote(next);
+      element(`tab-${next}`)?.focus();
+    };
+    const close = button("", () => closeTab(id));
+    close.className = "tab-close";
+    close.setAttribute("aria-label", `Закрыть вкладку «${noteName(note)}»`);
+    close.append(icon("x"));
+    group.append(tab, close);
+    return group;
+  }));
+  if (!tabs.length) {
+    const home = document.createElement("span");
+    home.className = "workspace-start";
+    home.textContent = vaultName();
+    bar.append(home);
+  }
+  const active = getNote(activeId);
+  element("note-path").textContent = active ? [vaultName(), folderPath(active.folderId), noteName(active)].filter(Boolean).join(" / ") : "";
+  element("note").setAttribute("aria-labelledby", active ? `tab-${active.id}` : "");
+  HubUI.icons(bar);
+  if (active) element(`tab-${active.id}`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  const saved = JSON.stringify({ ids: tabs, active: activeId });
+  if (localStorage.getItem(tabKey()) !== saved) localStorage.setItem(tabKey(), saved);
+}
+
+function closeTab(id) {
+  const index = tabs.indexOf(id);
+  tabs = tabs.filter(value => value !== id);
+  void persist(id);
+  if (activeId === id) {
+    closeNote();
+    const next = tabs[Math.min(index, tabs.length - 1)];
+    if (visibleInVault(getNote(next))) openNote(next);
+  }
+  renderLists();
+}
+
+function workspaceChanged(options) {
+  if (options?.sameVault) { renderNoteIndex(); return; }
+  closeContextMenu();
+  flushDrafts();
+  closeNote();
+  showGraph(false);
+  resetFolderSelection();
+  element("search").value = "";
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem(tabKey())); } catch { saved = null; }
+  tabs = Array.isArray(saved?.ids) ? [...new Set(saved.ids)].filter(id => visibleInVault(getNote(id))) : [];
+  const id = tabs.includes(saved?.active) ? saved.active : tabs.at(-1);
+  if (id) openNote(id);
+  else renderNoteIndex();
+  if (library.open) void renderLibrary();
+}
+
 function openWiki(target) {
   const file = attachmentByTarget(target);
-  if (file && !trash.has(file.noteId)) { void openAttachment(file).catch(showError); return; }
+  if (file && visibleInVault(getNote(file.noteId))) { void openAttachment(file).catch(showError); return; }
   const linked = findNote(target);
   if (linked) openNote(linked.id);
   else status.textContent = "Заметка по этой ссылке пока отсутствует.";
@@ -317,13 +451,19 @@ function showExternalUrl() {
   status.textContent = "Внешняя ссылка доступна в тексте заметки.";
 }
 
-function openNote(id, { external = false } = {}) {
-  const note = drafts.get(id) ?? notes.get(id);
-  if (!note || trash.has(id)) {
+function openNote(id, { external = false, replace = false } = {}) {
+  const note = getNote(id);
+  if (isHidden(note) || pendingTrash.has(id)) {
     status.textContent = "Заметка отсутствует или ещё не синхронизировалась.";
     return;
   }
+  if (vaultOf(note) !== currentVault() && !selectVault(vaultOf(note))) return;
   if (!external) showGraph(false);
+  if (!tabs.includes(id)) {
+    const position = tabs.indexOf(activeId);
+    if (replace && position >= 0) tabs.splice(position, 1, id);
+    else tabs.push(id);
+  }
   if (id === activeId && view && title.value === note.title && view.state.doc.toString() === note.body) {
     updateControls();
     return;
@@ -333,10 +473,12 @@ function openNote(id, { external = false } = {}) {
     void persist(activeId);
   }
   activeId = id;
+  revealFolder(note.folderId);
   title.value = note.title;
   element("empty").hidden = true;
   element("note").hidden = !graphPanel.hidden;
   element("note-actions").hidden = !graphPanel.hidden;
+  element("document-toolbar").hidden = !graphPanel.hidden;
   status.textContent = "";
   view?.destroy();
   const previous = editorStates.get(id);
@@ -356,7 +498,7 @@ function openNote(id, { external = false } = {}) {
           onOpenExternalUrl: showExternalUrl,
           onReadBook: ({ bookFile }) => {
             const file = attachmentByTarget(bookFile);
-            if (file && !trash.has(file.noteId)) void openAttachment(file).catch(showError);
+            if (file && visibleInVault(getNote(file.noteId))) void openAttachment(file).catch(showError);
             else status.textContent = "Прикрепи файл книги к заметке.";
           },
         }),
@@ -377,6 +519,7 @@ function openNote(id, { external = false } = {}) {
 }
 
 function closeNote() {
+  if (activeId && view) editorStates.set(activeId, view.state);
   view?.destroy();
   view = null;
   activeId = null;
@@ -386,12 +529,14 @@ function closeNote() {
   element("outline-panel").hidden = true;
   element("note").hidden = true;
   element("note-actions").hidden = true;
+  element("document-toolbar").hidden = true;
   element("empty").hidden = !graphPanel.hidden;
   updateControls();
   void renderAttachments();
 }
 
 function renderNoteIndex() {
+  if (activeId && !visibleInVault(getNote(activeId))) closeTab(activeId);
   renderLists();
   if (!graphPanel.hidden) renderGraph();
   view?.dispatch({ effects: invalidateWikiLinks.of(undefined) });
@@ -405,30 +550,52 @@ function receiveTrashChanges(changes, { source }) {
     if (deleted) trash.delete(id);
     else if (value?.id === id && typeof value.trashedAt === "string") trash.set(id, value);
   }
-  if (trash.has(activeId)) {
-    void persist(activeId);
-    closeNote();
-  }
   renderNoteIndex();
 }
 
-async function trashNote() {
-  const id = activeId;
-  const note = notes.get(id);
-  if (!note || drafts.has(id) || trash.has(id)) return;
-  const marker = { id, title: note.title, trashedAt: new Date().toISOString() };
-  trash.set(id, marker);
-  closeNote();
-  renderNoteIndex();
+async function flushNote(id) {
+  if (saves.get(id)?.pending) await saves.get(id).pending;
+  if (drafts.has(id)) await persist(id);
+  if (drafts.has(id)) throw new Error("Сначала сохрани правки заметки, затем повтори удаление");
+}
+
+async function trashEntry(id, marker, members) {
+  if (pendingTrash.has(id) || trash.has(id)) return;
+  pendingTrash.add(id);
+  const previous = activeId;
+  if (members.includes(activeId)) closeNote();
   try {
+    await Promise.all(members.map(flushNote));
     await hub.data.set(trashPrefix + id, marker);
-    HubUI.toast("Заметка перемещена в мусор", { icon: "trash-2" });
-  } catch (error) {
-    if (trash.get(id) === marker) trash.delete(id);
-    if (activeId === null && graphPanel.hidden) openNote(id);
+    trash.set(id, marker);
+    if (!activeId) {
+      const next = tabs.find(id => visibleInVault(getNote(id)));
+      if (next) openNote(next);
+    }
+    for (const noteId of members) editorStates.delete(noteId);
     renderNoteIndex();
-    showError(error);
+    HubUI.toast(marker.kind === "folder" ? "Папка перемещена в мусор" : "Заметка перемещена в мусор", { icon: "trash-2" });
+  } catch (error) {
+    pendingTrash.delete(id);
+    if (!activeId && visibleInVault(getNote(previous))) openNote(previous);
+    throw error;
+  } finally {
+    pendingTrash.delete(id);
   }
+}
+
+function trashNote(id) {
+  const note = getNote(id);
+  if (!visibleInVault(note)) return;
+  if (attaching && id === activeId) throw new Error("Дождись сохранения вложений");
+  return trashEntry(id, { id, title: note.title, vaultId: vaultOf(note), trashedAt: new Date().toISOString() }, [id]);
+}
+
+function trashFolder(folder) {
+  if (attaching || importing) throw new Error("Дождись сохранения файлов");
+  const members = availableNotes().filter(note => folderTrail(note.folderId).some(parent => parent.id === folder.id));
+  return trashEntry(folder.id, { id: folder.id, kind: "folder", title: folder.name, vaultId: vaultOf(folder),
+    trashedAt: new Date().toISOString() }, members.map(note => note.id));
 }
 
 function receiveChanges(changes, { source }) {
@@ -453,40 +620,128 @@ function receiveChanges(changes, { source }) {
     }
     editorStates.delete(id);
     if (id !== activeId) continue;
-    if (change.deleted) {
-      closeNote();
-      status.textContent = "Заметка удалена.";
-    } else openNote(id, { external: true });
+    if (change.deleted) closeTab(id);
+    else openNote(id, { external: true });
   }
   renderNoteIndex();
 }
 
-function makeNote(titleText = "", body = "") {
+function makeNote(titleText = "", body = "", folderId = newNoteFolder()) {
   const id = crypto.randomUUID();
-  drafts.set(id, { id, title: titleText, body, folderId: newNoteFolder() });
+  drafts.set(id, { id, title: titleText, body, folderId, vaultId: currentVault() });
   openNote(id);
   scheduleSave(id);
   title.focus();
+  return id;
 }
 
 async function importNotes() {
+  const vaultId = currentVault(), folderId = newNoteFolder();
   const files = await hub.files.pick({ accept: ".md,.markdown,.txt", multiple: true });
   const imported = await Promise.all(files.map(async file => ({
     id: crypto.randomUUID(),
     title: file.name.replace(/\.(?:md|markdown|txt)$/i, "").slice(0, title.maxLength),
     body: await file.text(),
-    folderId: newNoteFolder(),
+    folderId,
+    vaultId,
   })));
   for (const note of imported) {
     drafts.set(note.id, note);
     scheduleSave(note.id);
   }
-  if (imported.length) openNote(imported[0].id);
+  if (imported.length && currentVault() === vaultId) openNote(imported[0].id);
+}
+
+async function importDirectory(input) {
+  if (importing) return;
+  const vaultId = currentVault();
+  const files = [...input.files].filter(file => /\.(md|markdown|txt)$/i.test(file.name) &&
+    !file.webkitRelativePath.split("/").slice(1).some(part => part.startsWith(".")));
+  input.value = "";
+  if (!files.length) { showError(new Error("В папке нет заметок Markdown")); return; }
+  importing = true;
+  let count = 0;
+  try {
+    for (const file of files) {
+      const directories = file.webkitRelativePath.split("/").slice(1, -1);
+      const folderId = await ensureFolderPath(directories, vaultId);
+      const id = crypto.randomUUID(), now = Date.now();
+      const note = { id, vaultId, folderId, title: file.name.replace(/\.(md|markdown|txt)$/i, "").slice(0, title.maxLength),
+        body: await file.text(), createdAt: now, updatedAt: now };
+      await hub.data.set(prefix + id, note);
+      notes.set(id, note);
+      count++;
+    }
+  } finally {
+    importing = false;
+    renderNoteIndex();
+    if (count) HubUI.toast(`Импортировано заметок: ${count}`, { icon: "folder" });
+  }
+}
+
+async function copyPath(text) {
+  try { await navigator.clipboard.writeText(text); }
+  catch {
+    const temporary = document.createElement("textarea");
+    temporary.value = text;
+    temporary.style.cssText = "position:fixed;inset:0 auto auto 0;opacity:0";
+    document.body.append(temporary);
+    temporary.select();
+    const copied = document.execCommand("copy");
+    temporary.remove();
+    if (!copied) throw new Error("Буфер обмена недоступен");
+  }
+  HubUI.toast("Путь скопирован", { icon: "copy" });
+}
+
+async function duplicateNote(note) {
+  const id = makeNote(`${noteName(note)} — копия`.slice(0, title.maxLength), note.body, note.folderId);
+  for (const file of await listAttachments(note.id)) {
+    const copy = await saveAttachment(id, await readAttachment(file));
+    const target = getNote(id);
+    const content = target.body.replaceAll(attachmentTarget(file), attachmentTarget(copy));
+    if (activeId === id && view) view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: content } });
+    else queueDraft({ ...target, body: content });
+  }
+  await Promise.all([renderAttachments(), refreshTreeFiles()]);
+}
+
+function noteActions(note) {
+  return [
+    ["Открыть", "file-text", () => openNote(note.id, { replace: true })],
+    ["Открыть в новой вкладке", "panel-left", () => openNote(note.id)],
+    null,
+    ["Создать копию", "copy", () => duplicateNote(note)],
+    ["Переместить в папку", "folder", () => openMoveDialog(note, folderId => queueDraft({ ...getNote(note.id), folderId }))],
+    ["Копировать путь", "copy", () => copyPath(notePath(note))],
+    ["История версий", "history", () => { openNote(note.id); return showHistory(); }],
+    ["Скачать Markdown", "download", () => exportNote(note)],
+    null,
+    ["Переименовать", "pencil", () => { openNote(note.id); title.focus(); title.select(); }],
+    ["Удалить", "trash-2", () => trashNote(note.id), true],
+  ];
+}
+
+function openWorkspaceMenu(event) {
+  openContextMenu(event, [
+    ["Новая заметка", "file-text", () => makeNote()],
+    ["Новая папка", "folder-plus", () => createFolder()],
+    null,
+    ["Импорт Markdown", "upload", importNotes],
+    ["Импорт папки Markdown", "folder", () => element("vault-import").click()],
+    ["Переименовать хранилище", "pencil", () => showVaultDialog("rename")],
+    ["Открыть мусор", "trash-2", () => hub.apps.open("nine-lists", { open: "trash" })],
+  ], element("tree-tools"));
+}
+
+async function refreshTreeFiles() {
+  filesInWorkspace = await listAttachments();
+  renderLists();
 }
 
 function insertAtEnd(id, text) {
   const note = drafts.get(id) ?? notes.get(id);
-  if (!note || trash.has(id)) return;
+  if (isHidden(note)) return;
   const addition = `${note.body.trim() ? "\n\n" : ""}${text}\n`;
   if (activeId === id && view) view.dispatch({ changes: { from: view.state.doc.length, insert: addition } });
   else queueDraft({ ...note, body: note.body + addition });
@@ -529,7 +784,7 @@ async function attachFiles() {
   try {
     const files = await hub.files.pick({ multiple: true });
     for (const [index, picked] of files.entries()) {
-      if (trash.has(id) || !notes.has(id)) throw new Error("Заметка уже в мусоре");
+      if (isHidden(notes.get(id))) throw new Error("Заметка уже в мусоре");
       status.textContent = `Добавляется файл ${index + 1} из ${files.length}…`;
       const file = await saveAttachment(id, picked);
       const target = attachmentTarget(file);
@@ -541,11 +796,12 @@ async function attachFiles() {
     attaching = false;
     updateControls();
     void renderAttachments();
+    void refreshTreeFiles();
   }
 }
 
 async function renderLibrary() {
-  const books = (await listAttachments()).filter(file => notes.has(file.noteId) && !trash.has(file.noteId) && isBook(file));
+  const books = (await listAttachments()).filter(file => visibleInVault(notes.get(file.noteId)) && isBook(file));
   const list = element("books");
   list.replaceChildren(...books.map(file => {
     const item = document.createElement("li");
@@ -555,8 +811,7 @@ async function renderLibrary() {
   if (!books.length) list.textContent = "Прикрепи книгу EPUB, FB2, MOBI или AZW3 к заметке.";
 }
 
-function exportNote() {
-  const note = activeNote();
+function exportNote(note = activeNote()) {
   if (!note) return;
   const file = new Blob([note.body], { type: "text/markdown;charset=utf-8" });
   const url = URL.createObjectURL(file);
@@ -616,13 +871,16 @@ async function start() {
   }
   hub.data.watch(prefix, receiveChanges);
   hub.data.watch(trashPrefix, receiveTrashChanges);
-  await initializeFolders(renderNoteIndex, activeNote, (id, folderId) => {
-    const note = drafts.get(id) ?? notes.get(id);
-    if (note && !trash.has(id)) queueDraft({ ...note, folderId });
+  await initializeFolders({
+    changed: renderNoteIndex, treeChanged: renderLists, noteRow: treeNote, fileRow: treeFile,
+    isTrashed: id => trash.has(id), context: openContextMenu,
+    makeNote: folderId => makeNote("", "", folderId), trashFolder,
   });
+  await initializeVaults(workspaceChanged);
   configureDataview(availableNotes, findNote, toggleQueryTask);
   hub.data.watch("attachments/", async (changes, { source }) => {
     if (source !== "external") return;
+    void refreshTreeFiles();
     void renderAttachments();
     if (library.open) void renderLibrary();
     const editor = view;
@@ -642,16 +900,39 @@ async function start() {
     view.dispatch({ effects: setFrontmatterExpanded.of(!isFrontmatterExpanded(view.state)) });
     updateProperties();
   });
-  element("import-notes").addEventListener("click", () => void importNotes().catch(showError));
-  element("export-note").addEventListener("click", exportNote);
+  element("export-note").addEventListener("click", () => exportNote());
+  element("tab-new").onclick = () => makeNote();
+  element("tree-tools").onclick = openWorkspaceMenu;
+  element("note-list").addEventListener("contextmenu", openWorkspaceMenu);
+  element("note-menu").onclick = event => {
+    const note = activeNote();
+    if (note) openContextMenu(event, noteActions(note));
+  };
+  element("document-toolbar").addEventListener("contextmenu", event => {
+    const note = activeNote();
+    if (note) openContextMenu(event, noteActions(note), element("note-menu"));
+  });
+  element("note").addEventListener("contextmenu", event => {
+    const note = activeNote();
+    if (!note) return;
+    const selected = document.getSelection()?.toString();
+    const entries = selected ? [["Копировать текст", "copy", () => copyPath(selected)], null, ...noteActions(note)] : noteActions(note);
+    openContextMenu(event, entries, element("note-menu"));
+  });
+  element("vault-import").onchange = event => void importDirectory(event.target).catch(showError);
+  const inspectorButton = element("inspector-toggle");
+  const showInspector = () => {
+    const visible = inspector ?? desktopInspector.matches;
+    document.querySelector(".knowledge").classList.toggle("knowledge--inspect", visible);
+    inspectorButton.setAttribute("aria-pressed", String(visible));
+  };
+  desktopInspector.addEventListener("change", showInspector);
+  inspectorButton.onclick = () => { inspector = !(inspector ?? desktopInspector.matches); showInspector(); };
+  showInspector();
   attachButton.addEventListener("click", () => void attachFiles().catch(showError));
   element("library-open").addEventListener("click", () => {
     library.showModal();
     void renderLibrary().catch(showError);
-  });
-  trashButton.addEventListener("click", () => void trashNote());
-  element("open-trash").addEventListener("click", () => {
-    void hub.apps.open("nine-lists", { open: "trash" }).catch(showError);
   });
   historyButton.addEventListener("click", () => void showHistory());
   element("history-close").addEventListener("click", () => historyDialog.close());
@@ -688,7 +969,8 @@ async function start() {
   reviewButton.addEventListener("click", () => {
     void hub.apps.open("repetition", { open: "knowledge-question", id: activeId }).catch(showError);
   });
-  renderLists();
+  workspaceChanged();
+  await refreshTreeFiles();
   document.querySelector(".knowledge").inert = false;
 }
 void start().catch(showError);

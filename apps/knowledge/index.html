@@ -4,18 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>База знаний</title>
-  <script type="module" crossorigin src="./assets/index-DrVRfWYJ.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-BfMIVC8Z.css">
+  <script type="module" crossorigin src="./assets/index-BE4b5K7Y.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-BqT6BP7x.css">
 </head>
 <body>
   <main class="knowledge" inert>
     <aside class="notes">
       <div class="sidebar-heading">
-        <h2>Заметки</h2>
+        <h2>База знаний</h2>
         <div class="sidebar-actions">
-          <button id="graph-toggle" class="icon-action" type="button" aria-label="Граф знаний" aria-pressed="false" title="Граф знаний"><i data-icon="share-2"></i></button>
-          <button id="import-notes" class="icon-action" type="button" aria-label="Импорт Markdown" title="Импорт Markdown"><i data-icon="upload"></i></button>
           <button id="new-note" class="icon-action" type="button" aria-label="Новая заметка" title="Новая заметка"><i data-icon="plus"></i></button>
+          <button id="new-folder" class="icon-action" type="button" aria-label="Новая папка" title="Новая папка"><i data-icon="folder-plus"></i></button>
+          <button id="tree-tools" class="icon-action" type="button" aria-label="Действия с хранилищем" title="Действия с хранилищем"><i data-icon="ellipsis"></i></button>
         </div>
       </div>
       <div class="note-filters">
@@ -23,22 +23,31 @@
           <i data-icon="search"></i>
           <input id="search" type="search" aria-label="Поиск заметок" placeholder="Поиск заметок">
         </label>
-        <button id="open-trash" class="icon-action" type="button" aria-label="Открыть мусор" title="Открыть мусор в списках"><i data-icon="trash-2"></i></button>
       </div>
-      <div class="note-filters folder-bar">
-        <select id="folders" aria-label="Папка заметок"><option value="">Все заметки</option></select>
-        <button id="manage-folders" class="icon-action" type="button" aria-label="Настроить папки" title="Настроить папки"><i data-icon="folder"></i></button>
+      <nav id="note-list" aria-label="Файлы хранилища"></nav>
+      <div class="sidebar-bottom">
+        <i data-icon="archive"></i><select id="vault-select" aria-label="Хранилище"></select>
+        <button id="vault-new" class="icon-action" type="button" aria-label="Добавить хранилище" title="Добавить хранилище"><i data-icon="plus"></i></button>
         <button id="library-open" class="icon-action" type="button" aria-label="Библиотека" title="Библиотека"><i data-icon="book-open"></i></button>
       </div>
-      <nav id="note-list" aria-label="Заметки"></nav>
     </aside>
     <section class="document">
+      <header class="workspace-strip">
+        <div id="note-tabs" role="tablist" aria-label="Вкладки заметок"></div>
+        <button id="tab-new" class="icon-action" type="button" aria-label="Новая вкладка" title="Новая вкладка"><i data-icon="plus"></i></button>
+        <button id="graph-toggle" class="icon-action" type="button" aria-label="Граф знаний" aria-pressed="false" title="Граф знаний"><i data-icon="share-2"></i></button>
+        <button id="inspector-toggle" class="icon-action" type="button" aria-label="Оглавление и ссылки" title="Оглавление и ссылки"><i data-icon="panel-left"></i></button>
+      </header>
+      <div id="document-toolbar" class="document-toolbar" hidden>
+        <span id="note-path"></span>
+        <button id="note-menu" class="icon-action" type="button" aria-label="Действия заметки" title="Действия заметки"><i data-icon="ellipsis"></i></button>
+      </div>
       <div id="empty">
         <p>Выбери заметку или создай новую.</p>
         <button id="example" type="button">Открыть пример</button>
         <button id="template-note" type="button">Создать из шаблона</button>
       </div>
-      <div id="note" hidden>
+      <div id="note" role="tabpanel" aria-label="Открытая заметка" hidden>
         <h1 class="note-title">
           <input id="title" type="text" maxlength="160" aria-label="Название заметки" aria-keyshortcuts="Enter ArrowDown" title="Enter или ↓ — перейти в текст." placeholder="Без названия" autocomplete="off">
         </h1>
@@ -57,8 +66,6 @@
           <button id="export-note" type="button">Скачать Markdown</button>
           <button id="review" type="button"><i data-icon="layers"></i>В повторение</button>
           <button id="attach" class="icon-action" type="button" aria-label="Прикрепить файлы" title="Прикрепить файлы"><i data-icon="file-text"></i></button>
-          <button id="move-note" class="icon-action" type="button" aria-label="Переместить заметку в папку" title="Переместить в папку"><i data-icon="folder"></i></button>
-          <button id="trash-note" class="icon-action" type="button" aria-label="Переместить заметку в мусор" title="В мусор"><i data-icon="trash-2"></i></button>
         </div>
       </footer>
     </section>
@@ -71,6 +78,8 @@
       <nav id="backlinks"></nav>
     </aside>
   </main>
+  <div id="knowledge-menu" class="knowledge-menu" role="menu" aria-label="Действия" hidden></div>
+  <input id="vault-import" type="file" webkitdirectory multiple hidden>
   <dialog id="history-dialog" aria-labelledby="history-title">
     <div class="history-heading">
       <h2 id="history-title">История заметки</h2>
@@ -79,20 +88,20 @@
     <div id="history-list"></div>
   </dialog>
   <dialog id="folder-dialog" class="knowledge-dialog" aria-labelledby="folder-title">
-    <div class="history-heading"><h2 id="folder-title">Папки</h2><form method="dialog"><button aria-label="Закрыть папки">Закрыть</button></form></div>
-    <form id="folder-form">
-      <label>Название <input id="folder-name" required maxlength="80"></label>
-      <label>Внутри <select id="folder-parent"></select></label>
-      <div id="folder-fields">
-        <button type="submit" id="folder-save">Создать папку</button>
-        <button type="button" id="folder-edit" hidden>Изменить текущую папку</button>
-      </div>
-    </form>
-    <form id="move-form" hidden>
+    <div class="history-heading"><h2 id="folder-title">Переместить в папку</h2><form method="dialog"><button>Закрыть</button></form></div>
+    <form id="move-form">
       <label>Папка <select id="move-folder"></select></label>
       <button type="submit">Переместить</button>
     </form>
     <p id="folder-error" role="status"></p>
+  </dialog>
+  <dialog id="vault-dialog" class="knowledge-dialog" aria-labelledby="vault-title">
+    <div class="history-heading"><h2 id="vault-title">Новое хранилище</h2><form method="dialog"><button>Закрыть</button></form></div>
+    <form id="vault-form">
+      <label>Название <input id="vault-name" required maxlength="80" autocomplete="off"></label>
+      <button type="submit">Сохранить</button>
+      <p id="vault-error" role="status"></p>
+    </form>
   </dialog>
   <dialog id="library" class="knowledge-dialog" aria-labelledby="library-title">
     <div class="history-heading"><h2 id="library-title">Библиотека</h2><form method="dialog"><button aria-label="Закрыть библиотеку">Закрыть</button></form></div>

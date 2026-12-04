@@ -1825,11 +1825,17 @@ await test("База знаний: общий мусор, восстановле
     await app.getByText("Сохранено", { exact: true }).waitFor();
 
     const note = app.locator("#note-list").getByRole("button", { name: "Конспект для восстановления" });
-    const move = app.getByRole("button", { name: "Переместить заметку в мусор" });
-    const openTrash = app.getByRole("button", { name: "Открыть мусор" });
-    await move.click();
+    const move = async target => {
+      await target.click({ button: "right" });
+      await app.getByRole("menuitem", { name: "Удалить", exact: true }).click();
+    };
+    const openTrash = async () => {
+      await app.getByRole("button", { name: "Действия с хранилищем" }).click();
+      await app.getByRole("menuitem", { name: "Открыть мусор" }).click();
+    };
+    await move(note);
     await note.waitFor({ state: "hidden" });
-    await openTrash.click();
+    await openTrash();
     const lists = box.frameLocator('iframe[data-app="nine-lists"]');
     const row = lists.locator('[data-trash-origin="knowledge"]').filter({ hasText: "Конспект для восстановления" });
     await row.getByText("База знаний", { exact: true }).waitFor();
@@ -1842,8 +1848,8 @@ await test("База знаний: общий мусор, восстановле
     assert(await box.evaluate(async id => Object.keys((await window.__hubShell.core.dump("knowledge", `versions/${id}`)).json).length, id),
       "история заметки сохранена при восстановлении");
 
-    await move.click();
-    await openTrash.click();
+    await move(note);
+    await openTrash();
     await row.getByRole("button", { name: "Удалить навсегда" }).click();
     const confirmation = lists.getByRole("dialog", { name: "Удалить запись навсегда?" });
     await box.evaluate(id => {
@@ -1866,6 +1872,14 @@ await test("База знаний: общий мусор, восстановле
     eq(await box.evaluate(async () => Object.keys((await window.__hubShell.core.dump("knowledge")).json)
       .filter(key => /^(notes|trash|versions)\//.test(key))), [],
       "заметка, отметка мусора и история удалены");
+
+    await box.evaluate(() => window.__hubShell.openApp("knowledge"));
+    await app.getByRole("button", { name: "Новая заметка", exact: true }).click();
+    const blank = app.locator("#note-list").getByRole("button", { name: "Без названия", exact: true });
+    await move(blank);
+    await blank.waitFor({ state: "hidden" });
+    await box.waitForFunction(async () => Object.values((await window.__hubShell.core.dump("knowledge", "trash")).json)
+      .some(entry => entry.title === ""));
   } finally { await box.close(); }
 });
 

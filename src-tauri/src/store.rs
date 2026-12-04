@@ -59,6 +59,9 @@ pub struct Change {
 pub(crate) fn local_only(ns: &str, key: &str) -> bool {
     (ns == "hub" && (key == "settings-local" || key.starts_with("device/") || key.starts_with("conflicts/causal/") || key.starts_with("cards/")))
         || (ns == "calendar" && key == "device/calendar-import")
+        || (ns == "knowledge" && (key == "localstorage/active-vault"
+            || key.starts_with("localstorage/workspace-tabs%2F")
+            || key.starts_with("localstorage/folders-open%2F")))
 }
 
 fn change_id(ns: &str, key: &str) -> String {
