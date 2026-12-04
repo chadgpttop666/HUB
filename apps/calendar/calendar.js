@@ -2,6 +2,7 @@
 
 const $ = id => document.getElementById(id);
 const H = window.HubUI;
+const activityColors = window.HubActivityColors;
 document.documentElement.dataset.calendarPlatform = hub.platform;
 const escape = text => String(text ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const uid = () => globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2);
@@ -39,7 +40,10 @@ const view = () => preference || (narrow.matches || hub.platform === "phone" ? "
 const dateLabel = date => cap(fullDate.format(parseIso(date)));
 const eventTimes = e => e.time ? e.time + (e.live ? "–сейчас" : e.endTime ? "–" + e.endTime : "") : "Без времени";
 const reminderIcon = e => e.reminder?.kind === "alarm" ? "alarm-clock" : "bell";
-const colorStyle = e => validColor(e.color) ? `--event-color:${e.color};` : "";
+const colorStyle = e => {
+  const color = activityColors.get(e.title, hub.data.peek) || e.color;
+  return validColor(color) ? `--event-color:${color};` : "";
+};
 
 function dayButtons(days, compact) {
   return days.map((d, i) => {
@@ -140,6 +144,7 @@ $("today-btn").onclick = () => choose(today());
 $("prev").onclick = () => choose(iso(addDays(parseIso(selected), -7)));
 $("next").onclick = () => choose(iso(addDays(parseIso(selected), 7)));
 narrow.addEventListener("change", render);
+hub.data.watch(activityColors.prefix, render);
 hub.today.onAction(() => choose(today()));
 async function refreshActivity() {
   if (!hub.visible || layer === "plan" || !activityDirty || activityLoading) return;
@@ -238,10 +243,12 @@ function edit(e, occurrence = "") {
   fields.minutes.value = e?.reminder?.minutes ?? 0;
   fields.repeat.value = e?.repeat?.kind || "";
   fields.until.value = e?.repeat?.until || "";
-  fields.customColor.checked = validColor(e?.color);
+  const commonColor = activityColors.get(e?.title, hub.data.peek);
+  fields.colorScope.value = commonColor ? "name" : "entry";
+  fields.customColor.checked = validColor(commonColor || e?.color);
   fields.color.disabled = !fields.customColor.checked;
   const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
-  fields.color.value = fields.customColor.checked ? e.color : validColor(accent) ? accent : fields.color.value;
+  fields.color.value = commonColor || e?.color || (validColor(accent) ? accent : fields.color.defaultValue);
   updateRepeat();
   const attachments = $("event-attachments");
   attachments.hidden = !e?.attachments?.length;
@@ -284,7 +291,7 @@ $("event-form").onsubmit = async e => {
   try {
     if (editId && editSnapshot !== events.get(editId)) throw Error("Пришла новая версия. Откройте событие снова");
     const keepRule = editSnapshot?.repeat?.kind === fields.repeat && editSnapshot?.date === fields.date;
-    const raw = { ...fields, color: fields.customColor ? fields.color : "", repeat: fields.repeat ? {
+    const raw = { ...fields, color: fields.colorScope === "name" ? editSnapshot?.color : fields.customColor ? fields.color : "", repeat: fields.repeat ? {
       kind: fields.repeat, until: fields.until, ...(keepRule ? { skip: editSnapshot.repeat.skip, timeZone: editSnapshot.repeat.timeZone } : {}),
     } : null, reminder: fields.reminder ? { kind: fields.reminder, minutes: Number(fields.minutes) } : null };
     const event = { ...events.get(editId), ...normalize(raw), id: editId || uid(), created: events.get(editId)?.created || Date.now(), revised: uid() };
@@ -292,6 +299,7 @@ $("event-form").onsubmit = async e => {
     if (!raw.color) delete event.color;
     if (!raw.repeat) delete event.repeat;
     await save(event);
+    if (fields.colorScope === "name") await activityColors.set(hub.data, event.title, fields.customColor ? fields.color : undefined);
     $("event-dialog").close();
     choose(keepRule && editOccurrence ? editOccurrence : event.date || selected);
     const warning = !event.repeat && event.reminder?.at <= Date.now() ? "Время напоминания прошло" : permissionText(event.reminder?.kind);

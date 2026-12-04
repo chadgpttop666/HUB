@@ -59,8 +59,8 @@ export function revealFolder(id) {
   rememberExpansion();
 }
 
-function folderChoices(excluded) {
-  return [...folders.values()].filter(folder => validFolder(folder.id) &&
+export function folderChoices(excluded, vault = currentVault()) {
+  return [...folders.values()].filter(folder => vaultOf(folder) === vault && !folderIsHidden(folder.id) &&
     !folderTrail(folder.id).some(ancestor => ancestor.id === excluded))
     .map(folder => [folder.id, folderPath(folder.id)]).sort((a, b) => a[1].localeCompare(b[1], "ru"));
 }

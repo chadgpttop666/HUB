@@ -36,7 +36,7 @@ function card(inner) {
 function bar(back, next, nextDisabled) {
   return `<div class="hub-btn-row shell-setup__bar">
     ${back ? `<button class="hub-btn hub-btn--quiet" type="button" data-step="back"><i data-icon="arrow-left"></i>Назад</button>` : "<span></span>"}
-    ${next ? `<button class="hub-btn hub-btn--primary" type="submit"${nextDisabled ? " disabled" : ""}>${next} <kbd class="hub-kbd">Enter</kbd></button>` : ""}
+    ${next ? `<button class="hub-btn hub-btn--primary" type="submit"${nextDisabled ? " disabled" : ""}>${next} <kbd class="hub-kbd" aria-hidden="true">Enter</kbd></button>` : ""}
   </div>`;
 }
 
@@ -53,19 +53,21 @@ export function runSetup(status) {
         el.innerHTML = card(`
           <h1 class="t-display" style="margin:0">Хаб на этом устройстве</h1>
           <p class="hub-muted" style="margin:var(--space-2) 0 var(--space-5)">${status.hasOldData
-            ? "Здесь уже есть данные хаба. Придумайте пароль — они зашифруются и будут открываться только после него."
-            : "Новый хаб — с паролем и ключом восстановления. Если хаб уже есть на другом устройстве и подключён к Google Drive, подключите это устройство к нему."}</p>
+            ? "На этом устройстве уже есть данные Хаба. Выберите способ входа."
+            : "Можно начать сразу. Пароль и синхронизацию можно включить позже в настройках."}</p>
           <div class="shell-choice">
-            <button class="hub-target" type="button" data-choose="new"><i data-icon="key-round"></i><span class="hub-target__name">Новый хаб</span><span class="hub-target__what">пароль и ключ восстановления</span></button>
+            <button class="hub-target" type="button" data-choose="local"><i data-icon="house"></i><span class="hub-target__name">Начать без пароля</span><span class="hub-target__what">На этом устройстве</span></button>
+            <button class="hub-target" type="button" data-choose="new"><i data-icon="key-round"></i><span class="hub-target__name">Новый хаб с паролем</span><span class="hub-target__what">Пароль и ключ восстановления</span></button>
             <button class="hub-target" type="button" data-choose="join"${status.hasOldData ? " disabled" : ""}><i data-icon="monitor-smartphone"></i><span class="hub-target__name">Подключить к существующему</span><span class="hub-target__what">${status.hasOldData ? "здесь уже есть данные" : "ключи придут с Google Drive"}</span></button>
           </div>`);
       } else if (s.mode === "join") drawJoin();
       else if (s.step === 0) {
-        el.innerHTML = card(`<form>${stepper(0)}<div class="shell-setup__body">
+        el.innerHTML = card(`<form>${s.mode === "local" ? "" : stepper(0)}<div class="shell-setup__body">
           <h1 class="t-display" style="margin:0">Как к вам обращаться?</h1>
           <p class="hub-muted" style="margin:var(--space-2) 0 var(--space-5)">Так хаб будет здороваться на экране входа. Можно оставить пустым.</p>
           <input class="hub-input hub-input--lg" id="su-name" value="${esc(s.name)}" aria-label="Имя" maxlength="40" autocomplete="off">
-          ${bar(true, "Дальше")}</div></form>`);
+          <p id="su-local-error" class="hub-hint hub-hint--error" role="status"></p>
+          ${bar(true, s.mode === "local" ? "Открыть Хаб" : "Дальше")}</div></form>`);
       } else if (s.step === 1) {
         el.innerHTML = card(`<form>${stepper(1)}<div class="shell-setup__body">
           <h1 class="t-display" style="margin:0">Придумайте пароль</h1>
@@ -182,6 +184,20 @@ export function runSetup(status) {
       if (s.step === 0 && what === "next") {
         s.name = $("#su-name").value.trim();
         try { localStorage.setItem("hub:name", s.name); } catch { /* ничего */ }
+        if (s.mode === "local") {
+          const next = el.querySelector("[type=submit]");
+          if (next.disabled) return;
+          const back = el.querySelector('[data-step="back"]');
+          next.disabled = back.disabled = true;
+          try {
+            await core.setupCreate(null);
+            close(); resolve({ name: s.name, passwordOptional: true });
+          } catch (error) {
+            $("#su-local-error").textContent = String(error.message || error);
+            next.disabled = back.disabled = false;
+          }
+          return;
+        }
         s.step = 1; return draw();
       }
       if (s.step === 1 && what === "next") {

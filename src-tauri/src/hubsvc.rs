@@ -2,12 +2,15 @@
 //!
 //! Файлы устройства (в папке данных приложения, рядом с data/):
 //!   keys.json         запертый ключ данных (пароль и ключ восстановления); сам по себе бесполезен
+//!   device-entry      локальный случайный ключ входа до включения пароля
 //!   sync/outbox/     подтверждённые правки до записи в журнал — зашифрованы
 //!   sync/state.json   журналы, версии, номер устройства — зашифровано ключом данных
 //!   sync/target.json  куда синхронизировать и токен Drive — зашифровано
 //!   sync/folders.json где на этом устройстве лежат помеченные папки — зашифровано
 //!   sync/bisync/<id>/ служебные списки rclone bisync
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -118,6 +121,13 @@ pub struct FolderStatus {
     pub last_sync: Option<u64>,
 }
 
+#[derive(Deserialize, Serialize)]
+struct DeviceEntry {
+    id: String,
+    wrapper: crypto::Wrapped,
+    secret: String,
+}
+
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncStatus {
@@ -135,6 +145,27 @@ impl Hub {
     }
     fn keys_path(&self) -> PathBuf {
         self.base.join("keys.json")
+    }
+    fn device_entry_path(&self) -> PathBuf {
+        self.base.join("device-entry")
+    }
+    fn device_password(&self, keys: &KeyFile) -> Option<zeroize::Zeroizing<String>> {
+        let bytes = fs::read(self.device_entry_path()).ok()?;
+        #[cfg(windows)]
+        let bytes = crate::chronos_quick::protect(&bytes, false).ok()?;
+        let bytes = zeroize::Zeroizing::new(bytes);
+        let entry: DeviceEntry = serde_json::from_slice(&bytes).ok()?;
+        let secret = zeroize::Zeroizing::new(entry.secret);
+        (entry.id == keys.id && entry.wrapper == keys.by_password).then_some(secret)
+    }
+    fn write_device_password(&self, keys: &KeyFile, password: &str) -> Result<(), String> {
+        let mut entry = DeviceEntry { id: keys.id.clone(), wrapper: keys.by_password.clone(), secret: password.to_owned() };
+        let serialized = serde_json::to_vec(&entry);
+        zeroize::Zeroize::zeroize(&mut entry.secret);
+        let bytes = zeroize::Zeroizing::new(serialized.map_err(|e| e.to_string())?);
+        #[cfg(windows)]
+        let bytes = crate::chronos_quick::protect(&bytes, true)?;
+        crate::store::write_atomic(&self.device_entry_path(), &bytes)
     }
     fn sync_dir(&self) -> PathBuf {
         self.base.join("sync")
@@ -528,12 +559,15 @@ pub struct HubStatus {
     setup_done: bool,
     unlocked: bool,
     has_old_data: bool,
+    password_optional: bool,
     platform: &'static str,
 }
 
 #[tauri::command]
 pub fn hub_status(hub: State<'_, Hub>, store: State<'_, Store>) -> HubStatus {
-    HubStatus { setup_done: hub.read_keys().is_some(), unlocked: store.is_open(), has_old_data: !store.namespaces().is_empty(), platform: PLATFORM }
+    let keys = hub.read_keys();
+    HubStatus { setup_done: keys.is_some(), unlocked: store.is_open(), has_old_data: !store.namespaces().is_empty(),
+        password_optional: keys.as_ref().and_then(|keys| hub.device_password(keys)).is_some(), platform: PLATFORM }
 }
 
 fn check_password(p: &str) -> Result<(), String> {
@@ -544,17 +578,26 @@ fn check_password(p: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn setup_create(app: AppHandle, hub: State<'_, Hub>, store: State<'_, Store>, password: String) -> Result<String, String> {
+pub async fn setup_create(app: AppHandle, hub: State<'_, Hub>, store: State<'_, Store>, password: Option<String>) -> Result<String, String> {
     if hub.read_keys().is_some() {
         return Err("Хаб уже настроен".into());
     }
-    check_password(&password)?;
+    let device_only = password.is_none();
+    let password = zeroize::Zeroizing::new(match password {
+        Some(password) => { check_password(&password)?; password }
+        None => {
+            let mut secret = zeroize::Zeroizing::new([0u8; 32]);
+            rand::rngs::OsRng.fill_bytes(&mut *secret);
+            URL_SAFE_NO_PAD.encode(&*secret)
+        }
+    });
     let c = crypto::create(&password)?;
+    if device_only { hub.write_device_password(&c.file, &password)?; }
     hub.write_keys(&c.file)?;
     store.open_with_key(c.key.clone(), true)?;
     hub.open_runtime(&store, &c.key)?;
     hub.opened(&app, &store);
-    Ok(c.recovery)
+    Ok(if device_only { String::new() } else { c.recovery })
 }
 
 #[tauri::command]
@@ -574,8 +617,12 @@ async fn derive_password_key(file: KeyFile, password: String) -> Result<DataKey,
 }
 
 #[tauri::command]
-pub async fn unlock(app: AppHandle, hub: State<'_, Hub>, store: State<'_, Store>, password: String) -> Result<(), String> {
+pub async fn unlock(app: AppHandle, hub: State<'_, Hub>, store: State<'_, Store>, password: Option<String>) -> Result<(), String> {
     let kf = hub.read_keys().ok_or("Хаб ещё не настроен")?;
+    let password = match password {
+        Some(password) => password,
+        None => hub.device_password(&kf).ok_or("Для входа нужен пароль")?.to_string(),
+    };
     let key = derive_password_key(kf, password).await?;
     store.open_with_key(key.clone(), false)?;
     hub.open_runtime(&store, &key)?;
@@ -607,20 +654,32 @@ pub async fn unlock_with_recovery(app: AppHandle, hub: State<'_, Hub>, store: St
 }
 
 #[tauri::command]
-pub async fn change_password(hub: State<'_, Hub>, store: State<'_, Store>, old_password: String, new_password: String) -> Result<(), String> {
+pub async fn change_password(hub: State<'_, Hub>, store: State<'_, Store>, old_password: Option<String>, new_password: String) -> Result<Option<String>, String> {
     let kf = hub.read_keys().ok_or("Хаб ещё не настроен")?;
     check_password(&new_password)?;
-    let key = crypto::unlock_password(&kf, &old_password).map_err(|_| "Старый пароль неверный".to_string())?;
+    let enabling = old_password.is_none();
+    let password = match old_password {
+        Some(password) => password,
+        None => {
+            store.data_key()?;
+            hub.device_password(&kf).ok_or("Введите действующий пароль")?.to_string()
+        }
+    };
+    let key = derive_password_key(kf.clone(), password).await.map_err(|_| "Старый пароль неверный".to_string())?;
     let mut next = crypto::change_password(&kf, &key, &new_password)?;
     let mut rt = hub.rt();
     let current = hub.read_keys().ok_or("Локальный файл ключей не читается")?;
     if current.id != kf.id || current.by_password != kf.by_password { return Err("Пароль уже изменился".into()); }
     next.by_recovery = current.by_recovery;
+    let (next, recovery) = if enabling {
+        let (file, code) = crypto::rotate_recovery(&next, &key);
+        (file, Some(code))
+    } else { (next, None) };
     hub.write_keys(&next)?;
-    let _ = store;
+    if enabling { let _ = fs::remove_file(hub.device_entry_path()); }
     rt.keys_pending = true;
     hub.poke();
-    Ok(())
+    Ok(recovery)
 }
 
 #[tauri::command]
@@ -750,6 +809,7 @@ pub async fn sync_connect(hub: State<'_, Hub>, store: State<'_, Store>, target: 
     let target = test_target(target);
     let key = store.data_key()?;
     let local = hub.read_keys().ok_or("Хаб ещё не настроен")?;
+    if hub.device_password(&local).is_some() { return Err("Чтобы подключить Google Drive, включите пароль в настройках безопасности".into()); }
     let first = match remote_keys(&target)? {
         None => true,
         Some(kf) if kf.id == local.id => false,
@@ -963,6 +1023,27 @@ pub fn folder_forget(hub: State<'_, Hub>, store: State<'_, Store>, id: String) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_entry_only_opens_the_original_password_wrapper() {
+        let directory = tempfile::tempdir().unwrap();
+        let hub = Hub::new(directory.path().to_path_buf());
+        let local = "local device credential";
+        let password = "new user password";
+        let created = crypto::create(local).unwrap();
+        hub.write_device_password(&created.file, local).unwrap();
+        let entry = hub.device_password(&created.file).unwrap();
+        let key = crypto::unlock_password(&created.file, &entry).unwrap();
+        let encrypted = crypto::seal(&key, b"saved note");
+        let protected = crypto::change_password(&created.file, &key, password).unwrap();
+        let (protected, recovery) = crypto::rotate_recovery(&protected, &key);
+
+        assert!(hub.device_password(&protected).is_none());
+        let unlocked = crypto::unlock_password(&protected, password).unwrap();
+        assert_eq!(crypto::open(&unlocked, &encrypted).unwrap(), b"saved note");
+        let recovered = crypto::unlock_recovery(&protected, &recovery).unwrap();
+        assert_eq!(crypto::open(&recovered, &encrypted).unwrap(), b"saved note");
+    }
 
     #[test]
     fn password_rule() {

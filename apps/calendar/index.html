@@ -66,6 +66,9 @@
     <div class="event-color-picker">
       <label class="hub-check"><input type="checkbox" name="customColor"><span>Свой цвет занятия</span></label>
       <input class="hub-input" name="color" type="color" aria-label="Цвет занятия" disabled>
+      <label class="hub-field"><span class="hub-label">Применить цвет</span>
+        <select class="hub-input" name="colorScope"><option value="entry">К этой записи</option><option value="name">Ко всем с таким названием</option></select>
+      </label>
     </div>
     <p id="reminder-status" class="hub-hint" role="status"></p>
     <button class="hub-btn hub-btn--sm" id="reminder-permission" type="button" hidden>Разрешить напоминания на этом устройстве</button>

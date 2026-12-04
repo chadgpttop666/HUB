@@ -3,7 +3,7 @@ import { core } from "./core.js";
 const namespace = "knowledge";
 const trashKey = id => `trash/${id}`;
 const validId = id => typeof id === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
-const validEntry = (key, entry) => validId(entry?.id) && key === trashKey(entry.id) &&
+const validEntry = (key, entry) => (validId(entry?.id) || (entry?.kind === "vault" && entry.id === "default")) && key === trashKey(entry.id) &&
   typeof entry.trashedAt === "string" && Number.isFinite(Date.parse(entry.trashedAt));
 const vaultOf = entry => entry?.vaultId || "default";
 
@@ -15,19 +15,19 @@ export async function listKnowledgeTrash() {
     trashedAt: entry.trashedAt,
     purging: entry.purging === true,
     trashOrigin: namespace,
-    trashKind: entry.kind === "folder" ? "folder" : "note",
+    trashKind: ["folder", "vault"].includes(entry.kind) ? entry.kind : "note",
   }));
 }
 
 export async function changeKnowledgeTrash({ id, trashedAt, purge, active, changed }) {
-  if (!validId(id)) return false;
+  if (!validId(id) && id !== "default") return false;
   const markerKey = trashKey(id);
   const markerSnapshot = await core.dumpKeys(namespace, [markerKey]);
   const marker = markerSnapshot.json[markerKey];
   if (!validEntry(markerKey, marker) || marker.trashedAt !== trashedAt) return false;
-  const folder = marker.kind === "folder";
-  const entryKey = `${folder ? "folders" : "notes"}/${id}`;
-  if (!purge && (marker.purging || (await core.get(namespace, entryKey))?.id !== id)) return false;
+  const folder = marker.kind === "folder", vault = marker.kind === "vault";
+  const entryKey = `${vault ? "vaults" : folder ? "folders" : "notes"}/${id}`;
+  if (!purge && (marker.purging || ((!vault || id !== "default") && (await core.get(namespace, entryKey))?.id !== id))) return false;
 
   const remove = async (key, basis) => {
     active();
@@ -55,7 +55,7 @@ export async function changeKnowledgeTrash({ id, trashedAt, purge, active, chang
     if (basis) await remove(`notes/${noteId}`, basis);
   }
 
-  if (folder) {
+  if (folder || vault) {
     const [folders, notes, trash] = await Promise.all([
       core.dump(namespace, "folders"), core.dump(namespace, "notes"), core.dump(namespace, "trash"),
     ]);
@@ -66,10 +66,11 @@ export async function changeKnowledgeTrash({ id, trashedAt, purge, active, chang
       siblings.push(entry.id);
       children.set(entry.parent, siblings);
     }
-    const descendants = new Set([id]);
-    for (const parent of descendants) for (const child of children.get(parent) || []) descendants.add(child);
+    const descendants = new Set(vault
+      ? Object.values(folders.json).filter(entry => validId(entry?.id) && vaultOf(entry) === id).map(entry => entry.id) : [id]);
+    if (folder) for (const parent of descendants) for (const child of children.get(parent) || []) descendants.add(child);
     for (const [key, note] of Object.entries(notes.json)) {
-      if (!validId(note?.id) || key !== `notes/${note.id}` || !descendants.has(note.folderId) || vaultOf(note) !== vaultOf(marker)) continue;
+      if (!validId(note?.id) || key !== `notes/${note.id}` || (!vault && !descendants.has(note.folderId)) || vaultOf(note) !== vaultOf(marker)) continue;
       if (trash.json[trashKey(note.id)]) await remove(trashKey(note.id), trash.basis);
       await removeNote(note.id, notes.basis || {});
     }
@@ -78,6 +79,11 @@ export async function changeKnowledgeTrash({ id, trashedAt, purge, active, chang
       const key = `folders/${folderId}`;
       if (folders.json[key]) await remove(key, folders.basis);
     }
+    if (vault && id === "default") {
+      active();
+      await core.set(namespace, entryKey, { id, name: marker.title || "Личное", purged: true }, current.basis?.[entryKey] || {});
+      changed.add(entryKey);
+    } else if (vault && current.json[entryKey]) await remove(entryKey, current.basis);
   } else {
     await removeNote(id, current.json[entryKey] ? current.basis || {} : null);
   }

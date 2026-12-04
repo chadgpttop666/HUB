@@ -19,8 +19,8 @@ import { noteStarterTemplate } from "../src/modules/templates/starter";
 import { applyPlaceholders } from "../src/modules/templates/placeholders";
 import { attachmentByTarget, attachmentTarget, attachmentUrl, downloadAttachment, forgetAttachmentUrls, isBook, isImage, listAttachments, readAttachment, saveAttachment } from "./attachments.js";
 import { openReader, closeReader } from "./reader.js";
-import { createFolder, ensureFolderPath, folderIsHidden, folderPath, folderTrail, initializeFolders, newNoteFolder, openMoveDialog, renderTree, resetFolderSelection, revealFolder } from "./folders.js";
-import { currentVault, initializeVaults, selectVault, showVaultDialog, vaultName, vaultOf } from "./vaults.js";
+import { createFolder, ensureFolderPath, folderChoices, folderIsHidden, folderPath, folderTrail, initializeFolders, newNoteFolder, openMoveDialog, renderTree, resetFolderSelection, revealFolder } from "./folders.js";
+import { currentVault, initializeVaults, refreshVaults, selectVault, showVaultDialog, vaultAvailable, vaultChoices, vaultName, vaultOf } from "./vaults.js";
 import { closeContextMenu, contextRow, openContextMenu } from "./context-menu.js";
 import { configureDataview, notePath } from "./dataview-gateway.js";
 import { dataviewTheme } from "../src/components/Editor/extensions/dataview";
@@ -60,6 +60,7 @@ let activeId = null;
 let view = null;
 let tabs = [];
 let filesInWorkspace = [];
+const phoneEditor = window.matchMedia("(max-width: 600px), (max-width: 980px) and (pointer: coarse)");
 const desktopInspector = window.matchMedia("(min-width: 930px)");
 let inspector;
 let importing = false;
@@ -96,7 +97,7 @@ function sameContent(left, right) {
 
 function shouldSave(id) {
   const note = drafts.get(id);
-  return Boolean(note && !trash.get(id)?.purging && !folderTrail(note.folderId).some(folder => trash.get(folder.id)?.purging));
+  return Boolean(note && !trash.get(id)?.purging && !trash.get(vaultOf(note))?.purging && !folderTrail(note.folderId).some(folder => trash.get(folder.id)?.purging));
 }
 
 function saveJob(id) {
@@ -175,7 +176,7 @@ function findNote(target) {
 }
 
 const getNote = id => drafts.get(id) ?? notes.get(id);
-const isHidden = note => !note || trash.has(note.id) || folderIsHidden(note.folderId);
+const isHidden = note => !note || trash.has(note.id) || !vaultAvailable(vaultOf(note)) || folderIsHidden(note.folderId);
 const visibleInVault = note => !isHidden(note) && vaultOf(note) === currentVault();
 const availableNotes = () => [...new Map([...notes, ...drafts]).values()].filter(visibleInVault);
 const noteName = note => note.title.trim() || "Без названия";
@@ -199,7 +200,10 @@ function navButton(note) {
 }
 
 function treeNote(note, depth) {
-  const row = button("", event => openNote(note.id, { replace: !event.ctrlKey && !event.metaKey }));
+  const row = button("", event => {
+    toggleFiles(false);
+    openNote(note.id, { replace: !event.ctrlKey && !event.metaKey });
+  });
   row.className = "tree-row tree-note";
   row.style.setProperty("--depth", Math.min(depth, 12));
   row.dataset.note = note.id;
@@ -310,6 +314,7 @@ function renderGraph() {
 function showGraph(open) {
   if (graphPanel.hidden === !open) return;
   graphButton.setAttribute("aria-pressed", String(open));
+  element("mobile-graph").setAttribute("aria-pressed", String(open));
   graphPanel.hidden = !open;
   element("note").hidden = open || activeId === null;
   element("empty").hidden = open || activeId !== null;
@@ -333,7 +338,7 @@ function renderTabs() {
     const note = getNote(id);
     const group = document.createElement("div");
     group.className = "workspace-tab";
-    const tab = button(noteName(note), () => openNote(id));
+    const tab = button(noteName(note), () => { toggleTabs(false); openNote(id); });
     tab.id = `tab-${id}`;
     tab.setAttribute("role", "tab");
     tab.setAttribute("aria-controls", "note");
@@ -368,6 +373,7 @@ function renderTabs() {
   element("note-path").textContent = active ? [vaultName(), folderPath(active.folderId), noteName(active)].filter(Boolean).join(" / ") : "";
   element("note").setAttribute("aria-labelledby", active ? `tab-${active.id}` : "");
   HubUI.icons(bar);
+  element("mobile-tab-count").textContent = tabs.length || "";
   if (active) element(`tab-${active.id}`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   const saved = JSON.stringify({ ids: tabs, active: activeId });
   if (localStorage.getItem(tabKey()) !== saved) localStorage.setItem(tabKey(), saved);
@@ -535,6 +541,7 @@ function receiveTrashChanges(changes, { source }) {
     if (deleted) trash.delete(id);
     else if (value?.id === id && typeof value.trashedAt === "string") trash.set(id, value);
   }
+  refreshVaults();
   renderNoteIndex();
 }
 
@@ -553,13 +560,14 @@ async function trashEntry(id, marker, members) {
     await Promise.all(members.map(flushNote));
     await hub.data.set(trashPrefix + id, marker);
     trash.set(id, marker);
+    if (marker.kind === "vault") refreshVaults();
     if (!activeId) {
       const next = tabs.find(id => visibleInVault(getNote(id)));
       if (next) openNote(next);
     }
     for (const noteId of members) editorStates.delete(noteId);
     renderNoteIndex();
-    HubUI.toast(marker.kind === "folder" ? "Папка перемещена в мусор" : "Заметка перемещена в мусор", { icon: "trash-2" });
+    HubUI.toast(marker.kind === "vault" ? "Хранилище перемещено в мусор" : marker.kind === "folder" ? "Папка перемещена в мусор" : "Заметка перемещена в мусор", { icon: "trash-2" });
   } catch (error) {
     pendingTrash.delete(id);
     if (!activeId && visibleInVault(getNote(previous))) openNote(previous);
@@ -611,13 +619,81 @@ function receiveChanges(changes, { source }) {
   renderNoteIndex();
 }
 
-function makeNote(titleText = "", body = "", folderId = newNoteFolder()) {
+const locationsKey = "note-locations";
+
+function openLocations() {
+  const dialog = element("note-locations"), form = element("locations-form");
+  const saved = hub.data.peek(locationsKey) || {};
+  element("locations-error").textContent = "";
+  for (const kind of ["manual", "incoming"]) {
+    const vault = form.elements[kind + "Vault"], folder = form.elements[kind + "Folder"];
+    vault.replaceChildren(new Option(kind === "manual" ? "Текущее хранилище" : "Личное, если доступно", ""),
+      ...vaultChoices().map(item => new Option(item.name, item.id)));
+    vault.value = vaultAvailable(saved[kind]?.vaultId) ? saved[kind].vaultId : "";
+    const renderFolders = () => {
+      folder.replaceChildren(new Option("В корне", ""), ...(vault.value ? folderChoices(undefined, vault.value)
+        .map(([id, name]) => new Option(name, id)) : []));
+      folder.disabled = !vault.value;
+    };
+    vault.onchange = renderFolders;
+    renderFolders();
+    folder.value = saved[kind]?.folderId || "";
+    if (folder.selectedIndex < 0) folder.value = "";
+  }
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const button = form.querySelector('[type="submit"]');
+    button.disabled = true;
+    try {
+      const locations = Object.fromEntries(["manual", "incoming"].map(kind => [kind, {
+        vaultId: form.elements[kind + "Vault"].value, folderId: form.elements[kind + "Folder"].value || null,
+      }]));
+      await hub.data.set(locationsKey, locations);
+      dialog.close();
+    } catch (error) { element("locations-error").textContent = error.message; }
+    finally { button.disabled = false; }
+  };
+  dialog.showModal();
+}
+
+async function deleteVault() {
+  const id = currentVault(), name = vaultName();
+  if (vaultChoices().length < 2) throw new Error("Сначала добавь другое хранилище");
+  if (attachingTo || importing) throw new Error("Дождись сохранения файлов");
+  if (!confirm(`Переместить хранилище «${name}» со всеми заметками в Мусор?`)) return;
+  await trashEntry(id, { id, kind: "vault", title: name, vaultId: id, trashedAt: new Date().toISOString() },
+    [...new Set([...notes.keys(), ...drafts.keys()])].filter(noteId => vaultOf(getNote(noteId)) === id));
+}
+
+function makeNote(titleText = "", body = "", folderId) {
+  if (folderId === undefined) {
+    const target = hub.data.peek(locationsKey)?.manual;
+    if (target?.vaultId && selectVault(target.vaultId)) {
+      folderId = folderChoices().some(([id]) => id === target.folderId) ? target.folderId : null;
+    } else folderId = newNoteFolder();
+  }
   const id = crypto.randomUUID();
   drafts.set(id, { id, title: titleText, body, folderId, vaultId: currentVault(), createdAt: Date.now() });
+  toggleFiles(false);
+  toggleTabs(false);
   openNote(id);
   scheduleSave(id);
   title.focus();
   return id;
+}
+
+function toggleFiles(open) {
+  const visible = phoneEditor.matches && open;
+  document.querySelector(".knowledge").toggleAttribute("data-files-open", visible);
+  element("file-scrim").hidden = !visible;
+  element("mobile-files").setAttribute("aria-expanded", String(visible));
+  element("file-panel").inert = phoneEditor.matches && !visible;
+  document.querySelector(".document").inert = visible;
+}
+
+function toggleTabs(open) {
+  document.querySelector(".knowledge").toggleAttribute("data-show-tabs", open);
+  element("mobile-tabs").setAttribute("aria-expanded", String(open));
 }
 
 async function importNotes() {
@@ -721,16 +797,18 @@ function noteActions(note) {
   ];
 }
 
-function openWorkspaceMenu(event) {
+function openWorkspaceMenu(event, anchor = element("tree-tools")) {
   openContextMenu(event, [
     ["Новая заметка", "file-text", () => makeNote()],
     ["Новая папка", "folder-plus", () => createFolder()],
     null,
     ["Импорт Markdown", "upload", importNotes],
     ["Импорт папки Markdown", "folder", () => element("vault-import").click()],
+    ["Папки для новых заметок", "folder", openLocations],
     ["Переименовать хранилище", "pencil", () => showVaultDialog("rename")],
+    ["Удалить хранилище", "trash-2", deleteVault, true],
     ["Открыть мусор", "trash-2", () => hub.apps.open("nine-lists", { open: "trash" })],
-  ], element("tree-tools"));
+  ], anchor);
 }
 
 async function refreshTreeFiles() {
@@ -870,7 +948,7 @@ async function start() {
     isTrashed: id => trash.has(id), context: openContextMenu,
     makeNote: folderId => makeNote("", "", folderId), trashFolder,
   });
-  await initializeVaults(workspaceChanged);
+  await initializeVaults(workspaceChanged, id => trash.get(id)?.kind === "vault");
   configureDataview(availableNotes, findNote, toggleQueryTask);
   hub.data.watch("attachments/", async (changes, { source }) => {
     if (source !== "external") return;
@@ -890,6 +968,25 @@ async function start() {
   element("template-note").addEventListener("click", () => makeNote("", applyPlaceholders(noteStarterTemplate, new Date())));
   element("tab-new").onclick = () => makeNote();
   element("tree-tools").onclick = openWorkspaceMenu;
+  element("mobile-files").onclick = () => { toggleFiles(true); element("mobile-close-files").focus(); };
+  element("mobile-close-files").onclick = element("file-scrim").onclick = () => { toggleFiles(false); element("mobile-files").focus(); };
+  element("mobile-search").onclick = () => { toggleFiles(true); element("search").focus(); };
+  element("mobile-add").onclick = () => makeNote();
+  element("mobile-tabs").onclick = () => toggleTabs(element("mobile-tabs").getAttribute("aria-expanded") !== "true");
+  element("mobile-graph").onclick = () => { toggleTabs(false); showGraph(graphPanel.hidden); };
+  element("mobile-note-menu").onclick = event => {
+    const note = activeNote();
+    if (note && graphPanel.hidden) openContextMenu(event, noteActions(note));
+    else openWorkspaceMenu(event, event.currentTarget);
+  };
+  phoneEditor.addEventListener("change", () => toggleFiles(false));
+  toggleFiles(false);
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.defaultPrevented || document.querySelector("dialog[open]") || element("file-scrim").hidden) return;
+    event.preventDefault();
+    toggleFiles(false);
+    element("mobile-files").focus();
+  });
   element("note-list").addEventListener("contextmenu", openWorkspaceMenu);
   element("note-menu").onclick = event => {
     const note = activeNote();
@@ -912,9 +1009,10 @@ async function start() {
     const visible = inspector ?? desktopInspector.matches;
     document.querySelector(".knowledge").classList.toggle("knowledge--inspect", visible);
     inspectorButton.setAttribute("aria-pressed", String(visible));
+    element("mobile-inspector").setAttribute("aria-pressed", String(visible));
   };
   desktopInspector.addEventListener("change", showInspector);
-  inspectorButton.onclick = () => { inspector = !(inspector ?? desktopInspector.matches); showInspector(); };
+  element("mobile-inspector").onclick = inspectorButton.onclick = () => { inspector = !(inspector ?? desktopInspector.matches); showInspector(); };
   showInspector();
   attachButton.addEventListener("click", () => void attachFiles().catch(showError));
   element("library-open").addEventListener("click", () => {

@@ -40,7 +40,8 @@ export async function readChronosActivity(builtIn) {
       || typeof name !== "string" || !name.trim() || name.length > 180
       || !Number.isSafeInteger(startedAt) || startedAt <= 0
       || (endedAt !== null && (!Number.isSafeInteger(endedAt) || endedAt <= startedAt))) continue;
-    const color = window.HubCalendar.validColor(record.color) ? record.color : undefined;
+    const color = window.HubActivityColors.get(name, key => json[key]) ||
+      (window.HubCalendar.validColor(record.color) ? record.color : undefined);
     entries.push({ id, name, startedAt, endedAt, color });
   }
   return entries;
@@ -87,7 +88,7 @@ export async function statisticsReport(first, after, builtIn, state) {
     day.sessions = positive(plan?.sessions?.[day.date]);
     day.seconds = positive(plan?.timed?.[day.date]);
   }
-  const inbox = inboxReport(dates, state, lists);
+  const inbox = inboxReport(dates, state, lists, knowledge);
   return { plans, reviews, ...diaryEntries(dates, plan), inbox,
     creations: creationReport(inbox.days, lists, knowledge, state.inboxMetrics) };
 }
@@ -191,7 +192,7 @@ function localDate(date) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-function inboxReport(dates, { items, trashItems, deliveries, inboxMetrics }, lists) {
+function inboxReport(dates, { items, trashItems, deliveries, inboxMetrics }, lists, knowledge) {
   const days = new Map(dates.map(date => [date, { date, added: 0, moved: 0, trashed: 0 }]));
   const dayFor = iso => {
     const date = new Date(Date.parse(iso));
@@ -203,6 +204,11 @@ function inboxReport(dates, { items, trashItems, deliveries, inboxMetrics }, lis
     // Imported inbox entries carry the capture device, including after a list edit.
     if ((record?.inboxDeliveryId || typeof record?.device === "string") &&
       typeof record.id === "string" && key === `records/${record.id}`) captures.set(record.id, record.created);
+  }
+  for (const [key, note] of Object.entries(knowledge)) {
+    if (note?.sourceCapturedAt && key === `notes/${note.id}` && typeof note.sourceCaptureId === "string") {
+      captures.set(note.sourceCaptureId, note.sourceCapturedAt);
+    }
   }
   for (const item of [...items, ...trashItems, ...deliveries.map(delivery => delivery.item)]) {
     if (!item?.id) continue;

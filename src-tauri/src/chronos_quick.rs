@@ -417,7 +417,7 @@ impl Local {
 }
 
 #[cfg(windows)]
-fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
+pub(crate) fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{LocalFree, HLOCAL};
     use windows::Win32::Security::Cryptography::{
@@ -453,7 +453,7 @@ fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
                 &mut output,
             )
         };
-        result.map_err(|error| format!("Не удалось открыть хранилище Хроноса Windows. {error}"))?;
+        result.map_err(|error| format!("Не удалось обработать защищённые данные Windows. {error}"))?;
         let bytes = if output.cbData == 0 {
             Vec::new()
         } else {

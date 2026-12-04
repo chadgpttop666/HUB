@@ -579,7 +579,7 @@ const tri = { pos: 0, busy: false, stats: { moved: 0, snoozed: 0, trashed: 0 }, 
 const primaryTargets = [
   ["nine-lists", "backlog", "Бэклог", "list-checks"],
   ["nine-lists", "someday", "Когда-нибудь потом", "archive"],
-  ["nine-lists", "notes", "Заметки", "notebook-pen"],
+  ["knowledge", "notes", "Заметки", "notebook-pen"],
   ["calendar", "event", "Календарь", "calendar"],
   ["nine-lists", "waiting", "Ожидание", "hourglass"],
   ["nine-lists", "projects", "Проекты", "folder"],
@@ -607,7 +607,7 @@ function triageTargets(item, order = layout().inboxTargets) {
     return [{ ...target, name, icon, primary: true }];
   });
   const destinations = primary.concat(targets.filter(t => !(builtin(t) && t.appId === "nine-lists" && t.type === "done")));
-  return arrange(destinations, order, targetId);
+  return arrange(destinations, Array.isArray(order) ? order.map(id => id === "nine-lists/notes" ? "knowledge/notes" : id) : order, targetId);
 }
 function originHTML(item) {
   if (item.source) return `${iconHTML((host.apps.get(item.source) || { manifest: {} }).manifest.icon, "hub-icon--sm")}из «${esc(host.name(item.source))}»`;
@@ -1082,9 +1082,16 @@ function renderDesktopPrefs(el, desk) {
   }
 }
 
+let passwordOptional = false;
+function setPasswordOptional(value) {
+  passwordOptional = value === true;
+  html.toggleAttribute("data-device-entry", passwordOptional);
+}
+
 function syncCtx() {
   return {
-    state, toast, platform,
+    state, toast, platform, passwordOptional,
+    onPasswordEnabled: () => { setPasswordOptional(false); renderSettings(); },
     appName: ns => (ns === "hub" ? "Хаб" : host && host.apps.has(ns) ? host.name(ns) : ns),
     refresh: async () => { setSyncStatus(await core.syncStatus().catch(() => null)); await state.load(); if (view.name === "settings") renderSettings(); renderSyncPills(); },
     lockNow,
@@ -1371,7 +1378,7 @@ setInterval(() => {
 }, 15e3);
 
 async function lockNow() {
-  if (!unlocked || locking) return;
+  if (!unlocked || locking || passwordOptional) return;
   locking = true;
   unlocked = false;
   lastMove?.close?.();
@@ -1430,6 +1437,7 @@ core.onDataChanged(async ({ namespaces = [], keys = {} } = {}) => {
   if (!unlocked || !host) return;
   if (namespaces.includes("chronos")) host.activityChanged(keys.chronos);
   if (namespaces.includes("knowledge")) host.knowledgeTrashChanged(keys.knowledge);
+  if (namespaces.includes("nine-lists")) host.migrateNotes(() => unlocked);
   for (const ns of namespaces) {
     if (ns === "hub") continue;
     host.statisticsChanged(ns, keys[ns]);
@@ -1524,12 +1532,18 @@ async function start() {
   applyBrand();
   restoreLauncherBrand(platform);
   window.__hubShell = { state, core, go, openApp, lockNow, get host() { return host; }, get unlocked() { return unlocked; } };   // для тестов и отладки
-  if (!st.setupDone) await runSetup(st);
-  else if (!st.unlocked) {
-    const unlock = runLock();
-    widgetsReady = true;
-    void openFromWidget();
-    await unlock;
+  setPasswordOptional(st.passwordOptional);
+  if (!st.setupDone) {
+    const setup = await runSetup(st);
+    setPasswordOptional(setup?.passwordOptional);
+  } else if (!st.unlocked) {
+    if (passwordOptional) await core.unlock(null);
+    else {
+      const unlock = runLock();
+      widgetsReady = true;
+      void openFromWidget();
+      await unlock;
+    }
   }
   await enterHub();
 }
@@ -1565,6 +1579,7 @@ async function enterHub() {
   // приложения с карточкой на «Сегодня» и получатели корзины запускаются сразу, в фоне
   for (const a of host.list()) if (a.manifest.card || (a.manifest.accepts || []).length) host.ensure(a.id);
   host.flushAll();
+  host.migrateNotes(() => unlocked);
   if (!wired) {
     wired = true;
     setupCapture($("#capture-main"));

@@ -136,6 +136,7 @@ const LSP = "hubdev:";
 const blobs = new Map();
 let devOpen = false;
 const devKeys = () => localStorage.getItem("hubdev-keys");
+const devLocal = () => localStorage.getItem("hubdev-device-entry") === devKeys() && !!devKeys();
 const devRecovery = () => localStorage.getItem("hubdev-recovery") || "7KQ2-M9XD-R4TW-HC8P-3VNJ-6YBF-Q2MS-W9EA";
 function devGuard() { if (!devOpen) throw new Error("Хаб заперт"); }
 /* мини-окно в браузере — отдельная страница, она всегда «заперта»: мысли ждут входа в hubdev-pending */
@@ -205,16 +206,18 @@ const devCore = {
 
   async status() {
     const old = Object.keys(localStorage).some(k => k.startsWith(LSP));
-    return { setupDone: !!devKeys(), unlocked: devOpen, hasOldData: old, platform: "pc" };
+    return { setupDone: !!devKeys(), unlocked: devOpen, hasOldData: old, platform: "pc", passwordOptional: devLocal() };
   },
   async setupCreate(password) {
     if (devKeys()) throw new Error("Хаб уже настроен");
-    if ([...password].length < 8) throw new Error("Пароль — не короче 8 знаков");
-    localStorage.setItem("hubdev-keys", password); devOpen = true; devDrain();
-    return devRecovery();
+    if (password !== null && [...password].length < 8) throw new Error("Пароль — не короче 8 знаков");
+    const secret = password ?? crypto.randomUUID();
+    if (password === null) localStorage.setItem("hubdev-device-entry", secret);
+    localStorage.setItem("hubdev-keys", secret); devOpen = true; devDrain();
+    return password === null ? "" : devRecovery();
   },
   async setupJoin() { throw new Error("В браузере синхронизации нет — только в приложении хаба"); },
-  async unlock(password) { if (password !== devKeys()) throw new Error("Неверный пароль"); devOpen = true; devDrain(); },
+  async unlock(password) { if (password !== devKeys() && !(password === null && devLocal())) throw new Error("Неверный пароль"); devOpen = true; devDrain(); },
   async passwordMatches(password) { return password === devKeys(); },
   async unlockWithRecovery(code, p) {
     if (code.replace(/[^0-9a-z]/gi, "").toUpperCase() !== devRecovery().replaceAll("-", "")) throw new Error("Ключ восстановления не подходит");
@@ -222,9 +225,14 @@ const devCore = {
     localStorage.setItem("hubdev-keys", p); devOpen = true; devDrain();
   },
   async changePassword(o, n) {
-    if (o !== devKeys()) throw new Error("Старый пароль неверный");
+    const enabling = o === null && devOpen && devLocal();
+    if (!enabling && o !== devKeys()) throw new Error("Старый пароль неверный");
     if ([...n].length < 8) throw new Error("Пароль — не короче 8 знаков");
     localStorage.setItem("hubdev-keys", n);
+    if (enabling) {
+      localStorage.removeItem("hubdev-device-entry");
+      return devRecovery();
+    }
   },
   async rotateRecovery(password) {
     devGuard();

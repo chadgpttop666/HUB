@@ -1,0 +1,129 @@
+import { core } from "./core.js";
+import { photoType } from "./capture-files.js";
+
+const ns = "knowledge", lists = "nine-lists";
+const chunkSize = 4 * 1024 * 1024;
+
+// Stable across devices and retries, even for list records with old non-UUID IDs.
+async function importId(...parts) {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(parts))));
+  digest[6] = 0x80 | (digest[6] & 15);
+  digest[8] = 0x80 | (digest[8] & 63);
+  const hex = [...digest.subarray(0, 16)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
+
+async function destination() {
+  const [{ json: settings }, { json: vaults }, { json: folders }, { json: trash }] = await Promise.all([
+    core.dumpKeys(ns, ["note-locations"]), core.dump(ns, "vaults"), core.dump(ns, "folders"), core.dump(ns, "trash"),
+  ]);
+  const choice = settings["note-locations"]?.incoming;
+  const available = id => typeof id === "string" && id && !trash[`trash/${id}`] &&
+    (id === "default" ? !vaults["vaults/default"]?.purged : vaults[`vaults/${id}`]?.id === id);
+  const vaultId = [choice?.vaultId, "default", ...Object.values(vaults).map(value => value.id)].find(available);
+  if (!vaultId) throw new Error("Сначала создайте хранилище в Базе знаний");
+  const folderId = choice?.vaultId === vaultId ? choice.folderId : null;
+  const seen = new Set();
+  for (let id = folderId; id;) {
+    const folder = folders[`folders/${id}`];
+    if (!folder || (folder.vaultId || "default") !== vaultId || seen.has(id) || trash[`trash/${id}`]) return { vaultId, folderId: null };
+    seen.add(id);
+    id = folder.parent;
+  }
+  return { vaultId, folderId: folderId || null };
+}
+
+async function importNote(id, item, files, { createdAt, capturedAt, trashedAt } = {}) {
+  const key = `notes/${id}`, markerKey = `trash/${id}`, changed = [];
+  if (await core.get(ns, key)) return changed;
+  const place = await destination();
+  if (trashedAt && !(await core.get(ns, markerKey))) {
+    // Stage the trash marker before the note so an interrupted import stays in the trash.
+    await core.set(ns, markerKey, { id, vaultId: place.vaultId, title: String(item.text || "").slice(0, 160), trashedAt });
+    changed.push(markerKey);
+  }
+  const raw = String(item.text || "").trim();
+  const heading = raw.split(/\r?\n/, 1)[0] || files[0]?.name || "";
+  const title = heading.slice(0, 160);
+  const body = [heading.length > 160 ? raw : raw.slice(heading.length).trim(), ...(item.tags || [])
+    .filter(tag => typeof tag === "string" && tag && !raw.includes(`#${tag}`)).map(tag => `#${tag}`)].filter(Boolean);
+  for (const [index, file] of files.entries()) {
+    const name = file.name.slice(0, 240);
+    const suffix = name.replace(/[\\/\[\]#|\n\r]/g, "_");
+    const base = `attachments/${id}/${await importId(id, index)}`;
+    const count = Math.ceil(file.size / chunkSize);
+    const photo = photoType(file);
+    const type = photo || file.type || "application/octet-stream";
+    if (count > 32) throw new Error("Вложение превышает 128 МБ");
+    for (let i = 0; i < count; i++) {
+      const chunk = `${base}/chunks/${i}`;
+      await core.set(ns, chunk, file.slice(i * chunkSize, (i + 1) * chunkSize));
+      changed.push(chunk);
+    }
+    await core.set(ns, `${base}/meta`, { base, noteId: id, name, size: file.size, count, type });
+    changed.push(`${base}/meta`);
+    body.push(photo ? `![[${base}/${suffix}]]` : `[[${base}/${suffix}|${suffix}]]`);
+  }
+  const time = new Date(createdAt ?? Date.now()).getTime();
+  const created = Number.isFinite(time) ? time : Date.now();
+  await core.set(ns, key, { id, ...place, title, body: body.join("\n\n"), createdAt: created, updatedAt: created,
+    ...(capturedAt ? { sourceCapturedAt: capturedAt, sourceCaptureId: item.id } : {}) });
+  changed.push(key);
+  return changed;
+}
+
+export async function receiveKnowledgeDelivery(delivery, files) {
+  const id = await importId("inbox", delivery.id);
+  return importNote(id, delivery.item, files, { createdAt: delivery.movedAt, capturedAt: delivery.item.created });
+}
+
+export async function undoKnowledgeDelivery(delivery, restore, pending) {
+  const id = await importId("inbox", delivery.id);
+  const key = `notes/${id}`, marker = `trash/${id}`;
+  const [{ json, basis }, attachments] = await Promise.all([
+    core.dumpKeys(ns, [key, marker]), core.dump(ns, `attachments/${id}`),
+  ]);
+  const note = json[key];
+  if (!note && !pending) return null;
+  if (note && (note.updatedAt !== Date.parse(delivery.movedAt) || json[marker])) throw new Error("Заметка уже изменилась в Базе знаний");
+  await restore();
+  if (note) await core.remove(ns, key, basis?.[key] || {});
+  const keys = [...Object.keys(attachments.blobs), ...Object.keys(attachments.json)];
+  await Promise.allSettled(keys.map(attachment => core.remove(ns, attachment, attachments.basis?.[attachment] || {})));
+  return [key, ...keys];
+}
+
+export async function migrateListNotes(active, notify) {
+  const { json, basis } = await core.dump(lists);
+  const placements = json.organization?.placements;
+  let postponed = 0;
+  for (const [key, record] of Object.entries(json)) {
+    if (!active()) break;
+    if (typeof record?.id !== "string" || key !== `records/${record.id}` || record.purging) continue;
+    const placement = placements?.[record.id];
+    const current = placement && (placement.recordRevision ?? null) === (record.placementRevision ?? null) ? placement : record;
+    if (current.list !== "notes") continue;
+    try {
+      const attachments = Array.isArray(record.attachments) ? record.attachments : [];
+      const files = await Promise.all(attachments.map(async meta => {
+        if (typeof meta.key !== "string" || !meta.key.startsWith(`attachments/${record.id}/`)) throw new Error("Некорректное вложение");
+        const blob = await core.get(lists, meta.key);
+        if (!(blob instanceof Blob) || (typeof meta.size === "number" && blob.size !== meta.size)) throw new Error("Вложение ожидает синхронизации");
+        return new File([blob], meta.name || "Файл", { type: meta.type || blob.type });
+      }));
+      if (!active()) break;
+      const id = await importId("lists", record.id, record.text, record.tags, attachments, record.trashedAt || "");
+      const changed = await importNote(id, record, files, {
+        createdAt: current.noteCreatedAt || record.noteCreatedAt || record.created,
+        capturedAt: record.device || record.inboxDeliveryId ? record.created : undefined,
+        trashedAt: record.trashedAt,
+      });
+      if (!active()) break;
+      if (JSON.stringify(await core.get(lists, key)) !== JSON.stringify(record)) { postponed++; continue; }
+      await core.remove(lists, key, basis?.[key] || {});
+      notify(key, changed);
+      await Promise.allSettled(attachments.map(meta => core.remove(lists, meta.key, basis?.[meta.key] || {})));
+    } catch { postponed++; }
+  }
+  return postponed;
+}

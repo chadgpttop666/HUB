@@ -10,7 +10,6 @@
     { "type": "projects", "label": "Дело из нескольких шагов", "files": true },
     { "type": "waiting", "label": "Жду ответа или результата", "files": true },
     { "type": "someday", "label": "Без срока и обязательств", "files": true },
-    { "type": "notes", "label": "Идея или справка", "files": true },
     { "type": "done", "label": "Сделано", "files": true }
   ],
   "actions": ["trash"],

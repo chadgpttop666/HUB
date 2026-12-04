@@ -2,6 +2,7 @@
 
 const $ = id => document.getElementById(id);
 const H = window.HubUI;
+const activityColors = window.HubActivityColors;
 const prefix = "records/";
 const pinsKey = "settings/pinned";
 const records = new Map();
@@ -287,20 +288,22 @@ function edit(record, mode) {
   const finish = record?.endedAt ?? (record || currentDay ? now : +startOfDay(selected) + 12 * 3600000);
   const start = record?.startedAt ?? Math.max(+startOfDay(selected), finish - 30 * 60000);
   const form = $("record-form");
-  if (startOnly) $("record-title").textContent = "Время начала";
+  if (startOnly) $("record-title").textContent = "Время занятия";
   else if (mode === "finish") $("record-title").textContent = "Завершить занятие";
   else $("record-title").textContent = record ? "Изменить занятие" : "Добавить занятие";
   form.elements.name.value = record?.name || "";
   form.elements.name.readOnly = startOnly;
   form.elements.startedAt.value = localInput(start);
-  form.elements.endedAt.value = localInput(finish);
-  form.elements.endedAt.disabled = startOnly;
-  $("record-end").hidden = startOnly;
+  form.elements.endedAt.value = startOnly && record?.endedAt == null ? "" : localInput(finish);
+  form.elements.endedAt.required = !startOnly;
+  form.elements.endedAt.title = startOnly ? "Оставьте пустым, чтобы таймер продолжал идти" : "";
   $("record-color").hidden = startOnly;
   const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
-  form.elements.customColor.checked = validColor(record?.color);
+  const commonColor = activityColors.get(record?.name, hub.data.peek);
+  form.elements.colorScope.value = commonColor ? "name" : "entry";
+  form.elements.customColor.checked = validColor(commonColor || record?.color);
   form.elements.color.disabled = !form.elements.customColor.checked;
-  form.elements.color.value = record?.color || (validColor(accent) ? accent : form.elements.color.defaultValue);
+  form.elements.color.value = commonColor || record?.color || (validColor(accent) ? accent : form.elements.color.defaultValue);
   $("delete").hidden = !record || !!mode;
   showMessage("record-error", "");
   $("record-dialog").showModal();
@@ -324,9 +327,10 @@ $("record-form").onsubmit = event => {
       throw Error("Начало пересекается с предыдущим отрезком занятия");
     }
     const record = normalize({ id: editing?.id ?? newId(), name: f.name.value, startedAt,
-      endedAt: startOnly ? null : +new Date(f.endedAt.value), seriesId: editing?.seriesId,
-      color: startOnly ? editing?.color : f.customColor.checked ? f.color.value : undefined });
+      endedAt: startOnly && !f.endedAt.value ? null : +new Date(f.endedAt.value), seriesId: editing?.seriesId,
+      color: startOnly || f.colorScope.value === "name" ? editing?.color : f.customColor.checked ? f.color.value : undefined });
     await save(record);
+    if (!startOnly && f.colorScope.value === "name") await activityColors.set(hub.data, record.name, f.customColor.checked ? f.color.value : undefined);
     selected = dateKey(new Date(record.startedAt));
     $("record-dialog").close();
   }, "record-error");

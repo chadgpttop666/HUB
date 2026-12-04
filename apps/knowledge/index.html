@@ -4,17 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>База знаний</title>
-  <script type="module" crossorigin src="./assets/index-CapyfE2N.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-CZCkTE4O.css">
+  <script type="module" crossorigin src="./assets/index-mLjC-dWY.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-DhO7vWfl.css">
 </head>
 <body>
   <main class="knowledge" inert>
-    <aside class="notes">
+    <aside class="notes" id="file-panel" aria-label="Файлы">
       <div class="sidebar-heading">
         <h2>База знаний</h2>
         <div class="sidebar-actions">
           <button id="new-note" class="icon-action" type="button" aria-label="Новая заметка" title="Новая заметка"><i data-icon="plus"></i></button>
           <button id="new-folder" class="icon-action" type="button" aria-label="Новая папка" title="Новая папка"><i data-icon="folder-plus"></i></button>
+          <button id="mobile-close-files" class="icon-action" type="button" aria-label="Закрыть файлы"><i data-icon="x"></i></button>
           <button id="tree-tools" class="icon-action" type="button" aria-label="Действия с хранилищем" title="Действия с хранилищем"><i data-icon="ellipsis"></i></button>
         </div>
       </div>
@@ -26,13 +27,20 @@
       </div>
       <nav id="note-list" aria-label="Файлы хранилища"></nav>
       <div class="sidebar-bottom">
-        <i data-icon="archive"></i><select id="vault-select" aria-label="Хранилище"></select>
-        <button id="vault-new" class="icon-action" type="button" aria-label="Добавить хранилище" title="Добавить хранилище"><i data-icon="plus"></i></button>
+        <button id="vault-select" type="button" aria-label="Хранилище" aria-haspopup="dialog">
+          <i data-icon="archive"></i><span id="vault-label"></span><i data-icon="chevron-down"></i>
+        </button>
         <button id="library-open" class="icon-action" type="button" aria-label="Библиотека" title="Библиотека"><i data-icon="book-open"></i></button>
       </div>
     </aside>
     <section class="document">
-      <header class="workspace-strip">
+      <header class="mobile-note-bar">
+        <button id="mobile-files" type="button" class="icon-action" aria-label="Файлы" aria-controls="file-panel" aria-expanded="false"><i data-icon="panel-left"></i></button>
+        <span id="mobile-vault-label"></span>
+        <button id="mobile-inspector" type="button" class="icon-action" aria-label="Оглавление и ссылки" aria-pressed="false"><i data-icon="book-open"></i></button>
+        <button id="mobile-note-menu" type="button" class="icon-action" aria-label="Действия заметки"><i data-icon="ellipsis"></i></button>
+      </header>
+      <header class="workspace-strip" id="workspace-tabs">
         <div id="note-tabs" role="tablist" aria-label="Вкладки заметок"></div>
         <button id="tab-new" class="icon-action" type="button" aria-label="Новая вкладка" title="Новая вкладка"><i data-icon="plus"></i></button>
         <button id="graph-toggle" class="icon-action" type="button" aria-label="Граф знаний" aria-pressed="false" title="Граф знаний"><i data-icon="share-2"></i></button>
@@ -59,7 +67,14 @@
         <div id="graph-canvas"></div>
         <button id="graph-options" class="icon-action" type="button" aria-label="Настройки графа" aria-expanded="false"><i data-icon="sliders-horizontal"></i></button>
       </div>
+      <nav class="mobile-note-tools" aria-label="Действия Базы знаний">
+        <button id="mobile-search" type="button" class="icon-action" aria-label="Поиск заметок"><i data-icon="search"></i></button>
+        <button id="mobile-add" type="button" class="icon-action" aria-label="Новая заметка"><i data-icon="plus"></i></button>
+        <button id="mobile-tabs" type="button" class="icon-action" aria-label="Вкладки" aria-controls="workspace-tabs" aria-expanded="false"><i data-icon="layers"></i><span id="mobile-tab-count"></span></button>
+        <button id="mobile-graph" type="button" class="icon-action" aria-label="Граф знаний" aria-pressed="false"><i data-icon="share-2"></i></button>
+      </nav>
     </section>
+    <button id="file-scrim" type="button" aria-label="Закрыть панель файлов" hidden></button>
     <aside class="links" aria-label="Связи заметки">
       <section id="outline-panel" hidden>
         <div class="sidebar-heading"><h2>Оглавление</h2></div>
@@ -86,6 +101,15 @@
       <button type="submit">Переместить</button>
     </form>
     <p id="folder-error" role="status"></p>
+  </dialog>
+  <dialog id="vault-picker" aria-label="Хранилища"><div id="vault-options"></div></dialog>
+  <dialog id="note-locations" class="knowledge-dialog" aria-labelledby="locations-title">
+    <div class="history-heading"><h2 id="locations-title">Папки для новых заметок</h2><form method="dialog"><button>Закрыть</button></form></div>
+    <form id="locations-form">
+      <fieldset><legend>Созданные в Базе знаний</legend><label>Хранилище <select name="manualVault"></select></label><label>Папка <select name="manualFolder"></select></label></fieldset>
+      <fieldset><legend>Из Корзины и Списков</legend><label>Хранилище <select name="incomingVault"></select></label><label>Папка <select name="incomingFolder"></select></label></fieldset>
+      <button type="submit">Сохранить</button><p id="locations-error" role="status"></p>
+    </form>
   </dialog>
   <dialog id="vault-dialog" class="knowledge-dialog" aria-labelledby="vault-title">
     <div class="history-heading"><h2 id="vault-title">Новое хранилище</h2><form method="dialog"><button>Закрыть</button></form></div>

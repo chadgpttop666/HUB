@@ -87,11 +87,14 @@
   <form id="record-form">
     <h2 class="hub-dialog__title" id="record-title">Запись</h2>
     <label class="hub-field"><span class="hub-label">Занятие</span><input class="hub-input" name="name" maxlength="180" required></label>
-    <label class="hub-field"><span class="hub-label">Начало</span><input class="hub-input" name="startedAt" type="datetime-local" step="1" required></label>
-    <label class="hub-field" id="record-end"><span class="hub-label">Окончание</span><input class="hub-input" name="endedAt" type="datetime-local" step="1" required></label>
+    <label class="hub-field"><span class="hub-label">Дата и время начала</span><input class="hub-input" name="startedAt" type="datetime-local" step="1" required></label>
+    <label class="hub-field" id="record-end"><span class="hub-label">Дата и время окончания</span><input class="hub-input" name="endedAt" type="datetime-local" step="1" required></label>
     <div class="chronos-color" id="record-color">
       <label class="hub-check"><input name="customColor" type="checkbox"><span>Свой цвет в календаре</span></label>
       <input class="hub-input" name="color" type="color" aria-label="Цвет в календаре" disabled>
+      <label class="hub-field"><span class="hub-label">Применить цвет</span>
+        <select class="hub-input" name="colorScope"><option value="entry">К этой записи</option><option value="name">Ко всем с таким названием</option></select>
+      </label>
     </div>
     <p id="record-error" class="hub-hint hub-hint--error" role="alert" hidden></p>
     <div class="hub-dialog__actions">

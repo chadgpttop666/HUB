@@ -437,3 +437,73 @@ html[data-hub-embedded] {
   .knowledge .sidebar-bottom { padding-block: 0; }
   .knowledge.knowledge--inspect .links { inset: auto 0 0; width: 100%; max-height: 45dvh; }
 }
+
+.mobile-note-bar, .mobile-note-tools { display: none; }
+#vault-select { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 7px; text-align: start; color: var(--text); }
+#vault-label { min-width: 0; flex: 1; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+#vault-picker {
+  position: fixed; inset: auto auto var(--vault-bottom) var(--vault-x); margin: 0; width: min(250px, calc(100vw - 20px));
+  max-height: min(70dvh, 360px); padding: 5px; border: 1px solid var(--line-soft); border-radius: 12px;
+  background: linear-gradient(var(--surface-strong), var(--surface-strong)), var(--bg); color: var(--text);
+  box-shadow: var(--shadow-float);
+}
+#vault-picker::backdrop { background: transparent; }
+#vault-options button {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 9px 10px;
+  color: inherit; border: 0; border-radius: 7px; background: none; text-align: start; cursor: pointer;
+}
+#vault-options button[aria-pressed="true"], #vault-options button:hover { background: var(--surface-sunken); }
+#vault-options button .hub-icon { width: 16px; height: 16px; flex-shrink: 0; }
+#vault-options .vault-add-choice { margin-top: 5px; border-top: 1px solid var(--line-soft); color: var(--accent); }
+#locations-form, #locations-form fieldset { display: grid; gap: 10px; }
+#locations-form fieldset { padding: 10px; border: 1px solid var(--line-soft); border-radius: 8px; }
+#locations-form label { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+#locations-form select { min-width: 0; max-width: 74%; }
+#locations-error:empty { display: none; }
+
+@media (max-width: 600px), (max-width: 980px) and (pointer: coarse) {
+  .knowledge, .knowledge.knowledge--inspect, .knowledge:has(#graph:not([hidden])) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .knowledge .document { grid-area: 1 / 1; }
+  .mobile-note-bar { display: flex; align-items: center; padding: 6px 8px; gap: 6px; border-bottom: 1px solid var(--line-soft); }
+  #mobile-vault-label { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-muted); font: var(--text-t-small); }
+  .knowledge .mobile-note-bar .icon-action, .knowledge .mobile-note-tools .icon-action { min-width: 44px; min-height: 44px; }
+  .knowledge .mobile-note-bar .hub-icon, .knowledge .mobile-note-tools .hub-icon { width: 20px; height: 20px; }
+  .knowledge .workspace-strip { display: none; max-width: 100%; }
+  .knowledge[data-show-tabs] .workspace-strip { display: flex; }
+  .knowledge[data-show-tabs] .workspace-strip > .icon-action { display: none; }
+  .knowledge .document-toolbar { min-height: 36px; }
+  .knowledge .document-toolbar #note-menu { display: none; }
+  .knowledge .mobile-note-tools {
+    display: flex; flex: 0 0 auto; justify-content: space-around; align-items: center; margin: 4px 10px 8px;
+    padding: 2px 6px; border: 1px solid var(--line-soft); border-radius: 15px; background: var(--surface-strong);
+  }
+  #mobile-tabs { display: flex; justify-content: center; align-items: center; gap: 3px; }
+  #mobile-tab-count { font: var(--text-t-small); }
+  .knowledge .notes {
+    position: absolute; z-index: 8; inset: 0 auto 0 0; width: min(88vw, 372px); max-height: none;
+    padding: 8px 0 0; background: linear-gradient(var(--surface-strong), var(--surface-strong)), var(--bg);
+    box-shadow: var(--shadow-float); border-block-end: 0;
+  }
+  .knowledge:not([data-files-open]) .notes { display: none; }
+  .knowledge .notes #note-list { max-height: none; flex: 1; }
+  .knowledge .notes .tree-row { min-height: 42px; font-size: 15px; }
+  .knowledge .notes .sidebar-bottom { min-height: 52px; }
+  .knowledge .notes .sidebar-heading .icon-action { min-height: 41px; min-width: 39px; }
+  .knowledge #file-scrim:not([hidden]) { display: block; position: absolute; z-index: 7; inset: 0; padding: 0; border-radius: 0; background: rgb(0 0 0 / 47%); }
+  .knowledge.knowledge--inspect .links { z-index: 6; inset: 56px 0 auto auto; width: min(92vw, 280px); max-height: 65dvh; }
+  .knowledge .note-title { margin-block-start: 23px; }
+  #editor .cm-scroller { font-size: 16px; }
+  #vault-picker { inset: auto 8px 8px; width: auto; max-height: min(78dvh, 420px); }
+  #vault-picker::backdrop { background: rgb(0 0 0 / 50%); }
+  #vault-options button { min-height: 46px; padding: 9px 14px; }
+  .knowledge-menu button { min-height: 38px; }
+}
+
+.knowledge #mobile-close-files { display: none; }
+#vault-options [aria-pressed="false"] .hub-icon { visibility: hidden; }
+@media (max-width: 600px), (max-width: 980px) and (pointer: coarse) {
+  .knowledge #mobile-close-files { display: inline-grid; }
+}

@@ -105,6 +105,7 @@ html[data-phone-layout][data-view="settings"] .shell-appbar [data-go="back"] { d
 html[data-phone-layout] .hub-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 0; padding: 0; }
 html[data-phone-layout] .shell-appbar { grid-row: 1; padding-inline: var(--space-2); }
 html[data-phone-layout] .hub-shell__main { grid-row: 2; border-radius: var(--radius) var(--radius) 0 0; border-bottom: 0; }
+html[data-phone-layout][data-view="app"] .hub-shell__main { border: 0; border-radius: 0; }
 html[data-phone-layout][data-view="settings"] .hub-shell { bottom: var(--shell-navbar-height); }
 html[data-phone-layout] .shell-page { padding: var(--space-4) var(--space-4) var(--space-8); }
 html[data-phone-layout] .hub-today { bottom: var(--shell-navbar-height); padding: var(--space-3) var(--space-4) var(--space-6); gap: var(--space-4); }
@@ -292,3 +293,5 @@ html:not([data-phone-layout])[data-rail="on"][data-rail-side="right"] .hub-shell
 .layout-editor__body li.layout-editor__drop { border-top-color: var(--accent); background: var(--accent-soft); }
 .layout-editor__grip { color: var(--text-muted); }
 .layout-editor__foot { display: flex; justify-content: flex-end; gap: var(--space-2); padding: var(--space-3) var(--space-5); border-top: 1px solid var(--line-soft); }
+
+html[data-device-entry] button[data-go="lock"] { display: none; }

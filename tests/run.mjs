@@ -79,6 +79,34 @@ await test("первая настройка: имя, пароль дважды, 
   assert((await text("#today-hello")).includes("Тест"), "приветствие по имени");
 });
 
+await test("локальный первый вход без пароля и включение пароля без потери данных", async () => {
+  const local = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true });
+  try {
+    await local.goto(URL0);
+    await local.getByRole("button", { name: /Начать без пароля/ }).click();
+    await local.getByRole("button", { name: "Открыть Хаб", exact: true }).click();
+    await local.locator("#screen-today:not([hidden])").waitFor();
+    await local.evaluate(async () => window.__hubShell.core.set("knowledge", "test-note", { title: "Заметка до пароля" }));
+    await local.reload();
+    await local.locator("#screen-today:not([hidden])").waitFor();
+    await local.evaluate(() => window.__hubShell.go("settings"));
+    await local.getByText("Включить пароль", { exact: true }).click();
+    await local.locator("#sec-new1").fill(PASSWORD);
+    await local.locator("#sec-new2").fill(PASSWORD);
+    await local.locator("#security-password").getByRole("button", { name: "Включить", exact: true }).click();
+    const recovery = local.getByRole("dialog").filter({ hasText: "Ключ восстановления" });
+    await recovery.waitFor();
+    assert((await recovery.locator("pre").innerText()).trim().length > 20);
+    await recovery.getByRole("button", { name: "Готово", exact: true }).click();
+    await local.reload();
+    await local.getByText("Нажмите любую клавишу").waitFor();
+    await local.keyboard.press("Space");
+    await local.fill(".hub-lock__form input", PASSWORD);
+    await local.locator("#screen-today:not([hidden])").waitFor();
+    eq(await local.evaluate(async () => (await window.__hubShell.core.get("knowledge", "test-note")).title), "Заметка до пароля");
+  } finally { await local.close(); }
+});
+
 await test("корзина этапа 1 перенесена по ключам", async () => {
   await waitFor(async () => (await text('[data-card="inbox"] .hub-card__main')).includes("1 неразобранная"), 4000, "старая мысль на месте");
   const keys = await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith("hubdev:hub:inbox")));
@@ -1406,7 +1434,8 @@ await test("Хронос: импорт без дублей, таймер, ста
     const beforeEdit = await activeRecord();
     await chronos.clock.setFixedTime(new Date("2026-12-01T08:10:00Z"));
     await app.locator("#adjust-start").click();
-    await app.locator("#record-end").waitFor({ state: "hidden" });
+    await app.locator("#record-end").waitFor();
+    eq(await app.locator('#record-form [name="endedAt"]').inputValue(), "");
     await app.locator('#record-form [name="startedAt"]').fill("2026-12-01T13:00");
     await app.getByRole("button", { name: "Сохранить", exact: true }).click();
     await app.locator("#record-dialog").waitFor({ state: "hidden" });
@@ -1414,6 +1443,12 @@ await test("Хронос: импорт без дублей, таймер, ста
     eq(afterEdit.id, beforeEdit.id, "правка начала сохраняет тот же таймер");
     eq(afterEdit.startedAt, Date.parse("2026-12-01T08:00:00Z"));
     eq(afterEdit.endedAt, null);
+    await app.locator("#adjust-start").click();
+    await app.locator('#record-form [name="endedAt"]').fill("2026-12-01T13:08");
+    await app.getByRole("button", { name: "Сохранить", exact: true }).click();
+    await app.locator("#record-dialog").waitFor({ state: "hidden" });
+    eq(await chronos.evaluate(async id => (await window.__hubShell.core.get("chronos", `records/r-${id}`)).endedAt, beforeEdit.id),
+      Date.parse("2026-12-01T08:08:00Z"));
   } finally { await c.close(); }
 });
 
@@ -1455,11 +1490,12 @@ await test("Статистика: дела, Корзина, автоматиче
       const note = state.add("Текст заметки");
       const trash = state.add("Текст для мусора");
       const cancelled = state.add("Текст отменённого переноса");
-      const target = { appId: "nine-lists", type: "notes", name: "Заметки", label: "Заметка" };
+      const target = { appId: "knowledge", type: "notes", name: "Заметки", label: "Заметка" };
       await state.setTrashed(trash.id, true);
       await state.setTrashed(trash.id, false);
       await host.undoTransfer(await state.deliver(cancelled, target, 60_000));
       await state.deliver(note, target, 0);
+      await host.migrateNotes(() => true);
       host.flushAll();
       openApp("statistics");
     });
@@ -1481,11 +1517,11 @@ await test("Статистика: дела, Корзина, автоматиче
     await stats.getByRole("button", { name: "По делам" }).click();
     await stats.locator("#inbox-destinations").getByText("Заметки", { exact: true }).waitFor();
     eq(await stats.locator("#inbox-summary dd").allTextContents(), ["3", "1", "1"]);
-    await stats.locator("#creation-summary dd").nth(1).getByText("2", { exact: true }).waitFor();
-    eq(await stats.locator("#creation-summary dd").allTextContents(), ["3", "2", "1"]);
+    await stats.locator("#creation-summary dd").nth(2).getByText("3", { exact: true }).waitFor();
+    eq(await stats.locator("#creation-summary dd").allTextContents(), ["3", "0", "3"]);
     await stats.locator("#creation-chart summary").click();
     const creationsToday = stats.locator("#creation-chart tr").filter({ hasText: "2 дек." });
-    eq(await creationsToday.locator("td").allTextContents(), ["3", "2", "1"]);
+    eq(await creationsToday.locator("td").allTextContents(), ["3", "0", "3"]);
     const historyDay = stats.locator("#diary-history tr").filter({ has: stats.locator('[data-diary-date="2026-12-02"]') });
     await historyDay.getByText("1 ч 15 мин", { exact: false }).waitFor();
     eq(await historyDay.getByText("Хронос", { exact: true }).count(), 1);
@@ -1626,7 +1662,7 @@ await test("Календарь: серия по будням, свой цвет,
     await app.getByRole("button", { name: "План", exact: true }).click();
     await app.getByRole("button", { name: "Добавить событие" }).click();
     const dialog = app.locator("#event-dialog");
-    await dialog.getByLabel("Название").fill("Лабораторная");
+    await dialog.getByLabel("Название", { exact: true }).fill("Лабораторная");
     await dialog.getByLabel("Начало").fill("10:30");
     await dialog.getByLabel("Повтор", { exact: true }).selectOption("weekdays");
     await dialog.getByLabel("Повторять до").fill("2026-12-14");
@@ -1653,6 +1689,19 @@ await test("Календарь: серия по будням, свой цвет,
     const series = await phone.evaluate(async () => Object.values((await window.__hubShell.core.dump("calendar")).json));
     eq(series.length, 1, "серия занимает одну синхронизируемую запись");
     eq(series[0].repeat.skip, ["2026-12-08"]);
+    await selectDate("2026-12-14");
+    await entry.click();
+    await dialog.getByLabel("Применить цвет").selectOption("name");
+    await dialog.getByLabel("Цвет занятия", { exact: true }).evaluate(input => { input.value = "#3e947d"; });
+    await dialog.getByRole("button", { name: "Сохранить" }).click();
+    await selectDate("2026-12-15");
+    await app.getByRole("button", { name: "Добавить событие" }).click();
+    await dialog.getByLabel("Название", { exact: true }).fill("лабораторная");
+    await dialog.getByLabel("Начало").fill("11:30");
+    await dialog.getByRole("button", { name: "Сохранить" }).click();
+    const matching = app.locator("#day-list [data-event]").filter({ hasText: "лабораторная" });
+    await matching.waitFor();
+    eq(await matching.evaluate(el => getComputedStyle(el).getPropertyValue("--event-color").trim()), "#3e947d");
   } finally { await phone.close(); }
 });
 
@@ -1874,9 +1923,13 @@ await test("База знаний: история из меню, вложени�
     await box.evaluate(() => window.__hubShell.openApp("knowledge"));
     await box.waitForFunction(() => window.__hubShell.host.frames.get("knowledge")?.watching);
     const app = box.frameLocator('iframe[data-app="knowledge"]');
+    const openFiles = async () => {
+      if (!(await app.locator("#file-panel").isVisible())) await app.getByRole("button", { name: "Файлы", exact: true }).click();
+    };
     const title = app.getByRole("textbox", { name: "Название заметки" });
     const body = app.getByRole("textbox", { name: "Текст заметки" });
-    await app.getByRole("button", { name: "Новая заметка" }).click();
+    await openFiles();
+    await app.locator("#new-note").click();
     await title.fill("Конспект для восстановления");
     await title.press("Enter");
     await body.fill("Ключевой абзац");
@@ -1887,20 +1940,24 @@ await test("База знаний: история из меню, вложени�
     await app.getByText("Сохранено", { exact: true }).waitFor();
 
     const note = app.locator("#note-list").getByRole("button", { name: "Конспект для восстановления" });
+    await openFiles();
     await note.click({ button: "right" });
     await app.getByRole("menuitem", { name: "История версий" }).click();
     const history = app.getByRole("dialog", { name: "История заметки" });
     await history.locator("summary").first().waitFor();
     await history.getByRole("button", { name: "Закрыть историю" }).click();
+    await app.getByRole("button", { name: "Закрыть файлы" }).click();
     assert(await app.locator("#note-footer").count() === 0, "панель под заметкой убрана");
     assert(await app.locator("#document-toolbar").getByRole("button", { name: "Прикрепить файлы" }).isVisible(),
       "прикрепление доступно рядом с меню заметки");
 
     const move = async target => {
+      await openFiles();
       await target.click({ button: "right" });
       await app.getByRole("menuitem", { name: "Удалить", exact: true }).click();
     };
     const openTrash = async () => {
+      await openFiles();
       await app.getByRole("button", { name: "Действия с хранилищем" }).click();
       await app.getByRole("menuitem", { name: "Открыть мусор" }).click();
     };
@@ -1913,6 +1970,7 @@ await test("База знаний: история из меню, вложени�
     await row.getByRole("button", { name: "Восстановить" }).click();
     await row.waitFor({ state: "hidden" });
     await box.evaluate(() => window.__hubShell.openApp("knowledge"));
+    await openFiles();
     await note.click();
     eq(await body.innerText(), "Ключевой абзац и поправка");
     assert(await box.evaluate(async key => (await window.__hubShell.core.get("knowledge", key))?.body, key), "восстановлена заметка с прежним ключом");
@@ -1945,20 +2003,111 @@ await test("База знаний: история из меню, вложени�
       "заметка, отметка мусора и история удалены");
 
     await box.evaluate(() => window.__hubShell.openApp("knowledge"));
-    await app.getByRole("button", { name: "Новая заметка", exact: true }).click();
+    await openFiles();
+    await app.locator("#new-note").click();
     const blank = app.locator("#note-list").getByRole("button", { name: "Без названия", exact: true });
     await move(blank);
     await blank.waitFor({ state: "hidden" });
     await box.waitForFunction(async () => Object.values((await window.__hubShell.core.dump("knowledge", "trash")).json)
       .some(entry => entry.title === ""));
 
-    await app.getByRole("button", { name: "Новая заметка", exact: true }).click();
+    await app.getByRole("button", { name: "Закрыть файлы" }).click();
+    await app.locator("#mobile-add").click();
     await app.locator("#document-toolbar").getByRole("button", { name: "Прикрепить файлы" }).click();
     await box.getByRole("dialog", { name: "Файлы для приложения" }).getByLabel("Выбрать файлы")
       .setInputFiles({ name: "Материал.txt", mimeType: "text/plain", buffer: Buffer.from("Материал для заметки") });
+    await openFiles();
     await app.locator("#note-list").getByRole("button", { name: "Материал.txt TXT" }).waitFor();
     await box.waitForFunction(async () => Object.values((await window.__hubShell.core.dump("knowledge", "notes")).json)
       .some(entry => entry.body.includes("Материал.txt")));
+  } finally { await box.close(); }
+});
+
+await test("Хранилища и папки по умолчанию, перенос старой заметки с вложением", async () => {
+  const box = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true });
+  try {
+    await box.goto(URL0);
+    await box.getByRole("button", { name: /Начать без пароля/ }).click();
+    await box.getByRole("button", { name: "Открыть Хаб", exact: true }).click();
+    await box.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("knowledge"));
+    await box.evaluate(() => window.__hubShell.openApp("knowledge"));
+    const app = box.frameLocator('iframe[data-app="knowledge"]');
+    const picker = app.getByRole("dialog", { name: "Хранилища", exact: true });
+    const files = app.getByRole("button", { name: "Файлы", exact: true });
+    const menus = app.getByRole("button", { name: "Действия с хранилищем" });
+    await files.click();
+    await app.locator("#vault-select").click();
+    eq(await picker.getByRole("button", { name: "Личное", exact: true }).getAttribute("aria-pressed"), "true");
+    await picker.getByRole("button", { name: "Добавить хранилище" }).click();
+    const create = app.getByRole("dialog", { name: "Новое хранилище" });
+    await create.getByLabel("Название").fill("Учёба");
+    await create.getByRole("button", { name: "Сохранить", exact: true }).click();
+    await app.locator("#vault-label").getByText("Учёба", { exact: true }).waitFor();
+    await app.locator("#new-folder").click();
+    const folder = app.getByRole("textbox", { name: "Название папки" });
+    await folder.fill("Конспекты");
+    await folder.press("Enter");
+    await app.locator("#note-list").getByRole("button", { name: "Конспекты" }).waitFor();
+    await menus.click();
+    await app.getByRole("menuitem", { name: "Папки для новых заметок" }).click();
+    const locations = app.getByRole("dialog", { name: "Папки для новых заметок" });
+    for (const kind of ["manual", "incoming"]) {
+      await locations.locator(`[name="${kind}Vault"]`).selectOption({ label: "Учёба" });
+      await locations.locator(`[name="${kind}Folder"]`).selectOption({ label: "Конспекты" });
+    }
+    await locations.getByRole("button", { name: "Сохранить", exact: true }).click();
+    await app.locator("#new-note").click();
+    await app.getByRole("textbox", { name: "Название заметки" }).fill("Первый конспект");
+    await app.getByText("Сохранено", { exact: true }).waitFor();
+    assert(!(await app.locator("#file-panel").isVisible()), "телефон показывает редактор на всей ширине");
+    const moved = await box.evaluate(async () => {
+      const { core, host } = window.__hubShell;
+      const key = "attachments/legacy-notebook/sample";
+      const file = new Blob(["reference"], { type: "text/plain" });
+      await core.set("nine-lists", key, file);
+      await core.set("nine-lists", "records/legacy-notebook", { id: "legacy-notebook", list: "notes", text: "Старая заметка\nАбзац",
+        created: "2026-10-01T10:00:00Z", attachments: [{ key, name: "Справка.txt", type: file.type, size: file.size }] });
+      await host.migrateNotes(() => true);
+      const old = await core.get("nine-lists", "records/legacy-notebook");
+      const { json, blobs } = await core.dump("knowledge");
+      const notes = Object.values(json).filter(entry => entry.body !== undefined);
+      const note = notes.find(entry => entry.title === "Старая заметка");
+      const copied = Object.keys(blobs).find(key => key.startsWith(`attachments/${note?.id}/`));
+      return { removed: old == null, notes, file: copied && await (await core.get("knowledge", copied)).text() };
+    });
+    eq(moved.removed, true);
+    eq(moved.file, "reference", "вложение скопировалось побайтно");
+    eq(moved.notes.map(entry => entry.folderId), [moved.notes[0].folderId, moved.notes[0].folderId]);
+    assert(moved.notes[0].folderId);
+    const undone = await box.evaluate(async () => {
+      const { core, state, host } = window.__hubShell;
+      const item = state.add("Новая заметка из Корзины");
+      const delivery = await state.deliver(item, { appId: "knowledge", type: "notes", name: "База знаний" }, 0);
+      await host.flushDeliveries("knowledge");
+      const notes = () => core.dump("knowledge", "notes").then(dump => Object.values(dump.json));
+      const note = (await notes()).find(entry => entry.sourceCaptureId === item.id);
+      if (!note) throw new Error("Заметка не принята");
+      const restored = await host.undoTransfer(delivery);
+      return { folder: note.folderId, restored, inbox: state.items.some(entry => entry.id === item.id),
+        note: (await notes()).some(entry => entry.id === note.id) };
+    });
+    eq(undone, { folder: moved.notes[0].folderId, restored: true, inbox: true, note: false });
+    await files.click();
+    await app.locator("#vault-select").click();
+    eq(await picker.getByRole("button", { name: "Учёба", exact: true }).getAttribute("aria-pressed"), "true");
+    await picker.getByRole("button", { name: "Личное", exact: true }).click();
+    await app.locator("#note-list").getByRole("button", { name: "Старая заметка" }).waitFor({ state: "hidden" });
+    await app.locator("#vault-select").click();
+    await picker.getByRole("button", { name: "Учёба", exact: true }).click();
+    await menus.click();
+    box.once("dialog", dialog => dialog.accept());
+    await app.getByRole("menuitem", { name: "Удалить хранилище" }).click();
+    await app.locator("#vault-label").getByText("Личное", { exact: true }).waitFor();
+    await menus.click();
+    await app.getByRole("menuitem", { name: "Открыть мусор" }).click();
+    const trash = box.frameLocator('iframe[data-app="nine-lists"]').locator('[data-trash-origin="knowledge"]').filter({ hasText: "Учёба" });
+    await trash.getByRole("button", { name: "Восстановить" }).click();
+    await trash.waitFor({ state: "hidden" });
   } finally { await box.close(); }
 });
 
@@ -2039,7 +2188,7 @@ await test("9 списков: направления разбора, кален�
     const byKey = ["Бэклог", "Когда-нибудь потом", "Заметки", "Календарь", "Ожидание", "Проекты"];
     const texts = ["Купить краску", "Собрать стеллаж", "Согласование", "Выучить итальянский", "Идея #конспект", "Встреча 31.12 в 15:00"];
     for (const [index, title] of destinations.entries()) {
-      const item = await addThought(texts[index], index === 4 ? "идея.txt" : null);
+      const item = await addThought(texts[index], index === 4 ? "идея.txt" : index === 0 ? "план.txt" : null);
       if (index === 0) eq(await phone.locator(".hub-target__name").allTextContents(), [...byKey, "Повторение"]);
       await phone.locator("[data-target]").filter({ has: phone.getByText(title, { exact: true }) }).click();
       await phone.waitForFunction(id => !window.__hubShell.state.items.some(item => item.id === id), item.id);
@@ -2052,7 +2201,7 @@ await test("9 списков: направления разбора, кален�
     const row = value => app.locator(".lists-record").filter({ hasText: value });
     eq((await app.locator("#tabs [data-list]").evaluateAll(tabs => tabs.map(tab => tab.dataset.list))).slice(0, 4),
       ["backlog", "projects", "waiting", "someday"], "порядок вкладок 9 списков");
-    for (const index of [0, 2, 3, 4, 1]) {
+    for (const index of [0, 2, 3, 1]) {
       await app.getByRole("button", { name: destinations[index], exact: true }).click();
       if (destinations[index] === "Проекты") await app.getByRole("button", { name: "Управление списком" }).click();
       await row(texts[index]).waitFor();
@@ -2068,18 +2217,20 @@ await test("9 списков: направления разбора, кален�
     await app.getByRole("button", { name: "Сделано", exact: true }).click();
     await row("Отправил документы").waitFor();
     await row(texts[2]).waitFor();
-    await app.getByRole("button", { name: "Заметки", exact: true }).click();
-    await row(texts[4]).getByRole("button", { name: "идея.txt" }).waitFor();
+    eq(await app.getByRole("button", { name: "Заметки", exact: true }).count(), 0);
+    await phone.waitForFunction(async () => Object.values((await window.__hubShell.core.dump("knowledge", "notes")).json)
+      .some(note => note.title === "Идея #конспект" && note.body.includes("идея.txt")));
+    await app.getByRole("button", { name: "Бэклог", exact: true }).click();
     const search = app.getByRole("searchbox", { name: "Поиск по спискам" });
     await search.fill("РАЗМЕРЫ");
     await row(texts[1]).getByText("Проекты", { exact: true }).waitFor();
-    await search.fill("конспект ИДЕЯ.ТХТ");
+    await search.fill("краску ПЛАН.ТХТ");
     await app.getByText("Ничего не найдено").waitFor();
-    await search.fill("конспект ИДЕЯ.TXT");
-    await row(texts[4]).getByText("Заметки", { exact: true }).waitFor();
+    await search.fill("краску ПЛАН.TXT");
+    await row(texts[0]).getByText("Бэклог", { exact: true }).waitFor();
     eq(await app.locator(".lists-record").count(), 1);
     await app.getByRole("button", { name: "Очистить поиск" }).click();
-    await app.getByRole("heading", { name: "Заметки", exact: true }).waitFor();
+    await app.getByRole("heading", { name: "Бэклог", exact: true }).waitFor();
     eq(await phone.evaluate(async () => Object.values((await window.__hubShell.core.dump("calendar")).json).find(event => event.title === "Встреча")?.time), "15:00");
 
     const discarded = await addThought("Черновик #вернуть", "черновик.txt");
@@ -2100,8 +2251,8 @@ await test("9 списков: направления разбора, кален�
     eq(restored.item, discarded, "восстановлена та же мысль с датой, метками и вложением");
     eq(restored.bytes, "тест");
 
-    await app.getByRole("button", { name: "Заметки", exact: true }).click();
-    const permanentNote = row(texts[4]);
+    await app.getByRole("button", { name: "Бэклог", exact: true }).click();
+    const permanentNote = row(texts[0]);
     const noteId = await permanentNote.getAttribute("data-id");
     const noteFile = `attachments/${noteId}/0`;
     assert(await phone.evaluate(async key => (await window.__hubShell.core.get("nine-lists", key)) instanceof Blob, noteFile), "вложение списка есть до удаления");
@@ -2296,11 +2447,11 @@ await test("9 списков: 512 старых записей, подразде�
       [legacy.text, legacy.created, legacy.list, null, undefined]);
 
     await menuAction(row(legacy.text).getByRole("button", { name: "Действия записи" }), "Переместить");
-    await move.getByLabel("Список назначения").selectOption({ label: "Заметки" });
+    await move.getByLabel("Список назначения").selectOption({ label: "Сделано" });
     assert(!await move.getByLabel("Подраздел назначения").isVisible(), "подразделы исходного списка недоступны");
     await move.getByRole("button", { name: "Переместить", exact: true }).click();
     await row(legacy.text).waitFor({ state: "hidden" });
-    await app.getByRole("button", { name: "Заметки", exact: true }).click();
+    await app.getByRole("button", { name: "Сделано", exact: true }).click();
     await row(legacy.text).waitFor();
     eq(await row(legacy.text).getByRole("button", { name: "Готово", exact: true }).count(), 0);
   } finally { await box.close(); }

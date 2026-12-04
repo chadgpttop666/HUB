@@ -79,14 +79,16 @@ export function syncPill(dataConflicts, style) {
 /* ───────── настройки ───────── */
 
 export function renderSyncSettings(el, ctx) {
-  const { state, platform } = ctx;
+  const { state, platform, passwordOptional } = ctx;
   const st = syncStatus;
   const phone = platform === "phone";
   const conflicts = state.conflicts || [];
 
   el.innerHTML = `
     <section class="shell-section" id="sync"><h2 class="hub-section-title">Синхронизация</h2>
-      ${!inTauri ? `<p class="hub-muted">В браузере синхронизации нет — только в приложении хаба.</p>` : !st.configured ? `
+      ${!inTauri ? `<p class="hub-muted">В браузере синхронизации нет — только в приложении хаба.</p>` : passwordOptional ? `
+        <p class="hub-muted">Для подключения Google Drive сначала включите пароль.</p>
+        <button class="hub-btn" type="button" data-sec="open-password"><i data-icon="key-round"></i>Настроить пароль</button>` : !st.configured ? `
         <p class="hub-muted" style="margin:0 0 var(--space-4)">Данные хаба и помеченные папки — одинаковые на ПК и телефоне, через вашу папку «Hub» на Google Drive. Всё уходит зашифрованным, Google видит только число файлов и их размер.</p>
         ${driveClientFields()}
         <div class="hub-btn-row" style="margin-top:var(--space-4)"><button class="hub-btn hub-btn--primary" type="button" data-sync="connect" disabled><i data-icon="external-link"></i>Подключить Google Drive</button></div>
@@ -127,23 +129,25 @@ export function renderSyncSettings(el, ctx) {
     </section>` : ""}
 
     <section class="shell-section" id="security"><h2 class="hub-section-title">Безопасность</h2>
+      ${passwordOptional ? '<p class="hub-muted">На этом устройстве Хаб открывается сразу. Пароль можно включить в любой момент.</p>' : `
       <div class="shell-form-row">
         <label class="hub-field"><span class="hub-label">Запирать хаб без дела через</span>
           <span class="hub-select"><select id="sec-autolock">${[[5, "5 минут"], [15, "15 минут"], [60, "час"], [0, "не запирать"]].map(([v, l]) =>
             `<option value="${v}"${Number(state.local.autolock) === v ? " selected" : ""}>${l}</option>`).join("")}</select></span></label>
         <button class="hub-btn" type="button" data-sec="lock"><i data-icon="lock"></i>Заблокировать ${phone ? "" : `<span data-lock-keys>${shortcutKbd(getShortcut("lock"))}</span>`}</button>
       </div>
-      <details class="shell-details" style="margin-top:var(--space-5)"><summary>Сменить пароль</summary>
+      `}
+      <details class="shell-details" id="security-password" style="margin-top:var(--space-5)"><summary>${passwordOptional ? "Включить пароль" : "Сменить пароль"}</summary>
         <form id="sec-pw" style="display:grid;gap:var(--space-3);max-width:420px;margin-top:var(--space-3)">
-          <input class="hub-input hub-input--secret" type="password" id="sec-old" placeholder="Нынешний пароль" autocomplete="current-password">
+          ${passwordOptional ? "" : '<input class="hub-input hub-input--secret" type="password" id="sec-old" placeholder="Нынешний пароль" autocomplete="current-password">'}
           <input class="hub-input hub-input--secret" type="password" id="sec-new1" placeholder="Новый пароль" autocomplete="new-password">
           <input class="hub-input hub-input--secret" type="password" id="sec-new2" placeholder="Новый пароль ещё раз" autocomplete="new-password">
           <p class="hub-hint" id="sec-msg"></p>
-          <div class="hub-btn-row"><button class="hub-btn hub-btn--primary" type="submit">Сменить</button></div>
+          <div class="hub-btn-row"><button class="hub-btn hub-btn--primary" type="submit">${passwordOptional ? "Включить" : "Сменить"}</button></div>
         </form></details>
-      <div class="hub-btn-row" style="margin-top:var(--space-4)">
+      ${passwordOptional ? "" : `<div class="hub-btn-row" style="margin-top:var(--space-4)">
         <button class="hub-btn" type="button" data-sec="rotate-recovery"><i data-icon="key-round"></i>Заменить ключ восстановления</button>
-      </div>
+      </div>`}
     </section>`;
   H.icons(el);
   wire(el, ctx);
@@ -460,6 +464,10 @@ function wire(el, ctx) {
         const name = await core.folderResolve(d.id, d.folderKeep);
         toast(`Оставлена эта версия: ${name}`, { icon: "check" });
         refresh();
+      } else if (d.sec === "open-password") {
+        const panel = el.querySelector("#security-password");
+        panel.open = true;
+        panel.querySelector("input").focus();
       } else if (d.sec === "lock") lockNow();
       else if (d.sec === "rotate-recovery") rotateRecoveryDialog();
     } catch (err) {
@@ -474,9 +482,24 @@ function wire(el, ctx) {
   if (pw) pw.addEventListener("submit", async e => {
     e.preventDefault();
     const msg = el.querySelector("#sec-msg");
-    const o = el.querySelector("#sec-old").value, n1 = el.querySelector("#sec-new1").value, n2 = el.querySelector("#sec-new2").value;
+    const o = el.querySelector("#sec-old")?.value ?? null, n1 = el.querySelector("#sec-new1").value, n2 = el.querySelector("#sec-new2").value;
     if (n1 !== n2) { msg.className = "hub-hint hub-hint--error"; msg.innerHTML = `${H.icon("circle-alert")}Новые пароли не совпадают`; return; }
-    try { await core.changePassword(o, n1); pw.reset(); msg.className = "hub-hint"; toast("Пароль сменён", { tone: "success", icon: "circle-check" }); }
+    const button = pw.querySelector('[type="submit"]');
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const recovery = await core.changePassword(o, n1);
+      pw.reset();
+      msg.className = "hub-hint";
+      if (ctx.passwordOptional) {
+        ctx.onPasswordEnabled();
+        dialog(`<h2 class="hub-dialog__title">Ключ восстановления</h2>
+          <p class="hub-dialog__body">Сохраните этот ключ. Он поможет открыть Хаб, если вы забудете пароль.</p>
+          <pre class="shell-pre" tabindex="0">${esc(recovery)}</pre>
+          <form method="dialog" class="hub-dialog__actions"><button class="hub-btn hub-btn--primary">Готово</button></form>`);
+      } else toast("Пароль сменён", { tone: "success", icon: "circle-check" });
+    }
     catch (err) { msg.className = "hub-hint hub-hint--error"; msg.innerHTML = `${H.icon("circle-alert")}${esc(err.message || err)}`; }
+    finally { button.disabled = false; }
   });
 }

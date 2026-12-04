@@ -7,6 +7,7 @@ import { core } from "./core.js";
 import { affectsStatistics, readChronosActivity, statisticsDiary, statisticsReport } from "./statistics-data.js";
 import { calendarAction, reminderAction, confirmAppAlarm, checkedFiles, pickFiles } from "./app-api.js";
 import { listKnowledgeTrash, changeKnowledgeTrash } from "./knowledge-trash.js";
+import { migrateListNotes, receiveKnowledgeDelivery, undoKnowledgeDelivery } from "./knowledge-import.js";
 
 const SANDBOX = "allow-scripts allow-downloads allow-modals";
 const randomToken = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
@@ -149,6 +150,7 @@ export class AppHost {
       `<script src="${escAttr(base)}_hub/hub-keys.js"></script>` +
       `<script src="${escAttr(base)}_hub/hub-app.js"></script>` +
       `<script src="${escAttr(base)}_hub/hub-ui.js"></script>` +
+      (["calendar", "chronos"].includes(id) && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/activity-colors.js"></script>` : "") +
       (id === "statistics" && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/statistics-model.js"></script>` : "");
     const frameHtml = injectPrelude(html, prelude);
     if (ticket) {
@@ -170,6 +172,7 @@ export class AppHost {
         this.post(id, f.pendingAction.event, f.pendingAction.value);
         f.pendingAction = null;
       }
+      void this.flushDeliveries(id);
     }, { once: true });
     if (ticket) f.iframe.src = appBase + "__document";
     else f.iframe.srcdoc = frameHtml;
@@ -236,7 +239,7 @@ export class AppHost {
   }
 
   activityChanged(keys) {
-    if (keys?.length && !keys.some(key => key.startsWith("records/r-"))) return;
+    if (keys?.length && !keys.some(key => key.startsWith("records/r-") || key.startsWith(window.HubActivityColors.prefix))) return;
     for (const [id, event] of [["calendar", "calendar.activity-changed"], ["statistics", "stats.activity-changed"]]) {
       if (this.apps.get(id)?.source === "builtin") this.post(id, event);
     }
@@ -298,9 +301,11 @@ export class AppHost {
     const mine = this.state.deliveries.filter(d => d.appId === id);
     if (!mine.length) return;
     if (!f) { this.ensure(id); return; }
-    if (!f.inboxReady || f.hydrating) return;
+    const managed = d => this.apps.get("knowledge")?.source === "builtin" && d.type === "notes" &&
+      (d.appId === "knowledge" || d.appId === "nine-lists" && this.apps.get(id)?.source === "builtin");
+    if (!f.loaded || (!f.inboxReady && !mine.some(managed)) || f.hydrating) return;
     const inInbox = item => this.state.items.some(entry => entry.id === item.id) || this.state.trashItems.some(entry => entry.id === item.id);
-    const canSend = d => !f.sent.has(d.id) && !this.retracting.has(d.id) && !inInbox(d.item);
+    const canSend = d => (f.inboxReady || managed(d)) && !f.sent.has(d.id) && !this.retracting.has(d.id) && !inInbox(d.item);
     const due = mine.filter(d => Date.parse(d.notBefore) <= now && canSend(d));
     const session = f.session;
     const retry = new Set();
@@ -312,7 +317,15 @@ export class AppHost {
           if (this.frames.get(id) !== f || f.session !== session) return;
           if (!canSend(d) || !this.state.deliveries.some(item => item.id === d.id)) continue;
           f.sent.add(d.id);
-          this.post(id, "inbox.items", [{ id: d.id, type: d.type, label: d.label, item: files.length ? { ...d.item, files } : d.item }]);
+          if (managed(d)) {
+            const changed = await receiveKnowledgeDelivery(d, files);
+            if (this.frames.get(id) !== f || f.session !== session) return;
+            await this.state.acceptDelivery({ ...d, appId: "knowledge" });
+            f.sent.delete(d.id);
+            this.statisticsChanged("knowledge", changed);
+            this.knowledgeTrashChanged(changed);
+            if (changed.length) void this.refreshData("knowledge", changed);
+          } else this.post(id, "inbox.items", [{ id: d.id, type: d.type, label: d.label, item: files.length ? { ...d.item, files } : d.item }]);
         } catch {
           f.sent.delete(d.id);
           retry.add(d.id);
@@ -320,7 +333,7 @@ export class AppHost {
       }
     } finally {
       f.hydrating = false;
-      if (this.frames.get(id) === f && f.inboxReady) {
+      if (this.frames.get(id) === f && (f.inboxReady || mine.some(managed))) {
         const later = this.state.deliveries.filter(d => d.appId === id && canSend(d))
           .map(d => retry.has(d.id) ? Date.now() + 8000 : Date.parse(d.notBefore));
         if (later.length) this.timers.set(id, setTimeout(() => this.flushDeliveries(id), Math.max(0, Math.min(...later) - Date.now()) + 50));
@@ -328,6 +341,22 @@ export class AppHost {
     }
   }
   flushAll() { for (const id of new Set(this.state.deliveries.map(d => d.appId))) if (this.apps.has(id)) this.flushDeliveries(id); }
+
+  migrateNotes(active) {
+    if (this.apps.get("knowledge")?.source !== "builtin" || this.apps.get("nine-lists")?.source !== "builtin") return;
+    if (this.noteMigration) return this.noteMigration;
+    this.noteMigration = migrateListNotes(active, (key, changed) => {
+      this.statisticsChanged("knowledge", changed);
+      this.knowledgeTrashChanged(changed);
+      if (changed.length) void this.refreshData("knowledge", changed);
+      void this.refreshData("nine-lists", [key]);
+    }).then(count => {
+      if (count && active()) this.toast(`Перенесём оставшиеся заметки после синхронизации вложений (${count})`, { icon: "cloud" });
+    }).catch(error => {
+      if (active()) this.toast(error.message, { tone: "warning", icon: "triangle-alert" });
+    }).finally(() => { this.noteMigration = null; });
+    return this.noteMigration;
+  }
 
   async transfer(item, target) {
     if (item.attachments?.length && !target.files) throw new Error("Приложение не принимает вложения");
@@ -361,6 +390,19 @@ export class AppHost {
         });
       }
       const pending = this.state.deliveries.some(d => d.id === id);
+      if (delivery.type === "notes" && ["knowledge", "nine-lists"].includes(appId) &&
+        this.apps.get("knowledge")?.source === "builtin" && this.apps.get(appId)?.source === "builtin") {
+        const undo = () => undoKnowledgeDelivery(delivery, async () => {
+          await this.state.restoreDeliveryItem(item);
+          if (pending) await this.state.cancelDelivery(id);
+          await this.state.forgetMove(id);
+        }, pending);
+        const changed = await (frame ? this.enqueue(frame, undo) : undo());
+        if (!changed) return false;
+        this.statisticsChanged("knowledge", changed);
+        if (changed.length) void this.refreshData("knowledge", changed);
+        return true;
+      }
       if (appId !== "nine-lists" || this.apps.get(appId)?.source !== "builtin") {
         if (!pending) return false;
         await this.state.restoreDeliveryItem(item);
