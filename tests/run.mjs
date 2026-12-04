@@ -1800,7 +1800,7 @@ await test("Корзина: перетаскивание, фото и Ctrl+Z д�
   } finally { await box.close(); }
 });
 
-await test("База знаний: общий мусор, восстановление и повтор удаления", async () => {
+await test("База знаний: история из меню, вложения и общий мусор", async () => {
   const box = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true });
   try {
     await box.addInitScript(password => { if (window === window.top) localStorage.setItem("hubdev-keys", password); }, PASSWORD);
@@ -1825,6 +1825,15 @@ await test("База знаний: общий мусор, восстановле
     await app.getByText("Сохранено", { exact: true }).waitFor();
 
     const note = app.locator("#note-list").getByRole("button", { name: "Конспект для восстановления" });
+    await note.click({ button: "right" });
+    await app.getByRole("menuitem", { name: "История версий" }).click();
+    const history = app.getByRole("dialog", { name: "История заметки" });
+    await history.locator("summary").first().waitFor();
+    await history.getByRole("button", { name: "Закрыть историю" }).click();
+    assert(await app.locator("#note-footer").count() === 0, "панель под заметкой убрана");
+    assert(await app.locator("#document-toolbar").getByRole("button", { name: "Прикрепить файлы" }).isVisible(),
+      "прикрепление доступно рядом с меню заметки");
+
     const move = async target => {
       await target.click({ button: "right" });
       await app.getByRole("menuitem", { name: "Удалить", exact: true }).click();
@@ -1880,6 +1889,14 @@ await test("База знаний: общий мусор, восстановле
     await blank.waitFor({ state: "hidden" });
     await box.waitForFunction(async () => Object.values((await window.__hubShell.core.dump("knowledge", "trash")).json)
       .some(entry => entry.title === ""));
+
+    await app.getByRole("button", { name: "Новая заметка", exact: true }).click();
+    await app.locator("#document-toolbar").getByRole("button", { name: "Прикрепить файлы" }).click();
+    await box.getByRole("dialog", { name: "Файлы для приложения" }).getByLabel("Выбрать файлы")
+      .setInputFiles({ name: "Материал.txt", mimeType: "text/plain", buffer: Buffer.from("Материал для заметки") });
+    await app.locator("#note-list").getByRole("button", { name: "Материал.txt TXT" }).waitFor();
+    await box.waitForFunction(async () => Object.values((await window.__hubShell.core.dump("knowledge", "notes")).json)
+      .some(entry => entry.body.includes("Материал.txt")));
   } finally { await box.close(); }
 });
 

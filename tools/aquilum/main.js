@@ -43,16 +43,14 @@ const trashPrefix = "trash/";
 const demoBody = "Собирай материалы здесь и связывай заметки через `[[Название заметки]]`.\n\n## Коротко\n\n- **Факт** — основная мысль\n- *Источник* — откуда она взялась\n\n> Конспект можно связать с вопросом в «Повторении».";
 const title = element("title");
 const status = element("status");
-const reviewButton = element("review");
 const graphButton = element("graph-toggle");
 const graphPanel = element("graph");
 const graphCanvas = element("graph-canvas");
 const graphOptions = element("graph-options");
-const historyButton = element("history-button");
 const historyDialog = element("history-dialog");
 const attachButton = element("attach");
 const library = element("library");
-let attaching = false;
+let attachingTo = null;
 let queryTimer;
 let graphCamera = null;
 let graphRevision = 0;
@@ -71,7 +69,9 @@ HubUI.icons();
 document.documentElement.classList.add("q-window-revealed");
 
 function showError(error) {
-  status.textContent = error.message || String(error);
+  const message = error.message || String(error);
+  if (status.closest("[hidden]")) HubUI.toast(message, { tone: "warning", icon: "circle-alert" });
+  else status.textContent = message;
 }
 
 function activeNote() {
@@ -80,9 +80,7 @@ function activeNote() {
 
 function updateControls() {
   const job = saves.get(activeId);
-  reviewButton.disabled = !notes.has(activeId) || drafts.has(activeId);
-  attachButton.disabled = !notes.has(activeId) || attaching;
-  historyButton.disabled = !notes.has(activeId);
+  attachButton.disabled = !activeId || attachingTo !== null;
   if (!graphPanel.hidden) return;
   if (job?.conflict) status.textContent = "Получена другая версия. Ctrl+S — сохранить открытый текст.";
   else if (job?.error) status.textContent = "Не удалось сохранить. Ctrl+S — повторить.";
@@ -267,18 +265,11 @@ function renderOutline() {
   element("outline-panel").hidden = !panel.hasChildNodes();
 }
 
-function updateProperties() {
-  const button = element("properties");
-  button.hidden = !view || !frontmatterRange(view.state.doc.toString());
-  if (!button.hidden) button.setAttribute("aria-pressed", String(isFrontmatterExpanded(view.state)));
-}
-
 function updateDraft(body) {
   const current = activeNote();
   if (!current) return;
   queueDraft({ ...current, title: title.value, body });
   renderOutline();
-  updateProperties();
 }
 
 function queueDraft(draft) {
@@ -321,8 +312,6 @@ function showGraph(open) {
   graphPanel.hidden = !open;
   element("note").hidden = open || activeId === null;
   element("empty").hidden = open || activeId !== null;
-  element("note-actions").hidden = open || activeId === null;
-  element("note-footer").hidden = open;
   element("document-toolbar").hidden = open || activeId === null;
   if (open) {
     flushDrafts();
@@ -477,7 +466,6 @@ function openNote(id, { external = false, replace = false } = {}) {
   title.value = note.title;
   element("empty").hidden = true;
   element("note").hidden = !graphPanel.hidden;
-  element("note-actions").hidden = !graphPanel.hidden;
   element("document-toolbar").hidden = !graphPanel.hidden;
   status.textContent = "";
   view?.destroy();
@@ -512,9 +500,7 @@ function openNote(id, { external = false, replace = false } = {}) {
   });
   renderLists();
   renderOutline();
-  updateProperties();
   updateControls();
-  void renderAttachments();
   refreshQueries();
 }
 
@@ -528,11 +514,9 @@ function closeNote() {
   if (historyDialog.open) historyDialog.close();
   element("outline-panel").hidden = true;
   element("note").hidden = true;
-  element("note-actions").hidden = true;
   element("document-toolbar").hidden = true;
   element("empty").hidden = !graphPanel.hidden;
   updateControls();
-  void renderAttachments();
 }
 
 function renderNoteIndex() {
@@ -556,7 +540,7 @@ function receiveTrashChanges(changes, { source }) {
 async function flushNote(id) {
   if (saves.get(id)?.pending) await saves.get(id).pending;
   if (drafts.has(id)) await persist(id);
-  if (drafts.has(id)) throw new Error("Сначала сохрани правки заметки, затем повтори удаление");
+  if (drafts.has(id)) throw new Error("Дождись сохранения заметки и повтори действие");
 }
 
 async function trashEntry(id, marker, members) {
@@ -587,12 +571,12 @@ async function trashEntry(id, marker, members) {
 function trashNote(id) {
   const note = getNote(id);
   if (!visibleInVault(note)) return;
-  if (attaching && id === activeId) throw new Error("Дождись сохранения вложений");
+  if (attachingTo === id) throw new Error("Дождись сохранения вложений");
   return trashEntry(id, { id, title: note.title, vaultId: vaultOf(note), trashedAt: new Date().toISOString() }, [id]);
 }
 
 function trashFolder(folder) {
-  if (attaching || importing) throw new Error("Дождись сохранения файлов");
+  if (attachingTo || importing) throw new Error("Дождись сохранения файлов");
   const members = availableNotes().filter(note => folderTrail(note.folderId).some(parent => parent.id === folder.id));
   return trashEntry(folder.id, { id: folder.id, kind: "folder", title: folder.name, vaultId: vaultOf(folder),
     trashedAt: new Date().toISOString() }, members.map(note => note.id));
@@ -703,7 +687,7 @@ async function duplicateNote(note) {
     if (activeId === id && view) view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: content } });
     else queueDraft({ ...target, body: content });
   }
-  await Promise.all([renderAttachments(), refreshTreeFiles()]);
+  await refreshTreeFiles();
 }
 
 function noteActions(note) {
@@ -714,8 +698,22 @@ function noteActions(note) {
     ["Создать копию", "copy", () => duplicateNote(note)],
     ["Переместить в папку", "folder", () => openMoveDialog(note, folderId => queueDraft({ ...getNote(note.id), folderId }))],
     ["Копировать путь", "copy", () => copyPath(notePath(note))],
-    ["История версий", "history", () => { openNote(note.id); return showHistory(); }],
+    ["История версий", "history", () => {
+      openNote(note.id);
+      if (activeId === note.id) return showHistory();
+    }],
     ["Скачать Markdown", "download", () => exportNote(note)],
+    ["В повторение", "layers", async () => {
+      await flushNote(note.id);
+      if (isHidden(notes.get(note.id))) throw new Error("Заметка недоступна");
+      await hub.apps.open("repetition", { open: "knowledge-question", id: note.id });
+    }],
+    ...(frontmatterRange(note.body) ? [["Свойства", "sliders-horizontal", () => {
+      openNote(note.id);
+      if (activeId === note.id && view) {
+        view.dispatch({ effects: setFrontmatterExpanded.of(!isFrontmatterExpanded(view.state)) });
+      }
+    }]] : []),
     null,
     ["Переименовать", "pencil", () => { openNote(note.id); title.focus(); title.select(); }],
     ["Удалить", "trash-2", () => trashNote(note.id), true],
@@ -767,25 +765,18 @@ function attachmentButton(file) {
   return button;
 }
 
-async function renderAttachments() {
-  const panel = element("attachments");
-  const id = activeId;
-  const files = id ? await listAttachments(id) : [];
-  if (id !== activeId) return;
-  panel.replaceChildren(...files.map(attachmentButton));
-  panel.hidden = !files.length;
-}
-
 async function attachFiles() {
-  if (!notes.has(activeId) || attaching) return;
+  if (!activeId || attachingTo !== null) return;
   const id = activeId;
-  attaching = true;
+  attachingTo = id;
   updateControls();
   try {
     const files = await hub.files.pick({ multiple: true });
+    if (!files.length) return;
+    await flushNote(id);
     for (const [index, picked] of files.entries()) {
       if (isHidden(notes.get(id))) throw new Error("Заметка уже в мусоре");
-      status.textContent = `Добавляется файл ${index + 1} из ${files.length}…`;
+      if (activeId === id) status.textContent = `Добавляется файл ${index + 1} из ${files.length}…`;
       const file = await saveAttachment(id, picked);
       const target = attachmentTarget(file);
       if (isImage(file)) await attachmentUrl("knowledge", target);
@@ -793,9 +784,8 @@ async function attachFiles() {
       insertAtEnd(id, isImage(file) ? `![[${target}]]` : `[[${target}|${name}]]`);
     }
   } finally {
-    attaching = false;
+    attachingTo = null;
     updateControls();
-    void renderAttachments();
     void refreshTreeFiles();
   }
 }
@@ -881,7 +871,6 @@ async function start() {
   hub.data.watch("attachments/", async (changes, { source }) => {
     if (source !== "external") return;
     void refreshTreeFiles();
-    void renderAttachments();
     if (library.open) void renderLibrary();
     const editor = view;
     if (!editor || !changes.some(change => change.key.startsWith(`attachments/${activeId}/`))) return;
@@ -895,12 +884,6 @@ async function start() {
   element("new-note").addEventListener("click", () => makeNote());
   element("example").addEventListener("click", () => makeNote("Пример справки", demoBody));
   element("template-note").addEventListener("click", () => makeNote("", applyPlaceholders(noteStarterTemplate, new Date())));
-  element("properties").addEventListener("click", () => {
-    if (!view) return;
-    view.dispatch({ effects: setFrontmatterExpanded.of(!isFrontmatterExpanded(view.state)) });
-    updateProperties();
-  });
-  element("export-note").addEventListener("click", () => exportNote());
   element("tab-new").onclick = () => makeNote();
   element("tree-tools").onclick = openWorkspaceMenu;
   element("note-list").addEventListener("contextmenu", openWorkspaceMenu);
@@ -934,7 +917,6 @@ async function start() {
     library.showModal();
     void renderLibrary().catch(showError);
   });
-  historyButton.addEventListener("click", () => void showHistory());
   element("history-close").addEventListener("click", () => historyDialog.close());
   element("search").addEventListener("input", renderLists);
   graphButton.addEventListener("click", () => showGraph(graphPanel.hidden));
@@ -966,9 +948,6 @@ async function start() {
     if (document.hidden) flushDrafts();
   });
   window.addEventListener("pagehide", flushDrafts);
-  reviewButton.addEventListener("click", () => {
-    void hub.apps.open("repetition", { open: "knowledge-question", id: activeId }).catch(showError);
-  });
   workspaceChanged();
   await refreshTreeFiles();
   document.querySelector(".knowledge").inert = false;

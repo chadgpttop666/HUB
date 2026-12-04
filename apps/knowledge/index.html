@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>База знаний</title>
-  <script type="module" crossorigin src="./assets/index-BE4b5K7Y.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-BqT6BP7x.css">
+  <script type="module" crossorigin src="./assets/index-NNPk6fgY.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-M0rSuhap.css">
 </head>
 <body>
   <main class="knowledge" inert>
@@ -40,6 +40,8 @@
       </header>
       <div id="document-toolbar" class="document-toolbar" hidden>
         <span id="note-path"></span>
+        <span id="status" role="status" aria-live="polite"></span>
+        <button id="attach" class="icon-action" type="button" aria-label="Прикрепить файлы" title="Прикрепить файлы"><i data-icon="plus"></i></button>
         <button id="note-menu" class="icon-action" type="button" aria-label="Действия заметки" title="Действия заметки"><i data-icon="ellipsis"></i></button>
       </div>
       <div id="empty">
@@ -57,17 +59,6 @@
         <div id="graph-canvas"></div>
         <button id="graph-options" class="icon-action" type="button" aria-label="Настройки графа" aria-expanded="false"><i data-icon="sliders-horizontal"></i></button>
       </div>
-      <footer id="note-footer" class="note-footer">
-        <div id="attachments" aria-label="Вложения" hidden></div>
-        <div id="status" role="status" aria-live="polite"></div>
-        <div id="note-actions" class="note-actions" hidden>
-          <button id="properties" type="button" aria-pressed="false" hidden>Свойства</button>
-          <button id="history-button" type="button">История</button>
-          <button id="export-note" type="button">Скачать Markdown</button>
-          <button id="review" type="button"><i data-icon="layers"></i>В повторение</button>
-          <button id="attach" class="icon-action" type="button" aria-label="Прикрепить файлы" title="Прикрепить файлы"><i data-icon="file-text"></i></button>
-        </div>
-      </footer>
     </section>
     <aside class="links" aria-label="Связи заметки">
       <section id="outline-panel" hidden>
