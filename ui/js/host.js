@@ -344,13 +344,24 @@ export class AppHost {
 
   migrateNotes(active) {
     if (this.apps.get("knowledge")?.source !== "builtin" || this.apps.get("nine-lists")?.source !== "builtin") return;
-    if (this.noteMigration) return this.noteMigration;
-    this.noteMigration = migrateListNotes(active, (key, changed) => {
+    if (this.noteMigration) {
+      this.notesChangedDuringMigration = true;
+      return this.noteMigration;
+    }
+    const moved = (key, changed) => {
       this.statisticsChanged("knowledge", changed);
       this.knowledgeTrashChanged(changed);
       if (changed.length) void this.refreshData("knowledge", changed);
       void this.refreshData("nine-lists", [key]);
-    }).then(count => {
+    };
+    this.noteMigration = (async () => {
+      let count;
+      do {
+        this.notesChangedDuringMigration = false;
+        count = await migrateListNotes(active, moved);
+      } while (this.notesChangedDuringMigration && active());
+      return count;
+    })().then(count => {
       if (count && active()) this.toast(`Перенесём оставшиеся заметки после синхронизации вложений (${count})`, { icon: "cloud" });
     }).catch(error => {
       if (active()) this.toast(error.message, { tone: "warning", icon: "triangle-alert" });

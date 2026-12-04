@@ -62,7 +62,33 @@ menu.addEventListener("keydown", event => {
 document.addEventListener("pointerdown", event => { if (!menu.contains(event.target)) closeContextMenu(); }, true);
 window.addEventListener("resize", () => closeContextMenu());
 export function contextRow(element, handler) {
-  element.addEventListener("contextmenu", handler);
+  let start, timer, held = false;
+  const cancel = () => { clearTimeout(timer); start = undefined; };
+  element.addEventListener("pointerdown", event => {
+    held = false;
+    if (event.pointerType !== "touch" || !event.isPrimary) return;
+    start = { clientX: event.clientX, clientY: event.clientY };
+    timer = setTimeout(() => {
+      if (element.isConnected) element.dispatchEvent(new MouseEvent("contextmenu", { ...start, bubbles: true, cancelable: true }));
+    }, 500);
+  });
+  element.addEventListener("pointermove", event => {
+    if (start && Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) > 10) cancel();
+  });
+  element.addEventListener("pointerup", cancel);
+  element.addEventListener("pointercancel", cancel);
+  element.addEventListener("contextmenu", event => {
+    if (held) { event.preventDefault(); event.stopPropagation(); return; }
+    held = !!start || event.pointerType === "touch";
+    cancel();
+    handler(event);
+  });
+  element.addEventListener("click", event => {
+    if (!held || !event.detail) return;
+    held = false;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
   element.addEventListener("keydown", event => {
     if ((event.shiftKey && event.key === "F10") || event.key === "ContextMenu") handler(event);
   });

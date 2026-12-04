@@ -329,9 +329,9 @@ async function loadOlderDiary() {
   }
 }
 
-function renderCreations(days) {
-  const series = [["Мысли в Корзине", "planned", "thoughts"], ["Заметки в списках", "notes", "listNotes"],
-    ["Заметки в Базе знаний", "actual", "knowledgeNotes"]];
+function renderCreations(creations) {
+  const days = creations.map(day => ({ ...day, notes: day.listNotes + day.knowledgeNotes }));
+  const series = [["Мысли в Корзине", "planned", "thoughts"], ["Заметки", "actual", "notes"]];
   $("creation-summary").innerHTML = series.map(([label, , key]) =>
     inboxTile(label, days.reduce((sum, day) => sum + day[key], 0))).join("");
   const legend = `<div class="chart-legend">${series.map(([name, css]) => `<span><i class="swatch ${css}"></i>${name}</span>`).join("")}</div>`;
@@ -339,7 +339,7 @@ function renderCreations(days) {
     <thead><tr><th>Дата</th>${series.map(([label]) => `<th>${label}</th>`).join("")}</tr></thead><tbody>${days.map(day =>
       `<tr><th scope="row">${shortDate.format(startOfDay(day.date))}</th>${series.map(([, , key]) => `<td>${day[key]}</td>`).join("")}</tr>`).join("")}
     </tbody></table></div></details>`;
-  $("creation-chart").innerHTML = days.some(day => day.thoughts || day.listNotes || day.knowledgeNotes)
+  $("creation-chart").innerHTML = days.some(day => day.thoughts || day.notes)
     ? legend + barChart(days, series, String, max => Math.max(1, Math.ceil(max / 4))) + details
     : '<p class="hub-muted">Созданных записей за этот период пока нет.</p>';
 }

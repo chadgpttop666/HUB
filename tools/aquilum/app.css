@@ -489,7 +489,7 @@ html[data-hub-embedded] {
   }
   .knowledge:not([data-files-open]) .notes { display: none; }
   .knowledge .notes #note-list { max-height: none; flex: 1; }
-  .knowledge .notes .tree-row { min-height: 42px; font-size: 15px; }
+  .knowledge #note-list .tree-row { min-height: 44px; font-size: 15px; }
   .knowledge .notes .sidebar-bottom { min-height: 52px; }
   .knowledge .notes .sidebar-heading .icon-action { min-height: 41px; min-width: 39px; }
   .knowledge #file-scrim:not([hidden]) { display: block; position: absolute; z-index: 7; inset: 0; padding: 0; border-radius: 0; background: rgb(0 0 0 / 47%); }
