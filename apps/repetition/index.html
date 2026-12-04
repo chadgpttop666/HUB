@@ -3829,7 +3829,7 @@ $("btn-import").addEventListener("click", () => $("file-import").click());
 $("file-import").addEventListener("change", e => { if (e.target.files.length) importData(e.target.files); e.target.value = ""; });
 
 document.addEventListener("keydown", e => {
-  if (modalOpen()) { if (e.key === "Escape") closeModal(); return; }
+  if (modalOpen()) { if (e.key === "Escape") { e.preventDefault(); closeModal(); } return; }
   if (statisticsScreen) return;
   const fe = document.activeElement;
   // поле поиска: стрелки выбирают результат, Enter открывает, Esc закрывает
@@ -3854,11 +3854,11 @@ document.addEventListener("keydown", e => {
   const el = document.activeElement, tag = el && el.tagName;
   if (el && el.id === "add-one") {
     if (e.key === "Enter") { e.preventDefault(); addOne(); }
-    else if (e.key === "Escape") { addPanel = null; render(); }
+    else if (e.key === "Escape") { e.preventDefault(); addPanel = null; render(); }
     return;
   }
   if (el && (el.id === "add-list" || el.id === "add-full")) {
-    if (e.key === "Escape") { saveAddText(); addPanel = null; render(); }
+    if (e.key === "Escape") { e.preventDefault(); saveAddText(); addPanel = null; render(); }
     else if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); if (el.id === "add-full") addFull(); else { saveAddText(); addPanel.preview = buildListPreview(addPanel.text.list || ""); render(); } }
     return;
   }
@@ -3866,7 +3866,7 @@ document.addEventListener("keydown", e => {
   if (el && el.dataset && el.dataset.card && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openRecord(el.dataset.card); return; }
   if (el && el.dataset && el.dataset.ecard && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); const [kind, id] = el.dataset.ecard.split(":"); navTo({ kind, id }); return; }
   if (el && el.dataset && el.dataset.link && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); followLink(el.dataset.link); return; }
-  if (e.key === "Escape" && tipFor) { hideTip(); return; }
+  if (e.key === "Escape" && tipFor) { e.preventDefault(); hideTip(); return; }
   if (activeTab === "rep" && session) {
     if ((e.ctrlKey || e.metaKey) && e.code === "KeyZ") { e.preventDefault(); undoAnswer(); return; }
     if (e.key === "Escape") { e.preventDefault(); exitSession(); return; }
@@ -3877,8 +3877,8 @@ document.addEventListener("keydown", e => {
     return;
   }
   if (activeTab === "base" && e.key === "Escape") {
-    if (navTop().kind !== "grid") navBack();
-    else if (addPanel) { addPanel = null; render(); }
+    if (navTop().kind !== "grid") { e.preventDefault(); navBack(); }
+    else if (addPanel) { e.preventDefault(); addPanel = null; render(); }
   }
 });
 

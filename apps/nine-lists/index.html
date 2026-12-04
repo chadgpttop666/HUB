@@ -130,6 +130,10 @@
       <label class="hub-field"><span class="hub-label">Результат проекта</span><input class="hub-input" name="outcome" maxlength="240"></label>
       <label class="hub-field"><span class="hub-label">Первый шаг</span><input class="hub-input" name="nextStep" maxlength="240"></label>
     </div>
+    <section id="entry-attachments" aria-labelledby="entry-attachments-title" hidden>
+      <h3 class="hub-label" id="entry-attachments-title">Вложения</h3>
+      <ul class="entry-attachments" id="entry-files"></ul>
+    </section>
     <p class="hub-muted lists-count" id="entry-tags"></p>
     <p class="hub-muted lists-count" id="entry-date"></p>
     <p class="hub-hint hub-hint--error" id="edit-error" role="alert" hidden></p>
@@ -138,6 +142,15 @@
       <button class="hub-btn hub-btn--primary" type="submit">Сохранить</button>
     </div>
   </form>
+</dialog>
+<dialog class="hub-dialog lists-dialog lists-file-preview" id="file-preview" aria-labelledby="file-title">
+  <h2 class="hub-dialog__title" id="file-title"></h2>
+  <p class="hub-hint" id="file-status" role="status" hidden></p>
+  <img id="file-image" hidden alt="">
+  <div class="hub-dialog__actions">
+    <button class="hub-btn hub-btn--quiet" type="button" data-close="file-preview">Закрыть</button>
+    <a class="hub-btn hub-btn--primary" id="file-save" hidden><i data-icon="download"></i>Скачать</a>
+  </div>
 </dialog>
 <dialog class="hub-dialog lists-dialog" id="section-editor" aria-labelledby="section-editor-title">
   <form id="section-form">

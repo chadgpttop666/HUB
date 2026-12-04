@@ -84,3 +84,14 @@ body { padding: clamp(14px, 3vw, 36px); }
 @media (max-width: 480px) {
   #category-chart .stat-line { flex-wrap: wrap; gap: var(--space-1); }
 }
+
+.priority-chart .chart-legend, #creation-chart .chart-legend { margin-block: var(--space-2); }
+#priority-time { margin-block: 0 var(--space-3); font: var(--text-t-body-l); color: var(--text); }
+.chart-pair.chart-stack { flex-direction: column-reverse; align-items: center; justify-content: flex-start; gap: 0; }
+.chart-pair.chart-stack > span { flex: 0 0 auto; width: min(60%, 40px); max-width: none; border-radius: 0; }
+.chart-pair:not(.chart-stack) .chart-zero { height: 0; }
+.notes.swatch, .chart-pair > .notes { --swatch: #ad99e7; }
+#overall-time > summary { cursor: pointer; color: var(--text-muted); }
+#overall-time > .stats-summary, #overall-time > .stats-charts { margin-top: var(--space-3); }
+#category-totals input[type="color"] { width: 2rem; height: 1.65rem; padding: 2px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-sunken); cursor: pointer; }
+#category-totals input[type="checkbox"] { accent-color: var(--accent); }

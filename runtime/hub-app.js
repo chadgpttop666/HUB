@@ -701,10 +701,16 @@ document.addEventListener("contextmenu", event => event.preventDefault());
      Пока фокус внутри приложения, клавиши хаба всё равно должны работать: передаём их хабу. */
   document.addEventListener("keydown", function (e) {
     var k = window.HubKeys && window.HubKeys.match(e, shortcuts);
-    if (!k) return;
+    if (!k || k === "back") return;
     if (k === "undo" && (appId !== "nine-lists" || !visible ||
       e.target?.isContentEditable || e.target?.closest?.("input, textarea, select, dialog"))) return;
     e.preventDefault(); e.stopPropagation();
     if (!e.repeat) send("hotkey", { key: k });
   }, true);
+  window.addEventListener("keydown", function (event) {
+    if (!visible || event.defaultPrevented || event.repeat || document.querySelector("dialog[open]")) return;
+    if (!shortcuts.back || window.HubKeys?.chord(event) !== shortcuts.back) return;
+    event.preventDefault();
+    send("hotkey", { key: "back" });
+  });
 })();

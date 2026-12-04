@@ -13,7 +13,7 @@ import { aiGuide, showAiPrompt } from "./help.js";
 import { renderUpdates } from "./updates.js";
 import { cachedThemeSchedule, canonicalThemeId, themeAt, themeScheduleFor, validThemeTime } from "./theme-time.js";
 import { applyBrand, restoreLauncherBrand, renderBrand } from "./branding.js";
-import { checkedFiles, pickFiles } from "./app-api.js";
+import { checkedFiles, clipboardFiles, pickFiles } from "./app-api.js";
 import { isFileDrag, photoType } from "./capture-files.js";
 import { editShortcut, getShortcut, loadShortcuts, matchesKey, matchShellKey, renderShortcuts,
   shellShortcuts, shortcutKbd, shortcutLabel, shortcutLabels, triageShortcut } from "./shortcuts.js";
@@ -37,6 +37,7 @@ let activeShellKeys = shellShortcuts();
 /* ───────── даты ───────── */
 const fmtLong = new Intl.DateTimeFormat("ru-RU", { weekday: "long", day: "numeric", month: "long" });
 const fmtDayMonth = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long" });
+const fmtCreated = new Intl.DateTimeFormat("ru-RU", { dateStyle: "medium", timeStyle: "short" });
 const hm = d => `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
 const dayStart = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 function whenText(iso) {
@@ -457,14 +458,18 @@ function setupCapture(form) {
     else note.textContent = idle();
     if (files().length) note.innerHTML = `<span>${files().map(file => esc(file.name)).join(", ")}</span><button class="hub-btn hub-btn--quiet hub-btn--sm" type="button" data-capture-clear>Убрать файлы</button>`;
   }
+  form.addEventListener("paste", event => {
+    const pasted = clipboardFiles(event);
+    if (!pasted.length || saving) return;
+    event.preventDefault();
+    try { attachCapture(form, pasted); }
+    catch (error) { toast(error.message, { tone: "danger", icon: "circle-alert" }); }
+  });
   attach?.addEventListener("click", async () => {
     picking = true;
     try {
-      const picked = await pickFiles("Корзина", { multiple: true });
-      if (!unlocked || !picked.length) return;
-      captureFiles.set(form, picked);
-      send.disabled = false;
-      showIdle();
+      const picked = await pickFiles("Корзина", { multiple: true, paste: true });
+      attachCapture(form, picked);
     } catch (error) { toast(error.message, { tone: "danger" }); }
     finally {
       picking = false;
@@ -681,7 +686,7 @@ function renderTriage() {
     <article class="hub-glass hub-triage__item" id="triage-item" data-layout-block="item" data-id="${esc(item.id)}">
       <p class="hub-triage__text">${esc(item.text)}</p>
       ${triageAttachments(item)}
-      <div class="hub-triage__meta"><span class="shell-row">${originHTML(item)}</span><span>${esc(whenText(item.created))}</span>${(item.tags || []).map(t => `<span class="hub-tag">#${esc(t)}</span>`).join("")}</div>
+      <div class="hub-triage__meta"><span class="shell-row">${originHTML(item)}</span><time datetime="${esc(item.created)}" title="${esc(Number.isFinite(Date.parse(item.created)) ? fmtCreated.format(new Date(item.created)) : "")}">${esc(whenText(item.created))}</time>${(item.tags || []).map(t => `<span class="hub-tag">#${esc(t)}</span>`).join("")}</div>
     </article>
     <div class="hub-triage__actions" data-layout-block="actions">
       ${arrange(inboxActions, settings.inboxActions).map(({ id }) => actions[id]).join("")}
@@ -1135,6 +1140,7 @@ function handleHotkey(k) {
   if (k === "capture") focusCapture();
   else if (k === "undo") void undoMove();
   else if (k === "lock") lockNow();
+  else if (k === "back" && view.name === "app" && !$("dialog[open]")) go("back");
   else if (k.startsWith("app:")) { const a = appsInOrder()[Number(k.slice(4)) - 1]; if (a) openApp(a.id); }
   else if (k === "command") openPalette();
 }
@@ -1173,11 +1179,11 @@ document.addEventListener("keydown", e => {
     return;
   }
   const k = matchShellKey(e, activeShellKeys);
-  if (k) { e.preventDefault(); if (!e.repeat) handleHotkey(k); return; }
+  if (k && (k !== "back" || view.name === "app")) { e.preventDefault(); if (!e.repeat) handleHotkey(k); return; }
   if (!inTauri && matchesKey(e, "globalCapture")) { e.preventDefault(); if (!e.repeat) handleHotkey("capture"); return; }
   if (view.name === "triage") { triageKey(e); return; }
   if (view.name === "today" && matchesKey(e, "todayCapture") && !isTyping(e.target)) { e.preventDefault(); focusCapture(); return; }
-  if (view.name === "settings" && matchesKey(e, "back") && !isTyping(e.target)) { go("today"); }
+  if (["settings", "apps"].includes(view.name) && matchesKey(e, "back")) { e.preventDefault(); go("today"); }
 });
 
 /* ───────── клики ───────── */

@@ -13,7 +13,7 @@ const groups = [
     ["submit", "Сохранить мысль из строки Хаба", "Enter"],
     ["undo", "Отменить запись или перенос из Корзины", "Ctrl+KeyZ"],
     ["todayCapture", "К строке ввода на «Сегодня»", "Slash"],
-    ["back", "Из настроек или разбора на «Сегодня»", "Escape"],
+    ["back", "Назад из приложения или на «Сегодня»", "Escape"],
   ]],
   ["Открытие приложений по номеру", Array.from({ length: 9 }, (_, i) => [`app:${i + 1}`, `Открыть приложение №${i + 1}`, `Alt+Digit${i + 1}`])],
   ["Разбор корзины", [
@@ -49,7 +49,7 @@ export function loadShortcuts(local, desktop) {
   }
 }
 export const shellShortcuts = (chronosFallback = false) => Object.fromEntries(entries
-  .filter(({ id }) => pass(id) && (!isGlobal(id) || id === "globalChronos" && chronosFallback)).map(({ id }) => [id, bindings[id]]));
+  .filter(({ id }) => id === "back" || pass(id) && (!isGlobal(id) || id === "globalChronos" && chronosFallback)).map(({ id }) => [id, bindings[id]]));
 export const matchShellKey = (event, keys) => K.match(event, keys);
 export const matchesKey = (event, id) => K.chord(event) === bindings[id];
 export function triageShortcut(event) {

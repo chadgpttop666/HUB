@@ -48,6 +48,7 @@ const graphPanel = element("graph");
 const graphCanvas = element("graph-canvas");
 const graphOptions = element("graph-options");
 const historyDialog = element("history-dialog");
+const noteDate = new Intl.DateTimeFormat("ru-RU", { dateStyle: "medium", timeStyle: "short" });
 const attachButton = element("attach");
 const library = element("library");
 let attachingTo = null;
@@ -612,7 +613,7 @@ function receiveChanges(changes, { source }) {
 
 function makeNote(titleText = "", body = "", folderId = newNoteFolder()) {
   const id = crypto.randomUUID();
-  drafts.set(id, { id, title: titleText, body, folderId, vaultId: currentVault() });
+  drafts.set(id, { id, title: titleText, body, folderId, vaultId: currentVault(), createdAt: Date.now() });
   openNote(id);
   scheduleSave(id);
   title.focus();
@@ -816,6 +817,9 @@ function exportNote(note = activeNote()) {
 
 async function showHistory() {
   const id = activeId;
+  const created = getNote(id)?.createdAt, date = element("history-created");
+  date.hidden = !Number.isFinite(created);
+  date.textContent = date.hidden ? "" : `Создано ${noteDate.format(created)}`;
   const list = element("history-list");
   list.textContent = "Загружается…";
   historyDialog.showModal();

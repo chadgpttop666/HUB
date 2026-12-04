@@ -14,8 +14,13 @@ const nextDate = (date, offset) => { const out = new Date(date); out.setDate(out
 const minute = 60000;
 const { unassigned, namedAssignments, legacyAssignments, activityName, activityKey, activityCategories, duration, diaryDays } = window.HubStatisticsModel;
 const calendarCategories = { study: "Учёба", work: "Работа", personal: "Личное" };
-const colors = ["var(--accent)", "var(--success)", "color-mix(in srgb, var(--accent) 45%, var(--success))", "var(--warning)", "var(--danger)"];
-let selected = dateKey(new Date()), period = "week", screen = "overview", distribution = "activity";
+const palette = ["#f0b46a", "#70cfe7", "#ad99e7", "#8dcc93", "#ee8b91", "#ddd164", "#69bfae", "#d997e0",
+  "#a7bded", "#bacc7d", "#e7a18a", "#7bb3ee"];
+const colors = palette.slice(0, 5);
+const categoryDisplayKey = "category-display/";
+const validColor = value => typeof value === "string" && /^#[\da-f]{6}$/i.test(value);
+const categoryDisplay = id => hub.data.peek(categoryDisplayKey + id) || {};
+let selected = dateKey(new Date()), period = "week", screen = "overview", distribution = "category";
 let records = [], report = null, reportPeriod = "", activityDirty = true, dataDirty = true, loading = false;
 let visibleRecords = [], visibleActivities = [], categories = new Map(), customKeys = [], filter = "all", limit = 30;
 let visibleDays = [];
@@ -37,10 +42,17 @@ function categoryOptions(all = false) {
 }
 
 function categoryColor(category) {
-  if (category === unassigned) return "var(--text-muted)";
-  if (category === "blocks") return colors[0];
-  const hash = [...category].reduce((sum, char) => (sum * 31 + char.charCodeAt(0)) >>> 0, 0);
-  return colors[1 + hash % (colors.length - 1)];
+  const { color } = categoryDisplay(category);
+  if (validColor(color)) return color;
+  if (category === unassigned) return "#a0a49e";
+  const index = [...categories.keys()].indexOf(category);
+  if (index < palette.length) return palette[Math.max(0, index)];
+  const hue = (index * 0.61803398875) % 1;
+  const channel = shift => {
+    const value = (hue * 6 + shift) % 6;
+    return Math.round(112 + 111 * Math.max(0, Math.min(1, value, 4 - value))).toString(16).padStart(2, "0");
+  };
+  return `#${channel(5)}${channel(3)}${channel(1)}`;
 }
 
 async function loadCategories() {
@@ -98,20 +110,24 @@ function chartColumns(days) {
   return columns;
 }
 
-function barChart(days, series, tick, stepFor) {
+function barChart(days, series, tick, stepFor, stacked = false) {
   const buckets = chartColumns(days).map(column => ({
     label: column.length > 1 ? `${column[0].date.slice(-2)}–${column.at(-1).date.slice(-2)}` : column[0].date.slice(-2),
     values: series.map(([, , prop]) => column.reduce((n, d) => n + d[prop], 0)),
   }));
-  const step = stepFor(Math.max(0, ...buckets.flatMap(bucket => bucket.values)));
+  const peak = stacked ? Math.max(0, ...buckets.map(bucket => bucket.values.reduce((sum, value) => sum + value, 0)))
+    : Math.max(0, ...buckets.flatMap(bucket => bucket.values));
+  const step = stepFor(peak);
   const ceiling = step * 4;
   const ticks = Array.from({ length: 5 }, (_, i) => tick((4 - i) * step));
-  const bar = (value, css) => `<span class="${css}" style="--bar-height:${100 * value / ceiling}%"></span>`;
+  const bar = (value, css, color) => value
+    ? `<span class="${css}" style="--bar-height:${100 * value / ceiling}%${color ? `;--swatch:${color}` : ""}"></span>`
+    : '<span class="chart-zero"></span>';
   return `<div class="chart-grid" aria-hidden="true">
     <div class="chart-axis">${ticks.map(tick => `<span>${tick}</span>`).join("")}</div>
     <div class="chart-bars">${buckets.map(d => {
-      const caption = series.map(([label], i) => `${label} ${tick(d.values[i])}`).join(" · ");
-      return `<div class="chart-pair" title="${d.label} · ${esc(caption)}">${series.map(([, css], i) => bar(d.values[i], css)).join("")}</div>`;
+      const caption = series.flatMap(([label], i) => d.values[i] ? [`${label} ${tick(d.values[i])}`] : []).join(" · ");
+      return `<div class="chart-pair${stacked ? " chart-stack" : ""}" title="${d.label}${caption ? " · " + esc(caption) : ""}">${series.map(([, css, , color], i) => bar(d.values[i], css, color)).join("")}</div>`;
     }).join("")}</div>
     <div class="chart-labels">${buckets.map(d => `<span>${d.label}</span>`).join("")}</div>
   </div>`;
@@ -130,12 +146,36 @@ function renderTimeChart(days) {
   }</tbody></table>`;
 }
 
+function renderPriorityChart(days) {
+  const priorities = [...categories.keys()].filter(id => categoryDisplay(id).priority === true);
+  const selectedIds = priorities.length ? priorities : [...categories.keys(), unassigned];
+  const tracked = new Map(categoryDistribution());
+  const ids = selectedIds.filter(id => tracked.has(id));
+  const sum = ids.reduce((total, id) => total + tracked.get(id), 0);
+  $("priority-heading").textContent = priorities.length ? "Приоритетные категории" : "Время по категориям";
+  $("priority-time").textContent = duration(sum);
+  if (!sum) {
+    $("priority-days").innerHTML = '<p class="hub-muted">За этот период записей по этим категориям пока нет.</p>';
+    return;
+  }
+  const label = id => categories.get(id) || "Без категории";
+  const series = ids.map(id => [label(id), "", `category/${id}`, categoryColor(id)]);
+  const legend = `<div class="chart-legend">${series.map(([name, , , color]) =>
+    `<span><i class="swatch" style="--swatch:${color}"></i>${esc(name)}</span>`).join("")}</div>`;
+  const values = days.map(day => ({ date: day.date, ...Object.fromEntries(ids.map(id => [`category/${id}`, day.tracked.get(id) || 0])) }));
+  const detail = `<details class="chart-data"><summary>Значения по дням</summary><div class="stats-overflow"><table class="stats-table">
+    <thead><tr><th>Дата</th>${ids.map(id => `<th>${esc(label(id))}</th>`).join("")}</tr></thead><tbody>
+    ${days.map(day => `<tr><th scope="row">${shortDate.format(day.start)}</th>${ids.map(id => `<td>${esc(duration(day.tracked.get(id) || 0))}</td>`).join("")}</tr>`).join("")}
+    </tbody></table></div></details>`;
+  $("priority-days").innerHTML = legend + barChart(values, series, duration, timeStep, true) + detail;
+}
+
 function categoryDistribution() {
   const groups = new Map();
   for (const { category, ms } of visibleActivities) {
     groups.set(category, (groups.get(category) || 0) + ms);
   }
-  return [...groups].sort((a, b) => b[1] - a[1]);
+  return [...groups].sort((a, b) => Number(categoryDisplay(b[0]).priority === true) - Number(categoryDisplay(a[0]).priority === true) || b[1] - a[1]);
 }
 
 function renderDistributionChart(entries, total, details = "") {
@@ -161,7 +201,7 @@ function barList(entries, max) {
 }
 
 function renderDistribution(total) {
-  $("distribution-title").textContent = distribution === "activity" ? "Время по делам" : "Время по категориям";
+  $("distribution-title").textContent = distribution === "activity" ? "Время по делам" : "Доли по категориям";
   if (distribution === "category") {
     const entries = categoryDistribution().map(([id, ms]) => ({ name: categories.get(id) || "Без категории", ms, color: categoryColor(id) }));
     $("category-chart").innerHTML = renderDistributionChart(entries, total);
@@ -289,7 +329,22 @@ async function loadOlderDiary() {
   }
 }
 
-function renderOverview(days, plans, reviews, diary, diaryColumns, inbox) {
+function renderCreations(days) {
+  const series = [["Мысли в Корзине", "planned", "thoughts"], ["Заметки в списках", "notes", "listNotes"],
+    ["Заметки в Базе знаний", "actual", "knowledgeNotes"]];
+  $("creation-summary").innerHTML = series.map(([label, , key]) =>
+    inboxTile(label, days.reduce((sum, day) => sum + day[key], 0))).join("");
+  const legend = `<div class="chart-legend">${series.map(([name, css]) => `<span><i class="swatch ${css}"></i>${name}</span>`).join("")}</div>`;
+  const details = `<details class="chart-data"><summary>Значения по дням</summary><div class="stats-overflow"><table class="stats-table">
+    <thead><tr><th>Дата</th>${series.map(([label]) => `<th>${label}</th>`).join("")}</tr></thead><tbody>${days.map(day =>
+      `<tr><th scope="row">${shortDate.format(startOfDay(day.date))}</th>${series.map(([, , key]) => `<td>${day[key]}</td>`).join("")}</tr>`).join("")}
+    </tbody></table></div></details>`;
+  $("creation-chart").innerHTML = days.some(day => day.thoughts || day.listNotes || day.knowledgeNotes)
+    ? legend + barChart(days, series, String, max => Math.max(1, Math.ceil(max / 4))) + details
+    : '<p class="hub-muted">Созданных записей за этот период пока нет.</p>';
+}
+
+function renderOverview(days, plans, reviews, diary, diaryColumns, inbox, creations) {
   const total = days.reduce((sum, d) => sum + d.actual, 0);
   const plan = days.reduce((sum, d) => sum + d.plan, 0);
   const answers = reviews.reduce((sum, day) => sum + day.answers, 0);
@@ -302,6 +357,8 @@ function renderOverview(days, plans, reviews, diary, diaryColumns, inbox) {
   $("stats-reviews").textContent = report ? answers : "—";
   $("stats-reviews-info").textContent = graded ? `Ответов · ${Math.round(100 * remembered / graded)}% «помню»` : "Ответов за период";
   renderTimeChart(days);
+  renderPriorityChart(days);
+  renderCreations(creations);
   renderDistribution(total);
   renderRhythm(days, total);
   renderInbox(inbox);
@@ -319,8 +376,10 @@ function renderCategoryScreen(diary) {
     if (entry.type === "blocks" && categories.has(entry.id)) manual.set(entry.id, (manual.get(entry.id) || 0) + entry.minutes * minute);
   }
   const tracked = new Map(distributed);
-  $("category-totals").innerHTML = `<table class="stats-table"><thead><tr><th>Категория</th><th>Хронос</th><th>Дневник плана</th></tr></thead><tbody>${
+  $("category-totals").innerHTML = `<table class="stats-table"><thead><tr><th>Категория</th><th>Цвет</th><th>Приоритет</th><th>Хронос</th><th>Дневник плана</th></tr></thead><tbody>${
     [[unassigned, "Без категории"], ...categories].map(([id, name]) => `<tr><th scope="row"><i class="swatch" style="--swatch:${categoryColor(id)}"></i> ${esc(name)}</th>
+    <td><input type="color" data-category-color="${esc(id)}" aria-label="Цвет категории «${esc(name)}»" value="${categoryColor(id)}"></td>
+    <td>${id === unassigned ? "—" : `<input type="checkbox" data-category-priority="${esc(id)}" aria-label="Приоритет категории «${esc(name)}»"${categoryDisplay(id).priority === true ? " checked" : ""}>`}</td>
     <td>${esc(duration(tracked.get(id) || 0))}</td><td>${manual.has(id) ? esc(duration(manual.get(id))) : "—"}</td></tr>`).join("")
   }</tbody></table>`;
   $("category-filter").innerHTML = categoryOptions(true);
@@ -348,7 +407,7 @@ function render() {
   $("stats-state").hidden = current || !loading;
   $("stats-retry").hidden = loading || $("stats-error").hidden || !(dataDirty || activityDirty);
   $("stats-export").disabled = !current || loading;
-  const { plans = [], reviews = [], diary = [], blocks = [], diaryColumns = [], inbox } = (current ? report : null) || {};
+  const { plans = [], reviews = [], diary = [], blocks = [], diaryColumns = [], inbox, creations = [] } = (current ? report : null) || {};
   buildCategories(report?.blocks || blocks);
   const days = makeDays(dates, plans, reviews);
   visibleDays = days;
@@ -356,7 +415,7 @@ function render() {
   $("stats-categories").hidden = screen !== "categories";
   $("diary-more").disabled = !current || historyLoading;
   $("diary-more").hidden = historyDone;
-  if (screen === "overview") renderOverview(days, plans, reviews, diary, diaryColumns, inbox);
+  if (screen === "overview") renderOverview(days, plans, reviews, diary, diaryColumns, inbox, creations);
   else renderCategoryScreen(diary);
 }
 
@@ -455,6 +514,19 @@ hub.apps.onOpen(action => {
   if (target !== screen) showScreen(target);
 });
 
+$("category-totals").onchange = async event => {
+  const input = event.target;
+  const { categoryColor: colorId, categoryPriority: priorityId } = input.dataset;
+  const id = colorId || priorityId;
+  if (!id || (id !== unassigned && !categories.has(id))) return;
+  if (colorId && !validColor(input.value)) return;
+  const patch = colorId ? { color: input.value } : { priority: input.checked };
+  input.disabled = true;
+  try {
+    await hub.data.set(categoryDisplayKey + id, { ...categoryDisplay(id), ...patch });
+  } catch (error) { categoryMessage(`Настройка категории не сохранилась. ${error.message}`); }
+  finally { input.disabled = false; }
+};
 $("category-filter").onchange = e => { filter = e.target.value; limit = 30; renderCategoryRecords(); };
 $("category-more").onclick = () => { limit += 30; renderCategoryRecords(); };
 $("category-form").onsubmit = async e => {
@@ -591,6 +663,7 @@ $("export-form").onsubmit = e => {
 hub.on("stats.activity-changed", () => { resetDiaryHistory(); activityDirty = true; void refresh(); });
 hub.on("stats.report-changed", () => { resetDiaryHistory(); dataDirty = true; void refresh(); });
 hub.on("app.visibility", visible => { if (visible) { render(); void refresh(); } });
+hub.data.watch(categoryDisplayKey, render);
 hub.data.watch("categories/", () => { void loadCategories().then(render).catch(showError); });
 hub.data.watch(legacyAssignments, render);
 hub.data.watch(namedAssignments, render);

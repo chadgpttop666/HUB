@@ -226,6 +226,7 @@ html[data-hub-embedded] {
   user-select: text;
 }
 #history-dialog button { border: 0; border-radius: 6px; background: var(--surface-sunken); padding: 6px 9px; color: var(--text); cursor: pointer; }
+#history-created { color: var(--text-muted); margin-block: 4px 12px; font: var(--text-t-small); }
 #history-close .hub-icon { width: 16px; height: 16px; }
 #outline-panel { margin-block-end: 10px; }
 #outline button[data-level="2"] { padding-inline-start: 16px; }

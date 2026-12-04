@@ -1296,9 +1296,9 @@ await test("Хронос: импорт без дублей, таймер, ста
     eq(await app.getByRole("button", { name: "Статистика", exact: true }).count(), 0, "статистика открывается отдельным приложением");
     await chronos.evaluate(() => window.__hubShell.openApp("statistics"));
     const stats = chronos.frameLocator("iframe[data-app=statistics]");
-    await stats.getByText("1 ч 45 мин", { exact: true }).waitFor();
+    await stats.locator("#priority-time:text-is('1 ч 45 мин')").waitFor();
     await stats.getByRole("button", { name: "День", exact: true }).click();
-    eq(await stats.locator("#stats-total").innerText(), "1 ч 15 мин", "сутки учитывают только свою часть ночной записи");
+    await stats.locator("#priority-time:text-is('1 ч 15 мин')").waitFor();
     await chronos.evaluate(async () => {
       const { core, host, openApp } = window.__hubShell;
       const plans = [
@@ -1378,6 +1378,7 @@ await test("Хронос: импорт без дублей, таймер, ста
     assert(prev.x < dateBox.x && dateBox.x < next.x && Math.abs(prev.y + prev.height / 2 - next.y - next.height / 2) < 2, "стрелки с двух сторон даты на одной строке");
     assert(await app.locator(".timer-panel").evaluate(el => parseFloat(getComputedStyle(el).borderTopLeftRadius) >= 20), "панель таймера скруглена");
     await chronos.evaluate(() => window.__hubShell.openApp("statistics"));
+    await stats.getByRole("button", { name: "По делам" }).click();
     await stats.locator("#category-chart li").filter({ hasText: "Разрабатываю Хронос" }).getByText(/15 мин/).waitFor();
     await chronos.evaluate(async () => {
       const { host, openApp } = window.__hubShell;
@@ -1437,6 +1438,8 @@ await test("Статистика: дела, Корзина, автоматиче
       await core.set("repetition", "localstorage/tb-meta", { legacyByDay: { "2026-11-30": 3 } });
       await core.set("repetition", "localstorage/tb-plan", { seeded: true, days: { "2026-12-02": { blocks: 50 }, "2026-11-20": { blocks: 34 }, "2026-11-17": { blocks: 45 } } });
       await host.refreshData("repetition", ["localstorage/tb-log", "localstorage/tb-meta", "localstorage/tb-plan"]);
+      await core.set("nine-lists", "records/list-note", { id: "list-note", list: "notes", text: "Запись из списков", created: "2026-12-01T22:30:00Z" });
+      await core.set("knowledge", "notes/knowledge-note", { id: "knowledge-note", title: "Заметка в базе", body: "", createdAt: Date.parse("2026-12-01T22:00:00Z") });
       const note = state.add("Текст заметки");
       const trash = state.add("Текст для мусора");
       const cancelled = state.add("Текст отменённого переноса");
@@ -1449,11 +1452,15 @@ await test("Статистика: дела, Корзина, автоматиче
       openApp("statistics");
     });
     const stats = overview.frameLocator("iframe[data-app=statistics]");
+    await stats.locator("#priority-days .chart-bars").waitFor();
+    await stats.locator("#category-chart").getByText("Учебные блоки", { exact: true }).waitFor();
+    await stats.locator("#overall-time > summary").click();
     await stats.locator("#stats-plan:text-is('3 ч')").waitFor();
     eq(await stats.locator("#stats-plan-info").innerText(), "Событий в календаре · 4");
     eq(await stats.locator("#stats-total").innerText(), "2 ч 5 мин");
     eq(await stats.locator("#stats-reviews").innerText(), "5");
     assert((await stats.locator("#stats-reviews-info").innerText()).includes("50%"));
+    await stats.getByRole("button", { name: "По делам" }).click();
     await stats.getByRole("heading", { name: "Время по делам" }).waitFor();
     await stats.locator("#category-chart").getByText("Учусь", { exact: true }).waitFor();
     assert(await stats.locator("#category-chart .donut").isVisible(), "для дел есть круговая диаграмма");
@@ -1462,6 +1469,11 @@ await test("Статистика: дела, Корзина, автоматиче
     await stats.getByRole("button", { name: "По делам" }).click();
     await stats.locator("#inbox-destinations").getByText("Заметки", { exact: true }).waitFor();
     eq(await stats.locator("#inbox-summary dd").allTextContents(), ["3", "1", "1"]);
+    await stats.locator("#creation-summary dd").nth(1).getByText("2", { exact: true }).waitFor();
+    eq(await stats.locator("#creation-summary dd").allTextContents(), ["3", "2", "1"]);
+    await stats.locator("#creation-chart summary").click();
+    const creationsToday = stats.locator("#creation-chart tr").filter({ hasText: "2 дек." });
+    eq(await creationsToday.locator("td").allTextContents(), ["3", "2", "1"]);
     const historyDay = stats.locator("#diary-history tr").filter({ has: stats.locator('[data-diary-date="2026-12-02"]') });
     await historyDay.getByText("1 ч 15 мин", { exact: false }).waitFor();
     eq(await historyDay.getByText("Хронос", { exact: true }).count(), 1);
@@ -1479,7 +1491,7 @@ await test("Статистика: дела, Корзина, автоматиче
     await study.selectOption("unassigned");
     await stats.getByText("Категория занятия сохранена.").waitFor();
     const category = stats.getByRole("row", { name: /Учебные блоки/ });
-    eq(await category.locator("td").allTextContents(), ["0 мин", "50 мин"]);
+    eq(await category.locator("td:nth-last-child(-n+2)").allTextContents(), ["0 мин", "50 мин"]);
     await overview.evaluate(async () => { await window.__hubShell.host.reload("statistics"); });
     await stats.getByRole("button", { name: "Категории", exact: true }).click();
     eq(await study.inputValue(), "unassigned", "сброс категории не возвращает прежнее назначение");
@@ -1493,15 +1505,24 @@ await test("Статистика: дела, Корзина, автоматиче
       host.activityChanged([key]);
     });
     await stats.locator("#category-records").getByText("2 ч · 3 записи").waitFor();
-    eq(await category.locator("td").allTextContents(), ["2 ч", "50 мин"], "новая запись наследует категорию по названию");
+    eq(await category.locator("td:nth-last-child(-n+2)").allTextContents(), ["2 ч", "50 мин"], "новая запись наследует категорию по названию");
     await stats.getByRole("textbox", { name: "Название категории" }).fill("Самообучение");
     await stats.getByRole("button", { name: "Добавить", exact: true }).click();
     await stats.getByRole("combobox", { name: "Категория: Читаю" }).selectOption({ label: "Самообучение" });
     await stats.getByText("Категория занятия сохранена.").waitFor();
+    const color = stats.getByLabel("Цвет категории «Самообучение»");
+    await color.fill("#a439c9");
+    await stats.getByLabel("Приоритет категории «Самообучение»").check();
+    await stats.getByRole("button", { name: "Обзор", exact: true }).click();
+    await stats.getByRole("heading", { name: "Приоритетные категории" }).waitFor();
+    eq(await stats.locator("#priority-time").innerText(), "30 мин");
+    eq(await stats.locator("#priority-days .swatch").first().evaluate(swatch => swatch.style.getPropertyValue("--swatch")), "#a439c9");
     await overview.evaluate(async () => { await window.__hubShell.host.reload("statistics"); });
     await stats.getByRole("button", { name: "Категории", exact: true }).click();
     eq(await stats.getByRole("combobox", { name: "Категория: Учусь" }).inputValue(), "blocks");
     assert((await stats.getByRole("combobox", { name: "Категория: Читаю" }).inputValue()).startsWith("custom-"));
+    eq(await color.inputValue(), "#a439c9");
+    assert(await stats.getByLabel("Приоритет категории «Самообучение»").isChecked());
 
     await stats.getByRole("button", { name: "Выгрузить" }).click();
     const dialog = stats.getByRole("dialog");
@@ -1563,10 +1584,11 @@ await test("Статистика: дела, Корзина, автоматиче
     await repetition.getByRole("heading", { name: "Дела и перенос", exact: true }).waitFor();
     await repetition.getByText("Перенос из Obsidian", { exact: true }).waitFor();
     await repetition.getByRole("button", { name: "К обзору" }).click();
+    await stats.locator("#overall-time:not([open]) > summary").click();
     await stats.getByRole("button", { name: "Подробнее", exact: true }).click();
     await repetition.getByRole("heading", { name: "Подробно о повторении" }).waitFor();
     await repetition.getByRole("button", { name: "Обзор", exact: true }).click();
-    await stats.getByRole("heading", { name: "Время по дням" }).waitFor();
+    await stats.locator("#priority-days .chart-bars").waitFor();
     await overview.setViewportSize({ width: 360, height: 800 });
     assert(await stats.locator("body").evaluate(body => body.scrollWidth <= body.clientWidth), "обзор помещается на телефоне");
     await overview.screenshot({ path: join(out, "21-statistics-mobile.png"), animations: "disabled" });
@@ -1764,6 +1786,13 @@ await test("Корзина: перетаскивание, фото и Ctrl+Z д�
     });
     const composer = box.locator("#capture-main");
     await composer.getByText("Фото.png, Текст.txt", { exact: true }).waitFor();
+    await composer.getByRole("button", { name: "Прикрепить файлы" }).click();
+    await box.getByRole("dialog", { name: "Файлы для приложения" }).evaluate(dialog => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(["Из буфера"], "Буфер.txt", { type: "text/plain" }));
+      dialog.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: transfer }));
+    });
+    await composer.getByText("Фото.png, Текст.txt, Буфер.txt", { exact: true }).waitFor();
     await composer.locator(".hub-capture__input").fill("Из теста #проект");
     await composer.locator(".hub-capture__send").click();
     await box.evaluate(() => window.__hubShell.go("triage"));
@@ -1790,13 +1819,34 @@ await test("Корзина: перетаскивание, фото и Ctrl+Z д�
     const projects = app.getByRole("button", { name: "Проекты", exact: true });
     await projects.click();
     await app.getByText("Из теста #проект", { exact: true }).waitFor();
+    await app.getByRole("button", { name: "Управление списком" }).click();
+    const record = app.locator(".lists-record").filter({ hasText: "Из теста #проект" });
+    await record.getByRole("button", { name: "Фото.png" }).click();
+    const preview = app.getByRole("dialog", { name: "Фото.png" });
+    await preview.getByRole("img", { name: "Фото.png" }).waitFor();
+    const [download] = await Promise.all([box.waitForEvent("download"), preview.getByRole("link", { name: "Скачать" }).click()]);
+    eq(download.suggestedFilename(), "Фото.png");
+    assert((await readFile(await download.path())).subarray(1, 4).toString() === "PNG");
+    await preview.getByRole("button", { name: "Закрыть" }).click();
+    await preview.waitFor({ state: "hidden" });
+    await record.getByRole("button", { name: "Из теста #проект", exact: true }).click();
+    const details = app.getByRole("dialog", { name: "Изменить запись" });
+    await details.locator("#entry-files img").waitFor();
+    eq(await details.locator('textarea[name="text"]').inputValue(), "Из теста #проект");
+    await details.locator('textarea[name="text"]').focus();
+    await box.keyboard.press("Escape");
+    await details.waitFor({ state: "hidden" });
     await projects.press("Control+z");
     await box.getByText("Карточка вернулась в Корзину", { exact: true }).waitFor();
     await app.getByText("Из теста #проект", { exact: true }).waitFor({ state: "hidden" });
     eq(await box.evaluate(() => window.__hubShell.state.items[0]), item, "сохранены id, метки и метаданные вложений");
-    await box.evaluate(() => window.__hubShell.go("triage"));
+    await projects.focus();
+    await box.keyboard.press("Escape");
+    await box.locator("#screen-triage").waitFor();
     await photo.waitFor();
     await box.getByText("Текст.txt", { exact: true }).waitFor();
+    await box.keyboard.press("Escape");
+    await box.locator("#screen-today").waitFor();
   } finally { await box.close(); }
 });
 

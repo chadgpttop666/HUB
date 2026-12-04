@@ -105,19 +105,28 @@ function matches(file, tokens) {
     : token.endsWith("/*") ? type.startsWith(token.slice(0, -1)) : token === type);
 }
 
-export function pickFiles(name, { accept, multiple = false } = {}) {
+export function clipboardFiles(event) {
+  const data = event.clipboardData;
+  const files = Array.from(data?.files || []);
+  if (files.length) return files;
+  return Array.from(data?.items || []).filter(item => item.kind === "file")
+    .map(item => item.getAsFile()).filter(Boolean);
+}
+
+export function pickFiles(name, { accept, multiple = false, paste = false } = {}) {
   const tokens = acceptTokens(accept);
   const dialog = modal(`<h2 class="hub-dialog__title" id="app-api-dialog-title">Файлы для приложения</h2>
-    <p class="hub-dialog__body">«${esc(name)}» получит выбранные файлы.</p>
+    <p class="hub-dialog__body">${paste ? "Выберите файлы или вставьте скопированные файлы и изображения (Ctrl+V)." : `«${esc(name)}» получит выбранные файлы.`}</p>
     <p><input type="file" aria-label="Выбрать файлы"${multiple === true ? " multiple" : ""} accept="${esc(tokens.join(","))}"></p>
     <p class="hub-hint hub-hint--error" role="status"></p>
     <form method="dialog" class="hub-dialog__actions"><button class="hub-btn" value="cancel">Отмена</button></form>`);
   const input = dialog.querySelector("input");
   let picked = [];
   return new Promise(resolve => {
-    input.addEventListener("change", () => {
+    const select = files => {
       try {
-        const files = checkedFiles([...input.files]);
+        checkedFiles(files);
+        if (!multiple && files.length > 1) throw new Error("Выберите один файл");
         if (files.some(file => !matches(file, tokens))) throw new Error("Выберите файлы указанных типов");
         picked = files;
         dialog.close();
@@ -125,6 +134,13 @@ export function pickFiles(name, { accept, multiple = false } = {}) {
         dialog.querySelector('[role="status"]').textContent = error.message;
         input.value = "";
       }
+    };
+    input.addEventListener("change", () => select([...input.files]));
+    if (paste) dialog.addEventListener("paste", event => {
+      const files = clipboardFiles(event);
+      if (!files.length) return;
+      event.preventDefault();
+      select(files);
     });
     dialog.addEventListener("close", () => resolve(picked), { once: true });
   });

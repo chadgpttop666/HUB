@@ -663,6 +663,7 @@ export class AppHost {
           break;
         }
         case "hotkey":
+          if (p.key === "back" && this.active !== id) break;
           if (p.key === "undo" && (id !== "nine-lists" || this.active !== id || this.apps.get(id)?.source !== "builtin")) break;
           this.onHotkey(String(p.key || ""));
           break;

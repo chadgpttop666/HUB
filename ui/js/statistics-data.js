@@ -14,7 +14,8 @@ const defaultActs = [
 export function affectsStatistics(app, keys) {
   if (app === "hub") return !keys?.length || keys.some(key => ["inbox/", "deliveries/", inboxMetricPrefix].some(prefix => key.startsWith(prefix)));
   if (app === "calendar") return !keys?.length || keys.some(key => key.startsWith("events/"));
-  if (app === "nine-lists") return !keys?.length || keys.some(key => key.startsWith("records/"));
+  if (app === "nine-lists") return !keys?.length || keys.some(key => key === "organization" || key.startsWith("records/"));
+  if (app === "knowledge") return !keys?.length || keys.some(key => key.startsWith("notes/"));
   return app === "repetition" && (!keys?.length || keys.some(key => repetitionKeys.includes(key)));
 }
 
@@ -49,8 +50,9 @@ export async function statisticsReport(first, after, builtIn, state) {
   const { validDate, occursOn, interval } = window.HubCalendar;
   const dates = reportDates(first, after), start = Date.parse(first);
   const read = (app, keys) => readData(builtIn, app, keys);
-  const [{ json: calendar }, { json: repetition }, { json: lists }] = await Promise.all([
+  const [{ json: calendar }, { json: repetition }, { json: lists }, { json: knowledge }] = await Promise.all([
     read("calendar"), read("repetition", repetitionKeys), read("nine-lists"),
+    builtIn("knowledge") ? core.dump("knowledge", "notes") : { json: {} },
   ]);
 
   const plans = [];
@@ -85,7 +87,38 @@ export async function statisticsReport(first, after, builtIn, state) {
     day.sessions = positive(plan?.sessions?.[day.date]);
     day.seconds = positive(plan?.timed?.[day.date]);
   }
-  return { plans, reviews, ...diaryEntries(dates, plan), inbox: inboxReport(dates, state, lists) };
+  const inbox = inboxReport(dates, state, lists);
+  return { plans, reviews, ...diaryEntries(dates, plan), inbox,
+    creations: creationReport(inbox.days, lists, knowledge, state.inboxMetrics) };
+}
+
+function creationReport(inboxDays, lists, knowledge, metrics) {
+  const days = new Map(inboxDays.map(({ date, added }) => [date, { date, thoughts: added, listNotes: 0, knowledgeNotes: 0 }]));
+  const noteTransfers = new Map();
+  for (const metric of metrics.values()) {
+    if (metric.appId !== "nine-lists" || metric.type !== "notes" || !metric.movedAt) continue;
+    const previous = noteTransfers.get(metric.itemId);
+    if (!previous || metric.movedAt < previous) noteTransfers.set(metric.itemId, metric.movedAt);
+  }
+  const increment = (value, field) => {
+    const created = new Date(value ?? NaN);
+    if (!Number.isFinite(+created) || +created < 1) return;
+    const day = days.get(localDate(created));
+    if (day) day[field]++;
+  };
+  const placements = lists.organization?.placements;
+  for (const [key, record] of Object.entries(lists)) {
+    if (typeof record?.id !== "string" || key !== `records/${record.id}`) continue;
+    const placement = placements?.[record.id];
+    const current = placement && (placement.recordRevision ?? null) === (record.placementRevision ?? null) ? placement : record;
+    const created = current.noteCreatedAt || record.noteCreatedAt || noteTransfers.get(record.id) ||
+      (current.list === "notes" ? record.created : null);
+    if (created) increment(created, "listNotes");
+  }
+  for (const [key, note] of Object.entries(knowledge)) {
+    if (typeof note?.id === "string" && key === `notes/${note.id}`) increment(note.createdAt, "knowledgeNotes");
+  }
+  return [...days.values()];
 }
 
 function diaryEntries(dates, plan) {

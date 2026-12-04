@@ -35,43 +35,58 @@
   <p id="stats-state" class="hub-muted" role="status">Загружаем данные…</p>
   <button id="stats-retry" type="button" class="hub-btn hub-btn--quiet" hidden>Повторить загрузку</button>
   <div id="stats-overview" hidden>
-    <dl class="stats-summary">
-      <div><dt><i data-icon="calendar"></i> В календаре</dt><dd id="stats-plan">0 мин</dd><small id="stats-plan-info"></small></div>
-      <div><dt><i data-icon="clock"></i> Время в Хроносе</dt><dd id="stats-total">0 мин</dd><small>Записей Хроноса · <span id="stats-count">0</span></small></div>
-      <div><dt><i data-icon="layers"></i> Повторение</dt><dd id="stats-reviews">0</dd><small id="stats-reviews-info"></small></div>
-    </dl>
     <div class="stats-charts">
-      <section class="stats-panel plan-fact">
-        <h2 class="hub-section-title" id="time-heading">Время по дням</h2>
-        <div class="chart-legend">
-          <span><i class="swatch planned"></i> Запланировано в календаре</span>
-          <span><i class="swatch actual"></i> Записано в Хроносе</span>
-        </div>
-        <div id="time-chart"></div>
-        <details class="chart-data"><summary>Значения по дням</summary><div id="time-table"></div></details>
+      <section class="stats-panel priority-chart">
+        <h2 class="hub-section-title" id="priority-heading">Время по категориям</h2>
+        <p class="hub-muted" id="priority-time"></p>
+        <div id="priority-days"></div>
       </section>
       <section class="stats-panel">
         <div class="stats-heading">
-          <h2 class="hub-section-title" id="distribution-title">Время по делам</h2>
+          <h2 class="hub-section-title" id="distribution-title">Доли по категориям</h2>
           <div class="hub-segmented" role="group" aria-label="Группировка занятий">
-            <button type="button" data-distribution="activity" aria-pressed="true">По делам</button>
-            <button type="button" data-distribution="category" aria-pressed="false">По категориям</button>
+            <button type="button" data-distribution="activity" aria-pressed="false">По делам</button>
+            <button type="button" data-distribution="category" aria-pressed="true">По категориям</button>
           </div>
         </div>
         <div id="category-chart"></div>
       </section>
-      <section class="stats-panel">
-        <div class="stats-heading">
-          <h2 class="hub-section-title">Ответы по дням</h2>
-          <button id="review-details" type="button" class="hub-btn hub-btn--sm hub-btn--quiet">Подробнее <i data-icon="chevron-right"></i></button>
-        </div>
-        <div id="review-chart"></div>
-      </section>
-      <section class="stats-panel">
-        <h2 class="hub-section-title">Ритм занятий</h2>
-        <div id="activity-rhythm"></div>
-      </section>
     </div>
+    <section class="stats-panel stats-block" aria-labelledby="creation-heading">
+      <h2 class="hub-section-title" id="creation-heading">Создано за период</h2>
+      <dl class="stats-summary" id="creation-summary"></dl>
+      <div id="creation-chart"></div>
+    </section>
+    <details class="stats-panel stats-block" id="overall-time">
+      <summary>Общее время, календарь и повторение</summary>
+      <dl class="stats-summary">
+        <div><dt><i data-icon="calendar"></i> В календаре</dt><dd id="stats-plan">0 мин</dd><small id="stats-plan-info"></small></div>
+        <div><dt><i data-icon="clock"></i> Время в Хроносе</dt><dd id="stats-total">0 мин</dd><small>Записей Хроноса · <span id="stats-count">0</span></small></div>
+        <div><dt><i data-icon="layers"></i> Повторение</dt><dd id="stats-reviews">0</dd><small id="stats-reviews-info"></small></div>
+      </dl>
+      <div class="stats-charts">
+        <section class="stats-panel plan-fact">
+          <h2 class="hub-section-title" id="time-heading">Время по дням</h2>
+          <div class="chart-legend">
+            <span><i class="swatch planned"></i> Запланировано в календаре</span>
+            <span><i class="swatch actual"></i> Записано в Хроносе</span>
+          </div>
+          <div id="time-chart"></div>
+          <details class="chart-data"><summary>Значения по дням</summary><div id="time-table"></div></details>
+        </section>
+        <section class="stats-panel">
+          <div class="stats-heading">
+            <h2 class="hub-section-title">Ответы по дням</h2>
+            <button id="review-details" type="button" class="hub-btn hub-btn--sm hub-btn--quiet">Подробнее <i data-icon="chevron-right"></i></button>
+          </div>
+          <div id="review-chart"></div>
+        </section>
+        <section class="stats-panel">
+          <h2 class="hub-section-title">Ритм занятий</h2>
+          <div id="activity-rhythm"></div>
+        </section>
+      </div>
+    </details>
     <section class="stats-panel stats-block" aria-labelledby="inbox-heading">
       <h2 class="hub-section-title" id="inbox-heading"><i data-icon="inbox"></i> Разбор Корзины</h2>
       <dl class="stats-summary" id="inbox-summary"></dl>
@@ -104,12 +119,12 @@
 
   <section id="stats-categories" class="stats-panel" hidden>
     <h2 class="hub-section-title">Категории занятий</h2>
-    <p class="hub-muted">Выберите категорию занятия. Она применяется ко всем записям Хроноса с этим названием.</p>
+    <p class="hub-muted">Выберите цвета и отметьте приоритетные категории для главного графика. Категория занятия применяется ко всем записям с этим названием.</p>
     <form id="category-form" class="category-form">
       <input id="category-name" class="hub-input" aria-label="Название категории" placeholder="Название категории" maxlength="60" required>
       <button type="submit" class="hub-btn"><i data-icon="plus"></i> Добавить</button>
     </form>
-    <div id="category-totals"></div>
+    <div id="category-totals" class="stats-overflow"></div>
     <div class="stats-heading">
       <h3>Занятия Хроноса</h3>
       <label class="category-filter">Показать <select class="hub-input" id="category-filter"></select></label>

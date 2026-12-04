@@ -23,6 +23,9 @@ const newId = () => crypto.randomUUID?.() || Array.from(crypto.getRandomValues(n
 const search = $("lists-search"), localSearch = $("local-search"), editor = $("editor"), menu = $("menu");
 const form = $("edit-form"), fields = form.elements, sectionForm = $("section-form"), moveForm = $("move-form");
 const pageSize = 100;
+const filePreview = $("file-preview");
+const photoTypes = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", bmp: "image/bmp" };
+let editorFileUrls = [], previewUrl, previewRequest;
 let selected = "backlog", editing = null, editingSection = null, moving = [], saving = false;
 let mobileSections = false, choosing = false, localSearchOpen = false, returnQuery = "", limit = pageSize;
 let receivingTrash = 0, trashLoading = false, trashFailed = false, sharedTrash = [], loaded = false, loadFailed = false;
@@ -125,7 +128,8 @@ function currentRecord(entry) {
   const placement = Object.hasOwn(organization.placements, entry.id) && organization.placements[entry.id];
   const current = placement && Object.hasOwn(lists, placement.list) &&
     (placement.recordRevision ?? null) === (entry.placementRevision ?? null)
-    ? { ...entry, list: placement.list, sectionId: placement.sectionId, completedAt: placement.completedAt, completedFrom: placement.completedFrom }
+    ? { ...entry, list: placement.list, sectionId: placement.sectionId, completedAt: placement.completedAt,
+      completedFrom: placement.completedFrom, noteCreatedAt: placement.noteCreatedAt || entry.noteCreatedAt }
     : entry;
   const step = projects.read(current.projectStep);
   if (step?.completed && current.list !== "done") return { ...classify(current, "done", null), completedAt: step.completedAt };
@@ -143,6 +147,9 @@ async function saveOrganization(next) {
 
 function classify(entry, list, sectionId) {
   const next = { ...entry, list, sectionId: validSection(list, sectionId) };
+  if (list === "notes" && !next.noteCreatedAt) {
+    next.noteCreatedAt = entry.list === "notes" ? entry.created : new Date().toISOString();
+  }
   if (list === "done") {
     next.completedAt = entry.completedAt || new Date().toISOString();
     if (lists[entry.list] && entry.list !== "done") next.completedFrom = { list: entry.list, sectionId: entry.sectionId };
@@ -222,7 +229,7 @@ function recordHTML(entry, searching) {
     ${selectable ? `<label class="lists-select-record"><input type="checkbox" data-select-record aria-label="Выбрать: ${esc(title)}"${checked.has(entry.id) ? " checked" : ""}></label>` : ""}
     ${completion ? '<button class="lists-complete" type="button" data-action="done" aria-label="Готово" title="Готово"><span></span></button>' : ""}
     <div class="lists-record-main">${summary}${details(entry)}
-      ${files.length && !entry.purging ? `<ul class="lists-files" aria-label="Вложения">${files.map((file, index) => `<li><button class="hub-btn hub-btn--quiet hub-btn--sm" type="button" data-file="${index}" title="Скачать ${esc(file.name)}">${H.icon("file-text")}${esc(file.name)}</button></li>`).join("")}</ul>` : ""}
+      ${files.length && !entry.purging ? `<ul class="lists-files" aria-label="Вложения">${files.map((file, index) => `<li><button class="hub-btn hub-btn--quiet hub-btn--sm" type="button" data-file="${index}" title="Открыть ${esc(file.name)}">${H.icon("file-text")}${esc(file.name)}</button></li>`).join("")}</ul>` : ""}
     </div>
     ${scopeTag}${sectionTag}<div class="lists-actions">${actions}</div>
   </li>`;
@@ -492,10 +499,13 @@ function edit(entry, trigger) {
   for (const field of ["text", "who", "outcome", "nextStep"]) fields[field].value = entry?.[field] || "";
   updateEditor(entry ? entry.sectionId : selection());
   $("editor-title").textContent = entry ? "Изменить запись" : "Новая запись";
-  const created = localTime(entry?.created), completed = localTime(entry?.completedAt);
-  message("entry-date", [created && `Создано ${created}`, completed && `Завершено ${completed}`].filter(Boolean).join(" · "));
+  const created = localTime(entry?.noteCreatedAt || entry?.created), captured = localTime(entry?.created);
+  const completed = localTime(entry?.completedAt);
+  const earlier = captured && captured !== created ? `${entry.device || entry.inboxDeliveryId ? "Добавлено в Корзину" : "Исходная запись"} ${captured}` : "";
+  message("entry-date", [created && `Создано ${created}`, earlier, completed && `Завершено ${completed}`].filter(Boolean).join(" · "));
   message("entry-tags", entry?.tags?.map(tag => `#${tag}`).join(" ") || "");
   message("edit-error");
+  renderEditorAttachments(entry);
   editorSnapshot = snapshotEditor();
   editor.showModal();
   fields.text.focus();
@@ -508,6 +518,9 @@ function cancelEdit() {
 }
 
 editor.addEventListener("close", () => {
+  editorFileUrls.forEach(url => URL.revokeObjectURL(url));
+  editorFileUrls = [];
+  $("entry-files").replaceChildren();
   if (editing) focusRecord(editing.raw.id);
   else if (editorTrigger?.getClientRects().length) editorTrigger.focus();
   else $("list-title").focus();
@@ -687,7 +700,7 @@ async function moveRecords(entries, list, sectionId) {
     const next = classify(entry.entry, list, sectionId);
     if (next.list === entry.entry.list && next.sectionId === entry.entry.sectionId) continue;
     placements.set(next.id, { list, sectionId: next.sectionId, completedAt: next.completedAt, completedFrom: next.completedFrom,
-      recordRevision: entry.raw.placementRevision });
+      noteCreatedAt: next.noteCreatedAt, recordRevision: entry.raw.placementRevision });
   }
   if (!entries.some(entry => placements.get(entry.raw.id) !== organization.placements[entry.raw.id])) return;
   // Drop superseded moves while retaining tombstoned placements for records still in the trash.
@@ -738,16 +751,92 @@ async function run(operation, button) {
   }
 }
 
-async function download(entry, index, fromInbox) {
-  const meta = entry.attachments[index];
-  const blob = fromInbox ? await hub.inbox.trash.file(entry.id, index) : await hub.data.get(meta.key);
-  if (!(blob instanceof Blob) || blob.size !== meta.size) throw new Error("Вложение ещё не получено");
-  const url = URL.createObjectURL(blob), link = document.createElement("a");
-  link.href = url;
-  link.download = meta.name;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 30000);
+function imageType(file, blob) {
+  const type = blob?.type || file.type;
+  if (Object.values(photoTypes).includes(type)) return type;
+  const ext = file.name.split(".").at(-1).toLowerCase();
+  return Object.hasOwn(photoTypes, ext) ? photoTypes[ext] : "";
 }
+
+async function attachment(entry, index) {
+  const file = entry.attachments?.[index];
+  if (!file) throw new Error("Вложение отсутствует");
+  const inbox = entry.trashOrigin === "inbox";
+  if (!inbox && (typeof file.key !== "string" || !file.key.startsWith(`attachments/${entry.id}/`))) {
+    throw new Error("Вложение отсутствует");
+  }
+  const blob = inbox ? await hub.inbox.trash.file(entry.id, index) : await hub.data.get(file.key);
+  if (!(blob instanceof Blob) || (typeof file.size === "number" && blob.size !== file.size)) {
+    throw new Error("Вложение ещё не получено. Повторите после синхронизации.");
+  }
+  return blob;
+}
+
+function renderEditorAttachments(entry) {
+  const files = entry?.attachments || [], list = $("entry-files");
+  $("entry-attachments").hidden = !files.length;
+  list.replaceChildren(...files.map((file, index) => {
+    const row = document.createElement("li"), button = document.createElement("button");
+    button.type = "button";
+    button.className = "hub-btn hub-btn--quiet hub-btn--sm";
+    button.textContent = file.name;
+    button.addEventListener("click", () => void openAttachment(entry, index));
+    row.append(button);
+    if (imageType(file)) void attachment(entry, index).then(blob => {
+      if (!row.isConnected) return;
+      const image = document.createElement("img");
+      image.alt = "";
+      image.loading = "lazy";
+      const url = URL.createObjectURL(new Blob([blob], { type: imageType(file, blob) }));
+      editorFileUrls.push(url);
+      image.src = url;
+      button.prepend(image);
+    }).catch(() => { /* Подробность доступна при открытии файла. */ });
+    return row;
+  }));
+}
+
+async function openAttachment(entry, index) {
+  if (filePreview.open) return;
+  const file = entry.attachments?.[index];
+  if (!file) return;
+  const image = $("file-image"), save = $("file-save");
+  $("file-title").textContent = file.name;
+  image.hidden = save.hidden = true;
+  message("file-status", "Загружаем вложение…");
+  filePreview.showModal();
+  const request = Symbol();
+  previewRequest = request;
+  try {
+    const blob = await attachment(entry, index);
+    if (!filePreview.open || previewRequest !== request) return;
+    const type = imageType(file, blob);
+    previewUrl = URL.createObjectURL(type ? new Blob([blob], { type }) : blob);
+    save.href = previewUrl;
+    save.download = file.name;
+    save.hidden = false;
+    message("file-status", type ? "" : "Этот файл можно скачать.");
+    if (type) {
+      image.alt = file.name;
+      image.onerror = () => {
+        image.hidden = true;
+        message("file-status", "Фото не удалось отобразить. Файл можно скачать.");
+      };
+      image.src = previewUrl;
+      image.hidden = false;
+    }
+  } catch (error) {
+    if (filePreview.open && previewRequest === request) message("file-status", errorText(error));
+  }
+}
+
+filePreview.addEventListener("close", () => {
+  previewRequest = null;
+  $("file-save").removeAttribute("href");
+  $("file-image").removeAttribute("src");
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = null;
+});
 
 function complete(id, button) {
   void run(async () => {
@@ -984,7 +1073,14 @@ const actions = {
 
 document.addEventListener("click", event => {
   const button = event.target.closest("button");
-  if (!button || saving) return;
+  if (saving) return;
+  if (!button) {
+    const row = event.target.closest(".lists-record:not([data-trashed])");
+    if (row && !choosing && !event.target.closest("input,label,a,.lists-grip") && records.has(row.dataset.id)) {
+      edit(currentRecord(records.get(row.dataset.id)), row.querySelector('[data-action="edit"]'));
+    }
+    return;
+  }
   if (button.dataset.close) {
     if (button.dataset.close === "editor") cancelEdit();
     else $(button.dataset.close).close();
@@ -1006,11 +1102,11 @@ document.addEventListener("click", event => {
   if (Object.hasOwn(actions, button.dataset.action)) { actions[button.dataset.action](button); return; }
   const row = button.closest("[data-id]");
   if (!row) return;
-  const { id, inbox, trashOrigin } = row.dataset;
+  const { id, trashOrigin } = row.dataset;
   const entry = trashOrigin ? sharedTrash.find(item => item.id === id && item.trashOrigin === trashOrigin)
     : records.has(id) && currentRecord(records.get(id));
   if (!entry) return;
-  if (button.dataset.file != null) void run(() => download(entry, Number(button.dataset.file), !!inbox), button);
+  if (button.dataset.file != null) void openAttachment(entry, Number(button.dataset.file));
   if (button.dataset.action === "edit") edit(entry, button);
   if (button.dataset.action === "done") complete(id, button);
   if (button.dataset.action === "locate") locate(entry);
@@ -1218,7 +1314,7 @@ hub.inbox.onItem(async (item, { id: deliveryId, type }) => {
     for (const [index, file] of (item.files || []).entries()) {
       const key = `attachments/${item.id}/${index}`;
       await hub.data.set(key, file);
-      attachments.push({ key, name: file.name, size: file.size });
+      attachments.push({ key, name: file.name, size: file.size, type: file.type });
     }
     const { id, text, created, device, tags, source, projectStep } = item;
     const step = projects.read(projectStep);
