@@ -184,8 +184,8 @@
   };
   if (appId === "nine-lists") inbox.trash = {
     list: function () { return call("inbox.trash.list", {}); },
-    restore: function (id) { return call("inbox.trash.restore", { id: id }); },
-    purge: function (id, trashedAt) { return call("inbox.trash.purge", { id: id, trashedAt: trashedAt }); },
+    restore: function (id, trashedAt, origin) { return call("inbox.trash.restore", { id: id, trashedAt: trashedAt, origin: origin }); },
+    purge: function (id, trashedAt, origin) { return call("inbox.trash.purge", { id: id, trashedAt: trashedAt, origin: origin }); },
     file: function (id, index) { return call("inbox.trash.file", { id: id, index: index }); },
     watch: function (fn) { return on("inbox.trash-changed", fn); }
   };

@@ -69,7 +69,10 @@ html[data-hub-embedded] {
   place-items: center;
 }
 
+.note-filters { display: flex; align-items: center; gap: 2px; }
 .note-search {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -244,7 +247,7 @@ html[data-hub-embedded] {
 #history-dialog button { border: 0; border-radius: 6px; background: var(--surface-sunken); padding: 6px 9px; color: var(--text); cursor: pointer; }
 #history-close .hub-icon { width: 16px; height: 16px; }
 @media (max-width: 520px) {
-  .note-actions { max-width: 100%; gap: 1px; }
+  .note-actions { max-width: 100%; flex-wrap: wrap; gap: 1px; }
   .note-actions button { padding-inline: 5px; }
 }
 

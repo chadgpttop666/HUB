@@ -23,15 +23,18 @@ import "./app.css";
 const { hub, HubUI } = window;
 const element = id => document.getElementById(id);
 const notes = new Map();
+const trash = new Map();
 const drafts = new Map();
 const editorStates = new Map();
 const saves = new Map();
 const saveDelay = 350;
 const prefix = "notes/";
+const trashPrefix = "trash/";
 const demoBody = "Собирай материалы здесь и связывай заметки через `[[Название заметки]]`.\n\n## Коротко\n\n- **Факт** — основная мысль\n- *Источник* — откуда она взялась\n\n> Конспект можно связать с вопросом в «Повторении».";
 const title = element("title");
 const status = element("status");
 const reviewButton = element("review");
+const trashButton = element("trash-note");
 const graphButton = element("graph-toggle");
 const graphPanel = element("graph");
 const graphCanvas = element("graph-canvas");
@@ -59,6 +62,7 @@ function activeNote() {
 function updateControls() {
   const job = saves.get(activeId);
   reviewButton.disabled = !notes.has(activeId) || drafts.has(activeId);
+  trashButton.disabled = reviewButton.disabled;
   historyButton.disabled = !notes.has(activeId);
   if (!graphPanel.hidden) return;
   if (job?.conflict) status.textContent = "Получена другая версия. Ctrl+S — сохранить открытый текст.";
@@ -74,7 +78,7 @@ function sameContent(left, right) {
 
 function shouldSave(id) {
   const note = drafts.get(id);
-  return Boolean(note && (notes.has(id) || note.title.trim() || note.body.trim()));
+  return Boolean(note && !trash.get(id)?.purging && (notes.has(id) || note.title.trim() || note.body.trim()));
 }
 
 function saveJob(id) {
@@ -137,9 +141,9 @@ function flushDrafts() {
 }
 
 function findNote(target) {
-  if (notes.has(target) || drafts.has(target)) return drafts.get(target) ?? notes.get(target);
+  if (!trash.has(target) && (notes.has(target) || drafts.has(target))) return drafts.get(target) ?? notes.get(target);
   const name = target.split("#")[0].replace(/\.md$/i, "").trim().toLocaleLowerCase();
-  return [...new Map([...notes, ...drafts]).values()].find(note => note.title.trim().toLocaleLowerCase() === name);
+  return [...new Map([...notes, ...drafts]).values()].find(note => !trash.has(note.id) && note.title.trim().toLocaleLowerCase() === name);
 }
 
 function noteButton(note) {
@@ -153,7 +157,8 @@ function noteButton(note) {
 
 function renderLists() {
   const query = element("search").value.trim().toLocaleLowerCase();
-  const all = [...new Map([...notes, ...drafts]).values()].sort((a, b) => a.title.localeCompare(b.title, "ru"));
+  const all = [...new Map([...notes, ...drafts]).values()].filter(note => !trash.has(note.id))
+    .sort((a, b) => a.title.localeCompare(b.title, "ru"));
   element("note-list").replaceChildren(...all.filter(note =>
     (note.title + "\n" + note.body).toLocaleLowerCase().includes(query)
   ).map(noteButton));
@@ -161,7 +166,8 @@ function renderLists() {
   const inbound = all.filter(note => note.id !== activeId &&
     [...wikiTargets(note.body)].some(target => findNote(target)?.id === activeId));
   element("backlinks").replaceChildren(...inbound.map(noteButton));
-  hub.today.set({ main: notes.size ? `Заметок: ${notes.size}` : "Заметок пока нет", action: { label: "Открыть", open: "note-list" } });
+  const count = all.filter(note => notes.has(note.id)).length;
+  hub.today.set({ main: count ? `Заметок: ${count}` : "Заметок пока нет", action: { label: "Открыть", open: "note-list" } });
 }
 
 function renderOutline() {
@@ -214,7 +220,7 @@ function updateDraft(body) {
 }
 
 function renderGraph() {
-  setGraphNotes([...notes.values()]);
+  setGraphNotes([...notes.values()].filter(note => !trash.has(note.id)));
   render(h(GraphView, {
     key: graphTheme,
     workspacePath: "knowledge",
@@ -260,7 +266,7 @@ function showExternalUrl() {
 
 function openNote(id, { external = false } = {}) {
   const note = drafts.get(id) ?? notes.get(id);
-  if (!note) {
+  if (!note || trash.has(id)) {
     status.textContent = "Заметка отсутствует или ещё не синхронизировалась.";
     return;
   }
@@ -311,6 +317,57 @@ function openNote(id, { external = false } = {}) {
   updateControls();
 }
 
+function closeNote() {
+  view?.destroy();
+  view = null;
+  activeId = null;
+  if (historyDialog.open) historyDialog.close();
+  element("outline-panel").hidden = true;
+  element("note").hidden = true;
+  element("note-actions").hidden = true;
+  element("empty").hidden = !graphPanel.hidden;
+  updateControls();
+}
+
+function renderNoteIndex() {
+  renderLists();
+  if (!graphPanel.hidden) renderGraph();
+  view?.dispatch({ effects: invalidateWikiLinks.of(undefined) });
+}
+
+function receiveTrashChanges(changes, { source }) {
+  if (source !== "external") return;
+  for (const { key, value, deleted } of changes) {
+    const id = key.slice(trashPrefix.length);
+    if (deleted) trash.delete(id);
+    else if (value?.id === id && typeof value.trashedAt === "string") trash.set(id, value);
+  }
+  if (trash.has(activeId)) {
+    void persist(activeId);
+    closeNote();
+  }
+  renderNoteIndex();
+}
+
+async function trashNote() {
+  const id = activeId;
+  const note = notes.get(id);
+  if (!note || drafts.has(id) || trash.has(id)) return;
+  const marker = { id, title: note.title, trashedAt: new Date().toISOString() };
+  trash.set(id, marker);
+  closeNote();
+  renderNoteIndex();
+  try {
+    await hub.data.set(trashPrefix + id, marker);
+    HubUI.toast("Заметка перемещена в мусор", { icon: "trash-2" });
+  } catch (error) {
+    if (trash.get(id) === marker) trash.delete(id);
+    if (activeId === null && graphPanel.hidden) openNote(id);
+    renderNoteIndex();
+    showError(error);
+  }
+}
+
 function receiveChanges(changes, { source }) {
   if (source !== "external") return;
   for (const change of changes) {
@@ -334,19 +391,11 @@ function receiveChanges(changes, { source }) {
     editorStates.delete(id);
     if (id !== activeId) continue;
     if (change.deleted) {
-      view?.destroy();
-      view = null;
-      activeId = null;
-      element("outline-panel").hidden = true;
-      element("note").hidden = true;
-      element("note-actions").hidden = true;
-      element("empty").hidden = !graphPanel.hidden;
+      closeNote();
       status.textContent = "Заметка удалена.";
     } else openNote(id, { external: true });
   }
-  renderLists();
-  if (!graphPanel.hidden) renderGraph();
-  view?.dispatch({ effects: invalidateWikiLinks.of(undefined) });
+  renderNoteIndex();
 }
 
 function makeNote(titleText = "", body = "") {
@@ -421,12 +470,17 @@ async function showHistory() {
 }
 
 async function start() {
-  const keys = await hub.data.keys(prefix);
+  const [keys, trashKeys] = await Promise.all([hub.data.keys(prefix), hub.data.keys(trashPrefix)]);
   await Promise.all(keys.map(async key => {
     const note = await hub.data.get(key);
     if (note?.id && key === prefix + note.id) notes.set(note.id, note);
   }));
+  for (const key of trashKeys) {
+    const marker = hub.data.peek(key);
+    if (marker?.id && key === trashPrefix + marker.id && typeof marker.trashedAt === "string") trash.set(marker.id, marker);
+  }
   hub.data.watch(prefix, receiveChanges);
+  hub.data.watch(trashPrefix, receiveTrashChanges);
   hub.apps.onOpen(action => {
     if (action.open === "note") openNote(action.id);
   });
@@ -440,6 +494,10 @@ async function start() {
   });
   element("import-notes").addEventListener("click", () => void importNotes().catch(showError));
   element("export-note").addEventListener("click", exportNote);
+  trashButton.addEventListener("click", () => void trashNote());
+  element("open-trash").addEventListener("click", () => {
+    void hub.apps.open("nine-lists", { open: "trash" }).catch(showError);
+  });
   historyButton.addEventListener("click", () => void showHistory());
   element("history-close").addEventListener("click", () => historyDialog.close());
   element("search").addEventListener("input", renderLists);

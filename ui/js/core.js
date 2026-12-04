@@ -8,7 +8,7 @@ export const inTauri = !!(T && T.core);
 /* Данные: пространство имён ns ("hub" — сам хаб, иначе id приложения), ключ — строка с «/». */
 const tauriCore = {
   async apps() { return T.core.invoke("apps_list"); },
-  async dump(ns) { return T.core.invoke("data_dump", { ns }); },
+  async dump(ns, prefix) { return T.core.invoke("data_dump", { ns, prefix }); },
   async dumpKeys(ns, keys) { return T.core.invoke("data_dump_keys", { ns, keys }); },
   async get(ns, key) {
     const st = await T.core.invoke("data_stat", { ns, key });
@@ -162,14 +162,14 @@ const devCore = {
     }
     return out;
   },
-  async dump(ns) {
+  async dump(ns, prefix) {
     devGuard();
-    const json = {}, blobMeta = {}, pre = `${LSP}${ns}:`;
+    const json = {}, blobMeta = {}, pre = `${LSP}${ns}:`, match = prefix ? `${pre}${prefix}/` : pre;
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (k.startsWith(pre)) json[k.slice(pre.length)] = JSON.parse(localStorage.getItem(k));
+      if (k.startsWith(match)) json[k.slice(pre.length)] = JSON.parse(localStorage.getItem(k));
     }
-    for (const [k, b] of blobs) if (k.startsWith(pre)) blobMeta[k.slice(pre.length)] = { type: b.type, size: b.size };
+    for (const [k, b] of blobs) if (k.startsWith(match)) blobMeta[k.slice(pre.length)] = { type: b.type, size: b.size };
     return { json, blobs: blobMeta };
   },
   async dumpKeys(ns, keys) {

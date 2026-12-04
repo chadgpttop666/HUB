@@ -16,10 +16,13 @@
           <button id="new-note" class="icon-action" type="button" aria-label="Новая заметка" title="Новая заметка"><i data-icon="plus"></i></button>
         </div>
       </div>
-      <label class="note-search">
-        <i data-icon="search"></i>
-        <input id="search" type="search" aria-label="Поиск заметок" placeholder="Поиск заметок">
-      </label>
+      <div class="note-filters">
+        <label class="note-search">
+          <i data-icon="search"></i>
+          <input id="search" type="search" aria-label="Поиск заметок" placeholder="Поиск заметок">
+        </label>
+        <button id="open-trash" class="icon-action" type="button" aria-label="Открыть мусор" title="Открыть мусор в списках"><i data-icon="trash-2"></i></button>
+      </div>
       <nav id="note-list" aria-label="Заметки"></nav>
     </aside>
     <section class="document">
@@ -45,6 +48,7 @@
           <button id="history-button" type="button">История</button>
           <button id="export-note" type="button">Скачать Markdown</button>
           <button id="review" type="button"><i data-icon="layers"></i>В повторение</button>
+          <button id="trash-note" class="icon-action" type="button" aria-label="Переместить заметку в мусор" title="В мусор"><i data-icon="trash-2"></i></button>
         </div>
       </footer>
     </section>

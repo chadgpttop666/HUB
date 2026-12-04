@@ -11,7 +11,7 @@ const lists = {
   done: { title: "Сделано", icon: "circle-check", description: "Здесь остаются задачи, отмеченные кнопкой «Готово».", empty: "Пока нет завершённых задач" },
   notes: { title: "Заметки", icon: "notebook-pen", description: "Простой список для идей и справочных материалов.", empty: "Пока нет заметок" },
 };
-const trashList = { title: "Мусор", description: "Записи из списков и Корзины можно восстановить или удалить навсегда.", empty: "Мусор пуст" };
+const trashList = { title: "Мусор", description: "Здесь можно восстановить или удалить навсегда записи из списков, Корзины и Базы знаний.", empty: "Мусор пуст" };
 const sectionIcons = { folder: "Папка", clock: "Часы", leaf: "Лист", lightbulb: "Идея", "book-open": "Книга", tag: "Метка" };
 const sectionColors = { neutral: "Обычный", accent: "Янтарный", warning: "Жёлтый", info: "Голубой", danger: "Коралловый" };
 const sortOptions = { default: "По умолчанию", manual: "Вручную", recent: "Сначала новые", oldest: "Сначала старые", alphabet: "По алфавиту" };
@@ -25,7 +25,7 @@ const form = $("edit-form"), fields = form.elements, sectionForm = $("section-fo
 const pageSize = 100;
 let selected = "backlog", editing = null, editingSection = null, moving = [], saving = false;
 let mobileSections = false, choosing = false, localSearchOpen = false, returnQuery = "", limit = pageSize;
-let receivingTrash = 0, trashLoading = false, trashFailed = false, inboxTrash = [], loaded = false, loadFailed = false;
+let receivingTrash = 0, trashLoading = false, trashFailed = false, sharedTrash = [], loaded = false, loadFailed = false;
 let organization = { sections: [], placements: {} }, preferences = {};
 let menuAnchor = null, menuActions = [], confirmation = null, editorSnapshot = "", editorTrigger = null;
 let drag = null, dropHint = null, ignoreDragClick = false;
@@ -159,11 +159,13 @@ function menuButton(type, label) {
   return `<button class="hub-btn hub-btn--quiet hub-btn--sm hub-btn--icon lists-icon-button" type="button" data-menu="${type}" aria-label="${label}" title="${label}" aria-expanded="false">${H.icon("ellipsis")}</button>`;
 }
 
-function recordHTML(entry, searching, fromInbox = false) {
+function recordHTML(entry, searching) {
   const active = !isTrash(), files = entry.attachments || [];
+  const origin = active ? undefined : entry.trashOrigin;
+  const fromInbox = origin === "inbox";
   const title = titleOf(entry) || "Запись";
   const section = findSection(entry.list, entry.sectionId);
-  const scope = searching && active ? lists[entry.list].title : "";
+  const scope = origin === "knowledge" ? "База знаний" : searching && active ? lists[entry.list].title : "";
   const sectionLabel = section && (searching || selection() === "all") ? section.name : "";
   const scopeTag = scope ? `<span class="hub-tag lists-source">${scope}</span>` : "";
   const sectionTag = sectionLabel ? `<span class="hub-tag lists-membership" title="${esc(sectionLabel)}">${sectionIcon(section)}<span>${esc(sectionLabel)}</span></span>` : "";
@@ -175,7 +177,7 @@ function recordHTML(entry, searching, fromInbox = false) {
     ? `${searching ? actionButton("locate", "Открыть в списке", "arrow-right") : ""}${menuButton("record", "Действия записи")}`
     : `${entry.purging ? "" : `<button class="hub-btn hub-btn--quiet hub-btn--sm" type="button" data-action="restore">${H.icon("undo-2")}${fromInbox ? "Вернуть в Корзину" : "Восстановить"}</button>`}
       <button class="hub-btn hub-btn--quiet hub-btn--sm lists-purge" type="button" data-action="purge">${H.icon("trash-2")}${entry.purging ? "Завершить удаление" : "Удалить навсегда"}</button>`;
-  return `<li class="lists-record" data-id="${esc(entry.id)}"${fromInbox ? ' data-inbox="true"' : ""}${draggable ? " data-drag-record" : ""}${active ? "" : " data-trashed"}>
+  return `<li class="lists-record" data-id="${esc(entry.id)}"${fromInbox ? ' data-inbox="true"' : ""}${origin ? ` data-trash-origin="${esc(origin)}"` : ""}${draggable ? " data-drag-record" : ""}${active ? "" : " data-trashed"}>
     ${draggable ? '<span class="lists-grip" title="Перетащить запись" aria-hidden="true"></span>' : ""}
     ${selectable ? `<label class="lists-select-record"><input type="checkbox" data-select-record aria-label="Выбрать: ${esc(title)}"${checked.has(entry.id) ? " checked" : ""}></label>` : ""}
     ${completion ? '<button class="lists-complete" type="button" data-action="done" aria-label="Готово" title="Готово"><span></span></button>' : ""}
@@ -188,6 +190,7 @@ function recordHTML(entry, searching, fromInbox = false) {
 
 function matchesSearch(entry, words, includeSection = false) {
   const values = [titleOf(entry), entry.who, entry.outcome, entry.nextStep, lists[entry.list]?.title,
+    entry.trashOrigin === "knowledge" ? "База знаний" : "",
     includeSection ? findSection(entry.list, entry.sectionId)?.name : "", ...(entry.tags || []), ...(entry.attachments || []).map(file => file.name)];
   return searchMatches(normalizeSearch(values.join(" ")), words);
 }
@@ -278,7 +281,7 @@ function render() {
 
   const localMatches = localWords.length ? listEntries.filter(entry => matchesSearch(entry, localWords)) : listEntries;
   const activeSection = section === "all" ? listEntries : groups.get(section) || [];
-  const trashEntries = isTrash() ? ownTrash.concat(inboxTrash) : [];
+  const trashEntries = isTrash() ? ownTrash.concat(sharedTrash) : [];
   const unfiltered = isTrash() ? trashEntries : searching ? globalEntries : activeSection;
   const query = searching ? words : localWords;
   const rows = sorted(query.length ? unfiltered.filter(entry => matchesSearch(entry, query, searching)) : [...unfiltered],
@@ -331,7 +334,7 @@ function render() {
   $("empty-action").textContent = query.length ? "Сбросить поиск" : "Добавить запись";
   $("empty-action").dataset.action = query.length ? "clear-query" : "add";
   $("empty-action").hidden = !query.length && !canAdd;
-  $("records").innerHTML = overview ? "" : rows.slice(0, limit).map(entry => recordHTML(entry, searching, isTrash() && inboxTrash.includes(entry))).join("");
+  $("records").innerHTML = overview ? "" : rows.slice(0, limit).map(entry => recordHTML(entry, searching)).join("");
   $("more").hidden = rows.length <= limit;
   $("more").textContent = `Показать ещё ${Math.min(pageSize, Math.max(0, rows.length - limit))}`;
   $("add-row").hidden = !canAdd || !rows.length || overview || choosing;
@@ -364,7 +367,7 @@ function stopChoosing() {
 function select(id, options = {}) {
   if (id !== "trash" && !Object.hasOwn(lists, id)) return;
   if (isTrash() && id !== "trash") {
-    inboxTrash = [];
+    sharedTrash = [];
     receivingTrash++;
     trashLoading = false;
     trashFailed = false;
@@ -404,7 +407,7 @@ async function refreshTrash() {
   render();
   try {
     const next = await hub.inbox.trash.list();
-    if (request === receivingTrash && isTrash()) inboxTrash = next;
+    if (request === receivingTrash && isTrash()) sharedTrash = next;
   } catch (error) {
     if (request === receivingTrash && isTrash() && hub.visible) {
       trashFailed = true;
@@ -714,11 +717,15 @@ function trashRecord(id) {
   });
 }
 
-function restore(entry, fromInbox, button) {
+function removeSharedTrashRow(entry) {
+  sharedTrash = sharedTrash.filter(item => item.id !== entry.id || item.trashOrigin !== entry.trashOrigin);
+}
+
+function restore(entry, button) {
   void run(async () => {
-    if (fromInbox) {
-      if (!await hub.inbox.trash.restore(entry.id)) throw new Error("Запись уже перемещена");
-      inboxTrash = inboxTrash.filter(item => item.id !== entry.id);
+    if (entry.trashOrigin) {
+      if (!await hub.inbox.trash.restore(entry.id, entry.trashedAt, entry.trashOrigin)) throw new Error("Запись уже перемещена");
+      removeSharedTrashRow(entry);
       render();
     } else {
       const next = currentRecord(records.get(entry.id));
@@ -726,16 +733,20 @@ function restore(entry, fromInbox, button) {
       delete next.trashedAt;
       await save(next, { changed: true });
     }
-    H.toast(fromInbox ? "Возвращено в Корзину" : "Запись восстановлена", { icon: "undo-2" });
+    const restored = entry.trashOrigin === "knowledge" ? "Заметка возвращена в Базу знаний"
+      : entry.trashOrigin === "inbox" ? "Возвращено в Корзину" : "Запись восстановлена";
+    H.toast(restored, { icon: "undo-2" });
   }, button);
 }
 
-function purgeRecord(entry, fromInbox) {
-  const snapshot = fromInbox ? null : capture(entry.id);
-  confirmAction("Удалить запись навсегда?", "Запись и её вложения будут удалены без возможности восстановления.", "Удалить навсегда", async () => {
-    if (fromInbox) {
-      if (!await hub.inbox.trash.purge(entry.id, entry.trashedAt)) throw new Error("Запись изменилась. Открой её снова.");
-      inboxTrash = inboxTrash.filter(item => item.id !== entry.id);
+function purgeRecord(entry) {
+  const snapshot = entry.trashOrigin ? null : capture(entry.id);
+  const detail = entry.trashOrigin === "knowledge" ? "Из Базы знаний будут удалены заметка и история её версий."
+    : "Запись и её вложения будут удалены без возможности восстановления.";
+  confirmAction("Удалить запись навсегда?", detail, "Удалить навсегда", async () => {
+    if (entry.trashOrigin) {
+      if (!await hub.inbox.trash.purge(entry.id, entry.trashedAt, entry.trashOrigin)) throw new Error("Запись изменилась. Открой её снова.");
+      removeSharedTrashRow(entry);
     } else {
       requireCurrent(snapshot);
       if (!snapshot.entry.trashedAt) throw new Error("Запись уже восстановлена");
@@ -929,15 +940,16 @@ document.addEventListener("click", event => {
   if (Object.hasOwn(actions, button.dataset.action)) { actions[button.dataset.action](button); return; }
   const row = button.closest("[data-id]");
   if (!row) return;
-  const { id, inbox } = row.dataset;
-  const entry = inbox ? inboxTrash.find(item => item.id === id) : records.has(id) && currentRecord(records.get(id));
+  const { id, inbox, trashOrigin } = row.dataset;
+  const entry = trashOrigin ? sharedTrash.find(item => item.id === id && item.trashOrigin === trashOrigin)
+    : records.has(id) && currentRecord(records.get(id));
   if (!entry) return;
   if (button.dataset.file != null) void run(() => download(entry, Number(button.dataset.file), !!inbox), button);
   if (button.dataset.action === "edit") edit(entry, button);
   if (button.dataset.action === "done") complete(id, button);
   if (button.dataset.action === "locate") locate(entry);
-  if (button.dataset.action === "restore") restore(entry, !!inbox, button);
-  if (button.dataset.action === "purge") purgeRecord(entry, !!inbox);
+  if (button.dataset.action === "restore") restore(entry, button);
+  if (button.dataset.action === "purge") purgeRecord(entry);
 });
 
 for (const dialog of [$("move-dialog"), $("section-editor"), $("confirmation")]) {
@@ -1145,5 +1157,5 @@ hub.inbox.trash.watch(() => void refreshTrash());
 hub.apps.onOpen(action => { if (action.open === "trash") select("trash"); });
 hub.on("app.visibility", visible => {
   if (visible && isTrash()) void refreshTrash();
-  if (!visible && isTrash()) { inboxTrash = []; receivingTrash++; trashLoading = false; render(); }
+  if (!visible && isTrash()) { sharedTrash = []; receivingTrash++; trashLoading = false; render(); }
 });

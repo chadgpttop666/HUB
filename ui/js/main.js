@@ -1332,6 +1332,7 @@ if (inTauri) {
 core.onDataChanged(async ({ namespaces = [], keys = {} } = {}) => {
   if (!unlocked || !host) return;
   if (namespaces.includes("chronos")) host.activityChanged(keys.chronos);
+  if (namespaces.includes("knowledge")) host.knowledgeTrashChanged(keys.knowledge);
   for (const ns of namespaces) {
     if (ns === "hub") continue;
     host.statisticsChanged(ns, keys[ns]);

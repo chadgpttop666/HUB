@@ -1800,6 +1800,75 @@ await test("Корзина: перетаскивание, фото и Ctrl+Z д�
   } finally { await box.close(); }
 });
 
+await test("База знаний: общий мусор, восстановление и повтор удаления", async () => {
+  const box = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true });
+  try {
+    await box.addInitScript(password => { if (window === window.top) localStorage.setItem("hubdev-keys", password); }, PASSWORD);
+    await box.goto(URL0);
+    await box.getByText("Нажмите любую клавишу").waitFor();
+    await box.keyboard.press("Space");
+    await box.fill(".hub-lock__form input", PASSWORD);
+    await box.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("knowledge"));
+    await box.evaluate(() => window.__hubShell.openApp("knowledge"));
+    await box.waitForFunction(() => window.__hubShell.host.frames.get("knowledge")?.watching);
+    const app = box.frameLocator('iframe[data-app="knowledge"]');
+    const title = app.getByRole("textbox", { name: "Название заметки" });
+    const body = app.getByRole("textbox", { name: "Текст заметки" });
+    await app.getByRole("button", { name: "Новая заметка" }).click();
+    await title.fill("Конспект для восстановления");
+    await title.press("Enter");
+    await body.fill("Ключевой абзац");
+    await app.getByText("Сохранено", { exact: true }).waitFor();
+    const key = await box.evaluate(async () => Object.keys((await window.__hubShell.core.dump("knowledge", "notes")).json)[0]);
+    const id = key.slice("notes/".length);
+    await body.fill("Ключевой абзац и поправка");
+    await app.getByText("Сохранено", { exact: true }).waitFor();
+
+    const note = app.locator("#note-list").getByRole("button", { name: "Конспект для восстановления" });
+    const move = app.getByRole("button", { name: "Переместить заметку в мусор" });
+    const openTrash = app.getByRole("button", { name: "Открыть мусор" });
+    await move.click();
+    await note.waitFor({ state: "hidden" });
+    await openTrash.click();
+    const lists = box.frameLocator('iframe[data-app="nine-lists"]');
+    const row = lists.locator('[data-trash-origin="knowledge"]').filter({ hasText: "Конспект для восстановления" });
+    await row.getByText("База знаний", { exact: true }).waitFor();
+    await row.getByRole("button", { name: "Восстановить" }).click();
+    await row.waitFor({ state: "hidden" });
+    await box.evaluate(() => window.__hubShell.openApp("knowledge"));
+    await note.click();
+    eq(await body.innerText(), "Ключевой абзац и поправка");
+    assert(await box.evaluate(async key => (await window.__hubShell.core.get("knowledge", key))?.body, key), "восстановлена заметка с прежним ключом");
+    assert(await box.evaluate(async id => Object.keys((await window.__hubShell.core.dump("knowledge", `versions/${id}`)).json).length, id),
+      "история заметки сохранена при восстановлении");
+
+    await move.click();
+    await openTrash.click();
+    await row.getByRole("button", { name: "Удалить навсегда" }).click();
+    const confirmation = lists.getByRole("dialog", { name: "Удалить запись навсегда?" });
+    await box.evaluate(id => {
+      const { core } = window.__hubShell;
+      const original = core.remove.bind(core);
+      core.remove = async (ns, key, ...args) => {
+        if (ns === "knowledge" && key === `notes/${id}`) {
+          core.remove = original;
+          throw new Error("Пробная ошибка при удалении заметки");
+        }
+        return original(ns, key, ...args);
+      };
+    }, id);
+    await confirmation.getByRole("button", { name: "Удалить навсегда" }).click();
+    await confirmation.getByText("Пробная ошибка при удалении заметки").waitFor();
+    await confirmation.getByRole("button", { name: "Отмена" }).click();
+    await row.getByRole("button", { name: "Завершить удаление" }).click();
+    await confirmation.getByRole("button", { name: "Удалить навсегда" }).click();
+    await row.waitFor({ state: "hidden" });
+    eq(await box.evaluate(async () => Object.keys((await window.__hubShell.core.dump("knowledge")).json)
+      .filter(key => /^(notes|trash|versions)\//.test(key))), [],
+      "заметка, отметка мусора и история удалены");
+  } finally { await box.close(); }
+});
+
 await test("9 списков: направления разбора, календарь, сделано и восстановление мусора на телефоне", async () => {
   const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, deviceScaleFactor: 1 });
   try {

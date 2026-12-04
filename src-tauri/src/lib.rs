@@ -40,8 +40,11 @@ struct Paths {
 /* ───────── данные ───────── */
 
 #[tauri::command]
-async fn data_dump(store: State<'_, Store>, ns: String) -> Result<Dump, String> {
-    store.dump(&ns)
+async fn data_dump(store: State<'_, Store>, ns: String, prefix: Option<String>) -> Result<Dump, String> {
+    match prefix {
+        Some(prefix) => store.dump_prefix(&ns, &prefix),
+        None => store.dump(&ns),
+    }
 }
 
 #[tauri::command]

@@ -6,6 +6,7 @@
 import { core } from "./core.js";
 import { affectsStatistics, readChronosActivity, statisticsDiary, statisticsReport } from "./statistics-data.js";
 import { calendarAction, reminderAction, confirmAppAlarm, checkedFiles, pickFiles } from "./app-api.js";
+import { listKnowledgeTrash, changeKnowledgeTrash } from "./knowledge-trash.js";
 
 const SANDBOX = "allow-scripts allow-downloads allow-modals";
 const randomToken = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
@@ -224,6 +225,10 @@ export class AppHost {
   broadcastShortcuts() { const keys = this.getShortcuts(); for (const id of this.frames.keys()) this.post(id, "app.shortcuts", keys); }
   trashChanged() {
     if (this.active === "nine-lists" && this.apps.get("nine-lists")?.source === "builtin") this.post("nine-lists", "inbox.trash-changed");
+  }
+
+  knowledgeTrashChanged(keys) {
+    if (!keys?.length || keys.some(key => key.startsWith("trash/"))) this.trashChanged();
   }
 
   activityChanged(keys) {
@@ -446,6 +451,7 @@ export class AppHost {
             if (saved && typeof saved === "object") revisions.set(key, saved);
             if (m.method === "data.set") f.keys.add(key); else f.keys.delete(key);
             if (id === "chronos" && this.apps.get(id)?.source === "builtin") this.activityChanged([key]);
+            if (id === "knowledge" && this.apps.get(id)?.source === "builtin") this.knowledgeTrashChanged([key]);
             this.statisticsChanged(id, [key]);
           });
           try { await job; reply(true); }
@@ -468,8 +474,24 @@ export class AppHost {
         case "inbox.trash.file": {
           if (id !== "nine-lists" || this.apps.get(id)?.source !== "builtin") throw new Error("Доступно встроенным «9 спискам»");
           active();
-          if (m.method === "inbox.trash.list") reply(this.state.trashItems);
-          else if (m.method === "inbox.trash.restore") reply(await this.state.setTrashed(String(p.id), false));
+          if (m.method === "inbox.trash.list") {
+            const knowledge = this.apps.get("knowledge")?.source === "builtin" ? await listKnowledgeTrash() : [];
+            active();
+            reply([...this.state.trashItems.map(entry => ({ ...entry, trashOrigin: "inbox" })), ...knowledge]);
+          } else if (p.origin === "knowledge" && (m.method === "inbox.trash.restore" || m.method === "inbox.trash.purge")) {
+            if (this.apps.get("knowledge")?.source !== "builtin") throw new Error("База знаний недоступна");
+            const keys = new Set();
+            try {
+              reply(await this.enqueue(f, () => changeKnowledgeTrash({
+                id: p.id, trashedAt: p.trashedAt, purge: m.method === "inbox.trash.purge", active, changed: keys,
+              })));
+            } finally {
+              if (keys.size) {
+                void this.refreshData("knowledge", [...keys]);
+                this.trashChanged();
+              }
+            }
+          } else if (m.method === "inbox.trash.restore") reply(await this.state.setTrashed(String(p.id), false));
           else if (m.method === "inbox.trash.purge") reply(await this.state.purgeTrashItem(String(p.id), String(p.trashedAt)));
           else {
             const item = this.state.trashItems.find(entry => entry.id === p.id && !entry.purging);
