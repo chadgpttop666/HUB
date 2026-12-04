@@ -687,6 +687,7 @@ await test("окно 540×360 сохраняет кнопки Windows и обн�
           if (command === "hub_info") return { version: "0.1.8", updatesSupported: true, updateMode: "windows" };
           if (command === "data_dump") return { json: { settings: { name: "Тест" } }, blobs: {} };
           if (command === "apps_list") return [];
+          if (command === "open_data_dir") { window.__openedData = true; return; }
           if (command === "sync_status") return { configured: false };
           if (command === "update_check" || command === "update_install") {
             window.__updates.push(command);
@@ -706,6 +707,8 @@ await test("окно 540×360 сохраняет кнопки Windows и обн�
     await password.fill("пароль хаба");
     await password.press("Enter");
     await native.locator('#navbar [data-go="settings"]').click();
+    await native.locator("#settings-data").getByRole("button", { name: "Открыть папку" }).click();
+    assert(await native.evaluate(() => window.__openedData), "узкое окно Windows сохраняет открытие папки данных");
     await native.getByRole("button", { name: "Обновить Хаб" }).click();
     await native.getByText("Устанавливаем обновление. Хаб откроется снова.", { exact: true }).waitFor();
     eq(await native.evaluate(() => window.__updates), ["update_check", "update_install"], "одно нажатие проверяет версию и запускает обновление");
@@ -763,7 +766,16 @@ await test("настройки Android видны при скрытых пане
     await native.setViewportSize({ width: 740, height: 342 });
     assert(await checkLayout(), "в альбомной ориентации у Android остаётся мобильная раскладка");
     await native.setViewportSize({ width: 390, height: 740 });
-    await native.locator("#appbar-sync").getByText("Ошибка синхр.").click();
+    const data = native.locator("#settings-data");
+    await data.getByText("0.1.8", { exact: true }).waitFor();
+    eq(await data.getByRole("button", { name: "Открыть папку" }).count(), 0);
+    eq(await data.locator("[data-info=dataDir], [data-info=appsDir]").count(), 0);
+    await data.getByRole("button", { name: "К настройкам синхронизации" }).click();
+    await native.waitForFunction(() => {
+      const area = document.querySelector("#settings").getBoundingClientRect();
+      const section = document.querySelector("#sync").getBoundingClientRect();
+      return section.top >= area.top - 2 && section.top < area.top + 60;
+    });
     const state = native.locator("#sync-state");
     assert((await state.innerText()).includes("Доступ к Google Drive отозван"), "показана причина из ядра");
     await native.evaluate(() => window.__syncTest.status({

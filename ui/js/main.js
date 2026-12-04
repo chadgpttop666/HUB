@@ -929,6 +929,7 @@ function openLayoutEditor() {
 
 function renderSettings() {
   const el = $("#settings");
+  const mobileData = inTauri && platform === "phone";
   const syncPanel = $("#settings-sync");
   const keepConnection = !syncStatus.configured && !!syncPanel?.querySelector("#gc-id");
   const cur = selectedTheme();
@@ -995,14 +996,18 @@ function renderSettings() {
       <p class="hub-hint" style="margin-top:var(--space-3)">${platform === "phone" ? "Приложения ставятся на ПК и приезжают сюда с синхронизацией." : "Перетащите папку или ZIP в «Настройки», чтобы установить приложение."}</p>
     </section>
     <section class="shell-section" id="settings-pc" hidden></section>
-    <section class="shell-section"><h2 class="hub-section-title">Данные</h2>
+    <section class="shell-section" id="settings-data"><h2 class="hub-section-title">Данные</h2>
       <dl class="shell-kv">
-        <dt>Папка данных</dt><dd data-info="dataDir">—</dd>
-        <dt>Папка приложений</dt><dd data-info="appsDir">—</dd>
+        ${mobileData ? "" : `<dt>Папка данных</dt><dd data-info="dataDir">—</dd>
+        <dt>Папка приложений</dt><dd data-info="appsDir">—</dd>`}
         <dt>Версия хаба</dt><dd data-info="version">—</dd>
       </dl>
-      <p class="hub-hint" style="margin-top:var(--space-3)">Каждая запись — отдельный файл, зашифрованный ключом данных. Ключ открывается паролем или ключом восстановления.</p>
-      ${inTauri ? `<div class="hub-btn-row" style="margin-top:var(--space-4)"><button class="hub-btn" type="button" data-act="open-data"><i data-icon="folder"></i>Открыть папку</button></div>` : ""}
+      <p class="hub-hint" style="margin-top:var(--space-3)">${mobileData
+        ? "Записи зашифрованы и хранятся во внутреннем хранилище приложения. Для переноса на другое устройство используйте синхронизацию Google Drive."
+        : "Каждая запись — отдельный файл, зашифрованный ключом данных. Ключ открывается паролем или ключом восстановления."}</p>
+      ${inTauri ? `<div class="hub-btn-row" style="margin-top:var(--space-4)">${mobileData
+        ? '<button class="hub-btn" type="button" data-go="sync"><i data-icon="cloud"></i>К настройкам синхронизации</button>'
+        : '<button class="hub-btn" type="button" data-act="open-data"><i data-icon="folder"></i>Открыть папку</button>'}</div>` : ""}
     </section>
     <section class="shell-section" id="settings-updates" hidden></section>
     ${inTauri && platform !== "phone" ? `<section class="shell-section" id="settings-devtools">

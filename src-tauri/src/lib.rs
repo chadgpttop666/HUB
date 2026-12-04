@@ -463,6 +463,7 @@ fn open_devtools(window: WebviewWindow) {
     }
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 fn open_data_dir(paths: State<'_, Paths>) -> Result<(), String> {
     let dir = paths.data.parent().unwrap_or(&paths.data).to_path_buf();
@@ -645,6 +646,7 @@ pub fn run() {
             updates::update_install,
             #[cfg(desktop)]
             open_devtools,
+            #[cfg(desktop)]
             open_data_dir,
             notify,
             reminders::calendar_permissions,
