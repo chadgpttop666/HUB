@@ -609,12 +609,15 @@ function saveDB(parts = Object.keys(KEYS)) {
     return false;
   }
 }
+const knowledgeId = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
+
 function fixRecord(r) {
   return {
     id: r.id || uid(), title: r.title || "Без названия", aliases: r.aliases || [], authors: r.authors || [],
     schools: r.schools || [], disciplines: r.disciplines || [], topics: r.topics || [],
     links: Object.assign({ response: "", conflicts: "", confuse: "" }, r.links || {}),
     body: r.body || "", retention: r.retention || null,
+    ...(knowledgeId(r.knowledgeNoteId) ? { knowledgeNoteId: r.knowledgeNoteId } : {}),
     ...(Array.isArray(r.attachments) && r.attachments.length ? { attachments: r.attachments } : {}),
     questions: (r.questions || []).map(fixQuestion),
     created: r.created || todayISO(), updated: r.updated || r.created || todayISO(), snooze: r.snooze || null,
@@ -2029,7 +2032,7 @@ function sessionHTML() {
     <div class="prog-label">${i + 1} из ${n}${q.s == null ? " · новый вопрос" : ""}</div>
     <div class="q-card">
       <div class="q-text">${esc(q.q)}</div>
-      ${ans}${actions}
+      ${ans}${session.revealed ? knowledgeSource(r) : ""}${actions}
     </div>
     <div class="keys">Ctrl+Z — отменить последний ответ · Esc — выйти</div>`;
 }
@@ -2056,20 +2059,28 @@ function summaryHTML(r) {
       <div class="grades">
         <button class="btn btn-primary" data-sess-close="1">К списку</button>
         <button class="btn btn-outline btn-sm" data-open="${r.id}">Открыть запись</button>
+        ${knowledgeSource(r)}
       </div></div>
     ${failed.length ? `<div class="section-title">Разбор <span class="hint" style="font-size:13px">не вспомнил: ${failed.length}</span></div>
       <div class="card">${fails}</div>` : ""}
     <div class="keys">Ctrl+Z — отменить последний ответ</div>`;
 }
+function knowledgeSource(r) {
+  return r.knowledgeNoteId && typeof hub !== "undefined" ? `<button class="btn btn-ghost btn-sm" data-knowledge-note="${esc(r.knowledgeNoteId)}">Открыть источник</button>` : "";
+}
 // место конспекта, откуда берётся ответ
 function fragHTML(r, q) {
+  const source = knowledgeSource(r);
   const f = fragmentFor(r, q);
-  if (!f) return hasNotes(r.body) ? `<div class="frag"><button class="btn btn-ghost btn-sm" data-open="${r.id}">Открыть конспект целиком</button></div>` : "";
+  if (!f) {
+    if (source) return `<div class="frag">${source}</div>`;
+    return hasNotes(r.body) ? `<div class="frag"><button class="btn btn-ghost btn-sm" data-open="${r.id}">Открыть конспект целиком</button></div>` : "";
+  }
   const other = f.recId !== r.id && rec(f.recId);
   return `<div class="frag">
       <div class="frag-src">${f.guessed ? "Похоже, отсюда" : "Из конспекта"}${other ? ` «${esc(other.title)}»` : ""}</div>
       <div class="md">${f.html}</div>
-      <button class="btn btn-ghost btn-sm" data-open-hl="${f.recId}" data-hl="${esc(JSON.stringify(f.hl))}">Открыть в конспекте</button></div>`;
+      <button class="btn btn-ghost btn-sm" data-open-hl="${f.recId}" data-hl="${esc(JSON.stringify(f.hl))}">Открыть в конспекте</button>${source}</div>`;
 }
 function reveal() { if (session && !session.done) { planTick(); session.revealed = true; render(); } }
 function answer(ok) {
@@ -2635,7 +2646,7 @@ async function resolveDisciplines(discs) {
   return { keep: uniq(keep), asTopics };
 }
 // сохранение записи: вопросы, имена, темы — с вопросами там, где есть сомнение
-async function commitRecord(target, d) {
+async function commitRecord(target, d, sourceNote) {
   const merged = mergeQuestions(target ? target.questions : [], d.questions, db.meta.settings.matchThreshold);
   if (merged.removed.length) {
     const n = merged.removed.length;
@@ -2658,6 +2669,7 @@ async function commitRecord(target, d) {
   const newRet = retentionOf(r);
   if (oldRet != null && oldRet !== newRet)
     for (const q of r.questions) if (q.s != null) q.due = addDays(q.last, intervalDays(q.s, newRet));
+  if (knowledgeId(sourceNote)) r.knowledgeNoteId = sourceNote;
   if (!target) db.records.push(r);
   saveDB();
   return r;
@@ -2718,7 +2730,7 @@ function recordHTML(r) {
       <div class="rec-title">${esc(r.title)}${r.aliases.length ? `<details class="alias"><summary title="Другие названия">▾</summary> ${esc(r.aliases.join(", "))}</details>` : ""}</div>
       ${fields.length ? `<div class="fields">${fields.map(([k, v]) => `<span class="k">${k}</span><span>${v}</span>`).join("")}</div>` : ""}
       ${tags ? `<div style="margin-top:10px">${tags}</div>` : ""}
-      <div style="margin-top:12px">${status}</div>
+      <div style="margin-top:12px">${status} ${knowledgeSource(r)}</div>
       ${kr ? `<div class="lead">${mdInline(kr, { hints: r.id })}</div>` : ""}
       ${hasNotes(body) ? `<div class="md" style="margin-top:8px">${mdRender(body, { hints: r.id })}</div>`
         : (kr ? "" : `<div class="meta" style="margin-top:14px">Конспекта пока нет. Нажми «Править», чтобы его написать.</div>`)}
@@ -2793,10 +2805,10 @@ const EDIT = {
   school: { get: school, ser: serializeSchool, fresh: () => `# \nсинонимы:\nконфликтует с:\n---\n${SCHOOL_TEMPLATE}`,
             hint: "синонимы; каждый конфликт — своей строкой «конфликтует с: [[Школа]] — в чём спор»" },
 };
-function openEditor(kind, id, focusText) {
+function openEditor(kind, id, focusText, sourceNote) {
   const ent = id && EDIT[kind].get(id);
-  const text = ent ? EDIT[kind].ser(ent) : EDIT[kind].fresh();
-  editor = { kind, id: ent ? ent.id : null, text, original: text, error: null, focusText: focusText || null };
+  const text = ent ? EDIT[kind].ser(ent) : sourceNote ? "# \n---\n\n## Вопросы\n" : EDIT[kind].fresh();
+  editor = { kind, id: ent ? ent.id : null, text, original: text, error: null, focusText: focusText || null, sourceNote };
   activeTab = "base";
   render(); window.scrollTo(0, 0);
 }
@@ -2873,7 +2885,7 @@ async function saveRecordEditor() {
   editor.error = null;
   const d = res.data;
   let target = editor.id && rec(editor.id);
-  if (!target) {
+  if (!target && !editor.sourceNote) {
     const { exact, similar } = recordMatch(d.title);
     const twin = exact || similar;
     if (twin) {
@@ -2884,7 +2896,7 @@ async function saveRecordEditor() {
       if (v === "upd") target = twin;
     }
   }
-  return commitRecord(target || null, d);
+  return commitRecord(target || null, d, editor.sourceNote);
 }
 // имя совпало с другим теоретиком или школой — предложить объединить
 async function maybeMerge(kind, ent, name, aliases) {
@@ -4436,6 +4448,16 @@ if (window.hub) {
     if (statisticsScreen === "planner" && hub.visible) void loadPlanHistory("refresh");
   });
   hub.apps?.onOpen(a => {
+    if (a.open === "knowledge-question" && a.sourceApp === "knowledge" && knowledgeId(a.id)) {
+      const open = () => {
+        setStatisticsScreen("");
+        clearSearch(); session = null;
+        const linked = db.records.find(record => record.knowledgeNoteId === a.id);
+        openEditor("rec", linked?.id, null, a.id);
+      };
+      if (editor) cancelEditor(open); else open();
+      return;
+    }
     if (["planner", "review", "diary-settings"].includes(a.open)) {
       if (a.open === "planner" && typeof a.date === "string" && a.date <= todayISO()) {
         planSel = a.date === todayISO() ? null : a.date;
@@ -4453,6 +4475,12 @@ if (window.hub) {
   });
 
   document.addEventListener("click", async e => {
+    const source = e.target.closest("[data-knowledge-note]");
+    if (source) {
+      try { await hub.apps.open("knowledge", { open: "note", id: source.dataset.knowledgeNote }); }
+      catch (error) { toast(error.message); }
+      return;
+    }
     const button = e.target.closest("[data-record-file]");
     const current = navTop();
     const file = button && current.kind === "rec" && rec(current.id)?.attachments?.[Number(button.dataset.recordFile)];

@@ -17,7 +17,7 @@ use std::path::{Component, Path};
 use crate::store::{valid_ns, Store};
 use crate::safe_files::{bounded_read, open};
 
-pub const BUILTIN_IDS: &[&str] = &["repetition", "calendar", "chronos", "statistics", "nine-lists"];
+pub const BUILTIN_IDS: &[&str] = &["repetition", "calendar", "chronos", "statistics", "nine-lists", "knowledge"];
 pub const MAX_TOTAL: u64 = 64 * 1024 * 1024;
 pub const MAX_FILES: usize = 3000;
 const MAX_DEPTH: usize = 12;

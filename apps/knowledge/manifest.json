@@ -1,0 +1,19 @@
+{
+  "id": "knowledge",
+  "name": "База знаний",
+  "version": "0.1.0",
+  "description": "Заметки HUB с Markdown-редактором Aquilum 0.2.4",
+  "icon": "book-open",
+  "entry": "index.html",
+  "actions": [
+    "note"
+  ],
+  "permissions": {
+    "network": [],
+    "files": true,
+    "openApps": [
+      "repetition"
+    ]
+  },
+  "card": true
+}

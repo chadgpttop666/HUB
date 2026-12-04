@@ -7,8 +7,20 @@
   "entry": "index.html",
   "card": true,
   "accepts": [
-    { "type": "text", "label": "Заготовка теории", "files": true }
+    {
+      "type": "text",
+      "label": "Заготовка теории",
+      "files": true
+    }
   ],
-  "actions": ["record"],
-  "permissions": { "network": [] }
+  "actions": [
+    "record",
+    "knowledge-question"
+  ],
+  "permissions": {
+    "network": [],
+    "openApps": [
+      "knowledge"
+    ]
+  }
 }
