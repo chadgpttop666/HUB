@@ -376,14 +376,14 @@ function render() {
   $("empty-action").textContent = query.length ? "Сбросить поиск" : "Добавить запись";
   $("empty-action").dataset.action = query.length ? "clear-query" : "add";
   $("empty-action").hidden = !query.length && !canAdd;
-  $("records").innerHTML = overview ? "" : rows.slice(0, limit).map(entry => recordHTML(entry, searching)).join("");
+  $("records").innerHTML = overview || projectWorkspace ? "" : rows.slice(0, limit).map(entry => recordHTML(entry, searching)).join("");
   $("more").hidden = rows.length <= limit;
   $("more").textContent = `Показать ещё ${Math.min(pageSize, Math.max(0, rows.length - limit))}`;
   $("add-row").hidden = !canAdd || !rows.length || overview || choosing;
   $("list-title").closest("header").hidden = projectWorkspace;
   if (projectWorkspace) $("local-search-box").hidden = true;
   $("project-workspace-return").hidden = selected !== "projects" || !manageProjectList || searching;
-  projects.render(sorted([...listEntries], sortingFor(selected)), projectWorkspace);
+  projects.render(projectWorkspace ? sorted([...listEntries], sortingFor(selected)) : [], projectWorkspace);
 
   if (focus?.isConnected) return;
   if (focusedRow) focusRecord(focusedRow.dataset.id, focus.dataset.action || "edit");
