@@ -1,0 +1,93 @@
+name: Хаб — публикация готовых установщиков
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Тег черновика релиза (vX.Y.Z)
+        required: true
+        type: string
+      windows_run:
+        description: Номер запуска со сборкой Windows
+        required: true
+        type: string
+      android_run:
+        description: Номер запуска со сборкой Android
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency: recover-release-${{ inputs.tag }}
+
+jobs:
+  publish:
+    if: github.ref_name == github.event.repository.default_branch
+    name: Проверка и публикация установщиков
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ inputs.tag }}
+      WINDOWS_RUN: ${{ inputs.windows_run }}
+      ANDROID_RUN: ${{ inputs.android_run }}
+    steps:
+      - name: Проверка тега, черновика и запусков
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$WINDOWS_RUN" =~ ^[0-9]+$ && "$ANDROID_RUN" =~ ^[0-9]+$ ]]
+          tag_sha=$(gh api "repos/$GH_REPO/commits/$RELEASE_TAG" --jq .sha)
+          gh release view "$RELEASE_TAG" --json isDraft | jq -e '.isDraft'
+
+          check_build() {
+            local run_id=$1 job_name=$2 run attempt
+            run=$(gh api "repos/$GH_REPO/actions/runs/$run_id")
+            jq -e --arg sha "$tag_sha" '
+              .path == ".github/workflows/build.yml" and .head_sha == $sha and
+              (.event == "push" or .event == "workflow_dispatch") and .status == "completed"
+            ' <<< "$run"
+            attempt=$(jq -r '.run_attempt' <<< "$run")
+            gh api "repos/$GH_REPO/actions/runs/$run_id/attempts/$attempt/jobs" |
+              jq -e --arg name "$job_name" 'any(.jobs[]; .name == $name and .conclusion == "success")'
+          }
+
+          check_build "$WINDOWS_RUN" 'Установщик для Windows'
+          check_build "$ANDROID_RUN" 'APK для Android'
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: hub-windows
+          path: windows
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.windows_run }}
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: hub-android
+          path: android
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.android_run }}
+
+      - name: Загрузка файлов и публикация
+        run: |
+          version=${RELEASE_TAG#v}
+          mkdir release
+          mv windows/*-setup.exe "release/Hub-$version-windows-x64-setup.exe"
+          mv android/Hub.apk "release/Hub-$version-android-arm64.apk"
+
+          release_id=$(gh release view "$RELEASE_TAG" --json apiUrl --jq '.apiUrl | split("/") | last')
+          release=$(gh api "repos/$GH_REPO/releases/$release_id")
+          jq -e --arg tag "$RELEASE_TAG" '.draft and .tag_name == $tag' <<< "$release"
+          for installer in release/*; do
+            name=${installer##*/}
+            existing=$(jq -r --arg name "$name" '.assets[] | select(.name == $name) | .digest // "missing"' <<< "$release")
+            if [[ -z "$existing" ]]; then
+              gh release upload "$RELEASE_TAG" "$installer"
+            else
+              read -r hash _ < <(sha256sum "$installer")
+              [[ "$existing" == "sha256:$hash" ]]
+            fi
+          done
+          gh release edit "$RELEASE_TAG" --draft=false --latest=false
