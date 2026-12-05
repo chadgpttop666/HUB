@@ -2,7 +2,7 @@ name: Хаб — проверка и сборка
 
 on:
   push:
-    branches: [main, claude/jolly-cannon-rqlv03]
+    branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
