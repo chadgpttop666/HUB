@@ -54,6 +54,15 @@ async fn data_dump_keys(store: State<'_, Store>, ns: String, keys: Vec<String>) 
 }
 
 #[tauri::command]
+async fn knowledge_note_metadata(window: WebviewWindow) -> Result<serde_json::Map<String, Value>, String> {
+    trusted_shell(&window)?;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Store>().json_fields("knowledge", "notes", &["id", "vaultId", "folderId"])
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn data_get(window: WebviewWindow, store: State<'_, Store>, ns: String, key: String) -> Result<Option<Value>, String> {
     if window.label() != "main" && !(window.label() == "chronos-popup" && ns == "hub"
         && (key == "settings" || key.strip_prefix("themes/").is_some_and(store::valid_ns))) {
@@ -621,6 +630,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             data_dump,
             data_dump_keys,
+            knowledge_note_metadata,
             data_get,
             data_stat,
             data_preview,

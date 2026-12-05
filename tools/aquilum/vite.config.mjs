@@ -33,5 +33,5 @@ export default defineConfig({
       },
     },
   ],
-  build: { modulePreload: false, rollupOptions: { output: { inlineDynamicImports: true } } },
+  build: { modulePreload: false },
 });

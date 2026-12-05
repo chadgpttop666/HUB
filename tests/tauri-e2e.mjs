@@ -94,6 +94,18 @@ try {
     assert(existsSync(join(W, "drive", "keys.json")), "keys.json на «Drive»");
   });
 
+  await test("ПК: карточка Базы знаний готова до открытия нативного iframe", async () => {
+    await pc.until(async () => window.__hubShell.state.cards.knowledge?.main === "Заметок пока нет",
+      10000, "карточка Базы знаний из хранилища");
+    assert(await pc.js(async () => !window.__hubShell.host.frames.has("knowledge")), "iframe ещё не создан");
+    await pc.js(async () => { window.__hubShell.openApp("knowledge"); return true; });
+    await pc.until(async () => {
+      const frame = window.__hubShell.host.frames.get("knowledge");
+      return frame?.ticket && frame.watching;
+    }, 10000, "База знаний открылась через нативный протокол");
+    await pc.js(async () => { window.__hubShell.go("today"); return true; });
+  });
+
   await test("ПК: мысль в корзину уходит на «Drive» зашифрованной", async () => {
     const t0 = await pc.js(async () => { window.__hubShell.state.add("мысль с ПК для телефона"); return Date.now(); });
     await pc.until(async t0 => { const s = await window.__hubShell.core.syncStatus(); return s.lastSync > t0 + 500 && s.state === "idle"; }, 40000, "синхронизация после правки", t0)

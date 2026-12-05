@@ -1911,6 +1911,81 @@ await test("Корзина: перетаскивание, фото и Ctrl+Z д�
   } finally { await box.close(); }
 });
 
+await test("База знаний загружается по запросу и принимает заметки без открытого окна", async () => {
+  const box = await browser.newPage({ viewport: { width: 1200, height: 850 } });
+  try {
+    let appRequests = 0;
+    box.on("request", request => { if (new URL(request.url()).pathname.startsWith("/hubapp/knowledge/")) appRequests++; });
+    await box.addInitScript(() => {
+      if (window !== window.top) return;
+      localStorage.setItem("hubdev-keys", "test-device-entry");
+      localStorage.setItem("hubdev-device-entry", "test-device-entry");
+      for (const [id, title] of [["a", "Математика"], ["b", "Геометрия"]]) {
+        localStorage.setItem(`hubdev:knowledge:notes/${id}`, JSON.stringify({
+          id, title, body: "# Введение", createdAt: 1790000000000, updatedAt: 1790000000000,
+        }));
+      }
+    });
+    await box.goto(URL0);
+    const card = box.locator('[data-card="knowledge"]');
+    await card.getByText("Заметок: 2", { exact: true }).waitFor();
+    eq(appRequests, 0, "карточка готова без загрузки iframe");
+    const delivery = await box.evaluate(async () => {
+      const { state, host } = window.__hubShell;
+      const target = host.targets().find(target => target.appId === "knowledge");
+      return host.transfer(state.add("Заметка из Корзины"), target);
+    });
+    await card.getByText("Заметок: 3", { exact: true }).waitFor();
+    eq(appRequests, 0, "доставка не открывает Базу знаний");
+    assert(await box.evaluate(delivery => window.__hubShell.host.undoTransfer(delivery), delivery));
+    await card.getByText("Заметок: 2", { exact: true }).waitFor();
+
+    await box.evaluate(() => window.__hubShell.openApp("knowledge", { open: "note", id: "a" }, "app.open"));
+    const app = box.frameLocator('iframe[data-app="knowledge"]');
+    const title = app.getByRole("textbox", { name: "Название заметки" });
+    await title.waitFor();
+    await app.locator('[data-note="b"]').evaluate(row => { row.referenceForTest = true; });
+    await title.fill("Арифметика");
+    eq(await app.locator("#note-list [data-note]").allTextContents(), ["Арифметика", "Геометрия"]);
+    await app.getByRole("textbox", { name: "Текст заметки" }).fill("# Новый заголовок");
+    await app.getByText("Сохранено", { exact: true }).waitFor();
+    assert(await app.locator('[data-note="b"]').evaluate(row => row.referenceForTest), "чужая строка пережила правку и сохранение");
+    await Promise.all([
+      box.waitForResponse(response => /\/assets\/GraphView-.*\.js$/.test(response.url()) && response.ok()),
+      app.locator("#graph-toggle").click(),
+    ]);
+    await app.locator("#graph:not([hidden])").waitFor();
+  } finally { await box.close(); }
+});
+
+await test("Частичное обновление оболочки применяет выбранные ключи и удаления", async () => {
+  const box = await browser.newPage();
+  try {
+    await box.addInitScript(() => {
+      if (window !== window.top) return;
+      localStorage.setItem("hubdev-keys", "test-device-entry");
+      localStorage.setItem("hubdev-device-entry", "test-device-entry");
+    });
+    await box.goto(URL0);
+    await box.locator("#screen-today:not([hidden])").waitFor();
+    const result = await box.evaluate(async () => {
+      const { core, state } = window.__hubShell;
+      const kept = state.add("Остаётся на устройстве");
+      const removed = state.add("Удалено на другом устройстве");
+      await state.saveItem(kept);
+      await state.saveItem(removed);
+      await core.remove("hub", `inbox/${removed.id}`);
+      await core.set("hub", "settings", { name: "Новое имя" });
+      await core.set("hub", "conflicts/received", { ns: "repetition", key: "card", basis: { pc: 1 } });
+      await state.loadChanges(["settings", `inbox/${removed.id}`, "conflicts/received"], () => true);
+      return { item: state.items.map(item => item.id), kept: kept.id, name: state.settings.name, conflicts: state.conflicts.map(c => c.id) };
+    });
+    eq(result.item, [result.kept]);
+    eq(result.name, "Новое имя");
+    eq(result.conflicts, ["received"]);
+  } finally { await box.close(); }
+});
+
 await test("База знаний: история из меню, вложения и общий мусор", async () => {
   const box = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true });
   try {

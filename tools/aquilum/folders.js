@@ -193,6 +193,28 @@ export function folderActions(folder) {
   ];
 }
 
+const treeOrder = (a, b) => (a.name || a.title || "").localeCompare(b.name || b.title || "", "ru", { numeric: true });
+
+export function reorderTreeNote(note, getNote, label) {
+  const row = tree.querySelector(`[data-note="${CSS.escape(note.id)}"]`);
+  if (!row) return;
+  row.querySelector("span").textContent = label;
+  let before = row;
+  for (let sibling = row.previousElementSibling; sibling?.dataset.noteGroup === row.dataset.noteGroup; sibling = sibling.previousElementSibling) {
+    const other = getNote(sibling.dataset.note);
+    if (!other || treeOrder(other, note) <= 0) break;
+    before = sibling;
+  }
+  if (before !== row) { before.before(row); return; }
+  let after = row;
+  for (let sibling = row.nextElementSibling; sibling?.dataset.noteGroup === row.dataset.noteGroup; sibling = sibling.nextElementSibling) {
+    const other = getNote(sibling.dataset.note);
+    if (!other || treeOrder(other, note) >= 0) break;
+    after = sibling;
+  }
+  if (after !== row) after.after(row);
+}
+
 export function renderTree(notes, files, search) {
   const oldInput = tree.querySelector(".tree-edit input");
   if (editing && oldInput && document.activeElement === oldInput) {
@@ -224,10 +246,9 @@ export function renderTree(notes, files, search) {
   for (const note of hits) add(byFolder, parentOf(note.folderId), note);
   for (const file of matchingFiles) add(fileRows, parentOf(noteById.get(file.noteId).folderId), file);
   const seen = new Set();
-  const order = (a, b) => (a.name || a.title || "").localeCompare(b.name || b.title || "", "ru", { numeric: true });
   const fragment = document.createDocumentFragment();
   const renderFolders = (items, depth) => {
-    for (const folder of [...items].sort(order)) {
+    for (const folder of [...items].sort(treeOrder)) {
       if (seen.has(folder.id)) continue;
       seen.add(folder.id);
       if (editing?.id === folder.id) fragment.append(inlineEditor(editing, depth));
@@ -259,8 +280,12 @@ export function renderTree(notes, files, search) {
   const renderChildren = (parent, depth) => {
     if (editing?.create && editing.parent === parent) fragment.append(inlineEditor(editing, depth));
     renderFolders(byParent.get(parent) || [], depth);
-    for (const note of [...(byFolder.get(parent) || [])].sort(order)) fragment.append(api.noteRow(note, depth));
-    for (const file of [...(fileRows.get(parent) || [])].sort(order)) fragment.append(api.fileRow(file, depth));
+    for (const note of [...(byFolder.get(parent) || [])].sort(treeOrder)) {
+      const row = api.noteRow(note, depth);
+      row.dataset.noteGroup = parent || "";
+      fragment.append(row);
+    }
+    for (const file of [...(fileRows.get(parent) || [])].sort(treeOrder)) fragment.append(api.fileRow(file, depth));
   };
   renderChildren(null, 0);
   if (!fragment.childNodes.length && search) {

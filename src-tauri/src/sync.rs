@@ -234,9 +234,9 @@ fn crypt(path: &str) -> String {
 }
 
 /// Отметить изменения, накопленные хранилищем: они уйдут в журнал.
-pub fn absorb(store: &Store, st: &mut State) -> Result<bool, String> {
+pub fn absorb(store: &Store, st: &mut State) -> Result<BTreeSet<String>, String> {
     let _g = store.mutation_guard();
-    let mut conflicts_changed = false;
+    let mut conflicts_changed = BTreeSet::new();
     // Старые версии отправляли вычисляемые карточки «Сегодня». Оставляем локальный
     // кэш доступным, а уже подготовленные операции исключаем из обмена.
     st.dirty.retain(|id, _| { let (ns, key) = split_id(id); !local_only(ns, key) });
@@ -258,7 +258,9 @@ pub fn absorb(store: &Store, st: &mut State) -> Result<bool, String> {
         } else {
             let (op, _) = Op::read(store, &change.ns, &change.key, revision)?;
             let heads = add_head(old, op);
-            conflicts_changed |= update_conflict(store, &id, &heads, st.branches.contains_key(&id))?;
+            if update_conflict(store, &id, &heads, st.branches.contains_key(&id))? {
+                conflicts_changed.insert(conflict_key(&id));
+            }
             save_heads(store, st, &id, heads);
         }
         st.dirty.insert(id, change.ts);
@@ -332,7 +334,11 @@ pub fn exchange(
     report: &mut Report,
     mut progress: impl FnMut(ExchangeStep, &State) -> Result<(), SyncError>,
 ) -> Result<(), SyncError> {
-    if absorb(store, st).map_err(SyncError::msg)? { report.changed.insert("hub".into()); }
+    let conflicts = absorb(store, st).map_err(SyncError::msg)?;
+    if !conflicts.is_empty() {
+        report.changed.insert("hub".into());
+        report.changed_keys.entry("hub".into()).or_default().extend(conflicts);
+    }
     // Сначала публикуем свои версии, даже если после чтения они станут конфликтными.
     let send_error = if !st.dirty.is_empty() {
         progress(ExchangeStep::Sending, st)?;
@@ -381,50 +387,110 @@ impl SyncError {
     }
 }
 
+const SEGMENTS_PER_FETCH: usize = 16;
+const SEGMENT_FETCH_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+struct PendingSegment<'a> {
+    dev: &'a str,
+    seq: u64,
+    size: u64,
+}
+
+impl PendingSegment<'_> {
+    fn path(&self) -> String { format!("changes-{}/{:08}.json", self.dev, self.seq) }
+
+    fn matches(&self, segment: &Segment) -> bool {
+        segment.v == 1 && segment.dev == self.dev && segment.seq == self.seq
+    }
+
+    fn read(&self, r: &Rclone) -> Result<Segment, SyncError> {
+        let output = r.run(&["cat", &crypt(&format!("hub/{}", self.path()))], None);
+        if !output.ok { return Err(SyncError::from_output(&output)); }
+        serde_json::from_slice(&output.stdout).ok().filter(|segment| self.matches(segment))
+            .ok_or_else(|| SyncError::msg(format!("Журнал {}/{} не читается", self.dev, self.seq)))
+    }
+}
+
+fn fetch_segments<'a>(r: &Rclone, batch: &[PendingSegment<'a>], deferred: &BTreeSet<&str>) -> BTreeMap<(&'a str, u64), Segment> {
+    let requested: Vec<_> = batch.iter().filter(|entry| !deferred.contains(entry.dev)).collect();
+    if requested.len() <= 1 { return BTreeMap::new(); }
+    let paths = requested.iter().map(|entry| entry.path() + "\n").collect::<String>();
+    let output = r.run(&["cat", "--files-from-raw", "-", "--no-traverse", &crypt("hub/")], Some(paths.as_bytes()));
+    if !output.ok { return BTreeMap::new(); }
+    // rclone склеивает JSON-документы, а порядок файлов в выводе может отличаться от списка.
+    let mut result = BTreeMap::new();
+    for segment in serde_json::Deserializer::from_slice(&output.stdout).into_iter::<Segment>() {
+        let Ok(segment) = segment else { return BTreeMap::new() };
+        let Some(entry) = requested.iter().find(|entry| entry.matches(&segment)) else { return BTreeMap::new() };
+        if result.insert((entry.dev, entry.seq), segment).is_some() { return BTreeMap::new(); }
+    }
+    if result.len() == requested.len() { result } else { BTreeMap::new() }
+}
+
 fn pull(store: &Store, r: &Rclone, st: &mut State, rep: &mut Report) -> Result<(), SyncError> {
-    let o = r.run(&["lsf", "--recursive", "--files-only", "--include", "/changes-*/*.json", &crypt("hub/")], None);
+    let root = crypt("hub/");
+    let mut args = vec!["lsf", "--recursive", "--files-only", "--format", "sp"];
+    let exclude_own = format!("- /changes-{}/**", st.device);
+    if crate::store::valid_ns(&st.device) { args.extend(["--filter", &exclude_own]); }
+    args.extend(["--filter", "+ /changes-*/*.json", "--filter", "- /**", &root]);
+    let o = r.run(&args, None);
     if !o.ok {
         return if o.not_found() { Ok(()) } else { Err(SyncError::from_output(&o)) };
     }
-    let listing = o.text();
-    let mut segments: Vec<(&str, u64)> = listing.lines().filter_map(|line| {
-        let (dir, file) = line.split_once('/')?;
-        let device = dir.strip_prefix("changes-")?;
+    let listing = String::from_utf8_lossy(&o.stdout);
+    let mut segments: Vec<_> = listing.lines().filter_map(|line| {
+        let (size, path) = line.split_once(';')?;
+        let (dir, file) = path.split_once('/')?;
+        let dev = dir.strip_prefix("changes-")?;
         let seq = file.strip_suffix(".json")?.parse().ok()?;
-        (device != st.device && seq > st.seen.get(device).copied().unwrap_or(0)).then_some((device, seq))
+        if dev == st.device || seq <= st.seen.get(dev).copied().unwrap_or(0) || !crate::store::valid_ns(dev) {
+            return None;
+        }
+        Some(PendingSegment { dev, seq, size: size.parse().unwrap_or(SEGMENT_FETCH_BYTES) })
     }).collect();
-    segments.sort_unstable();
-    segments.dedup();
+    segments.sort_unstable_by_key(|entry| (entry.dev, entry.seq));
+    segments.dedup_by_key(|entry| (entry.dev, entry.seq));
     let mut deferred = BTreeSet::new();
     let mut first_error = None;
-    for (dev, seq) in segments {
-        if deferred.contains(dev) { continue; }
-        let o = r.run(&["cat", &crypt(&format!("hub/changes-{dev}/{seq:08}.json"))], None);
-        let segment: Result<Segment, _> = if o.ok {
-            serde_json::from_slice(&o.stdout).map_err(|e| SyncError::msg(format!("Журнал {dev}/{seq} не читается: {e}")))
-        } else { Err(SyncError::from_output(&o)) };
-        let seg = match segment {
-            Ok(seg) => seg,
-            Err(error) => {
-                deferred.insert(dev);
-                first_error.get_or_insert(error);
-                continue;
-            }
-        };
-        let mut complete = true;
-        for op in seg.ops {
-            match apply(store, r, st, op, rep) {
-                Ok(true) => {}
-                Ok(false) => complete = false,
+    let mut remaining = segments.as_slice();
+    while !remaining.is_empty() {
+        let mut bytes = 0u64;
+        let count = remaining.iter().take(SEGMENTS_PER_FETCH).take_while(|entry| {
+            bytes = bytes.saturating_add(entry.size);
+            bytes <= SEGMENT_FETCH_BYTES
+        }).count().max(1);
+        let (batch, rest) = remaining.split_at(count);
+        remaining = rest;
+        let mut prefetched = fetch_segments(r, batch, &deferred);
+        for entry in batch {
+            let PendingSegment { dev, seq, .. } = *entry;
+            if deferred.contains(dev) { continue; }
+            // Повреждённая или неполная пачка не мешает применить журналы остальных устройств.
+            let segment = prefetched.remove(&(dev, seq)).map_or_else(|| entry.read(r), Ok);
+            let seg = match segment {
+                Ok(seg) => seg,
                 Err(error) => {
-                    complete = false;
+                    deferred.insert(dev);
                     first_error.get_or_insert(error);
+                    continue;
+                }
+            };
+            let mut complete = true;
+            for op in seg.ops {
+                match apply(store, r, st, op, rep) {
+                    Ok(true) => {}
+                    Ok(false) => complete = false,
+                    Err(error) => {
+                        complete = false;
+                        first_error.get_or_insert(error);
+                    }
                 }
             }
+            // Перечитаем неполный сегмент. Уже применённые версии распознаются по ревизии.
+            if complete { st.seen.insert(dev.into(), seq); }
+            else { deferred.insert(dev); }
         }
-        // Перечитаем неполный сегмент. Уже применённые версии распознаются по ревизии.
-        if complete { st.seen.insert(dev.into(), seq); }
-        else { deferred.insert(dev); }
     }
     first_error.map_or(Ok(()), Err)
 }
@@ -965,6 +1031,35 @@ mod tests {
         assert!(!phone.st.seen.contains_key("bad"));
         assert_eq!(phone.st.seen["pc"], 1);
         assert_eq!(phone.store.get_json("hub", "inbox/new").unwrap(), Some(json!("мысль с ПК")));
+    }
+
+    #[test]
+    fn fetches_multiple_journals_at_once_and_applies_them_in_order() {
+        let drive = tempfile::tempdir().unwrap();
+        let key = DataKey::random();
+        let Some(r) = rc(drive.path(), &key) else { return };
+        let mut pc = dev("pc", &key);
+        for value in [1, 2] {
+            pc.store.set_json("hub", "inbox/update", &json!(value)).unwrap();
+            sync_hub(&pc.store, &r, &mut pc.st).unwrap();
+        }
+        let mut tablet = dev("tablet", &key);
+        tablet.store.set_json("hub", "inbox/other", &json!(3)).unwrap();
+        sync_hub(&tablet.store, &r, &mut tablet.st).unwrap();
+        let requested = [
+            PendingSegment { dev: "tablet", seq: 1, size: 0 },
+            PendingSegment { dev: "pc", seq: 2, size: 0 },
+            PendingSegment { dev: "pc", seq: 1, size: 0 },
+        ];
+        let batch = fetch_segments(&r, &requested, &BTreeSet::new());
+        assert_eq!(batch.keys().copied().collect::<Vec<_>>(), [("pc", 1), ("pc", 2), ("tablet", 1)]);
+        let mut phone = dev("phone", &key);
+        assert_eq!(sync_hub(&phone.store, &r, &mut phone.st).unwrap().applied, 3);
+        assert_eq!(phone.store.get_json("hub", "inbox/update").unwrap(), Some(json!(2)));
+        assert_eq!(phone.store.get_json("hub", "inbox/other").unwrap(), Some(json!(3)));
+        assert_eq!(phone.st.seen["pc"], 2);
+        assert_eq!(phone.st.seen["tablet"], 1);
+        assert_eq!(sync_hub(&phone.store, &r, &mut phone.st).unwrap().applied, 0);
     }
 
     #[test]

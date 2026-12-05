@@ -89,6 +89,7 @@ function currentTheme() {
   return themeAt(selectedTheme(), savedThemeSchedule());
 }
 let unlocked = false;
+let hubDataQueue = { tail: Promise.resolve() };
 const customPhotos = new Map();   // id своей темы → blob: URL её фото
 async function loadCustomPhotos() {
   for (const t of state.themes || []) {
@@ -1291,11 +1292,11 @@ function installCtx() {
   };
 }
 /* список приложений поменялся: установка, удаление, синхронизация с другого устройства */
-async function reloadApps(updatedId) {
+async function reloadApps(updatedId, active = () => unlocked) {
   if (!host) return;
   let list = [];
   try { list = await core.apps(); } catch (e) { console.error(e); return; }
-  if (!unlocked) return;
+  if (!active()) return;
   const ids = new Set(list.map(a => a.id));
   for (const id of host.frames.keys()) if (!ids.has(id)) host.remove(id);
   const changed = list.filter(a => {
@@ -1306,7 +1307,7 @@ async function reloadApps(updatedId) {
   host.setApps(list);
   if (changed.some(app => app.id === "chronos")) host.activityChanged();
   for (const a of changed) host.reload(a.id);
-  for (const a of host.list()) if (a.manifest.card || (a.manifest.accepts || []).length) host.ensure(a.id);
+  host.startBackgroundApps();
   host.flushAll();
   if (view.name === "app" && !host.apps.has(view.app)) go("today");
   else if (view.name === "today") renderToday();
@@ -1381,6 +1382,7 @@ async function lockNow() {
   if (!unlocked || locking || passwordOptional) return;
   locking = true;
   unlocked = false;
+  hubDataQueue = { tail: Promise.resolve() };
   lastMove?.close?.();
   lastMove = null;
   lastAdded = null;
@@ -1433,10 +1435,10 @@ if (inTauri) {
   window.addEventListener("focus", reportActivity);
   window.addEventListener("online", reportActivity);
 }
-core.onDataChanged(async ({ namespaces = [], keys = {} } = {}) => {
+core.onDataChanged(({ namespaces = [], keys = {} } = {}) => {
   if (!unlocked || !host) return;
   if (namespaces.includes("chronos")) host.activityChanged(keys.chronos);
-  if (namespaces.includes("knowledge")) host.knowledgeTrashChanged(keys.knowledge);
+  if (namespaces.includes("knowledge")) host.knowledgeChanged(keys.knowledge);
   if (namespaces.includes("nine-lists")) host.migrateNotes(() => unlocked);
   for (const ns of namespaces) {
     if (ns === "hub") continue;
@@ -1447,22 +1449,46 @@ core.onDataChanged(async ({ namespaces = [], keys = {} } = {}) => {
     void host.refreshData(ns, keys[ns]);
     if (shown && !watching) toast(`Пришли изменения с другого устройства — «${host.name(ns)}» обновлено`, { icon: "refresh-cw" });
   }
-  if (namespaces.includes("hub") && (!keys.hub?.length || keys.hub.some(key => !key.startsWith("app-reminders/")))) {
-    await state.load();
-    host.statisticsChanged("hub", keys.hub);
-    await loadCustomPhotos();
-    applyTheme();
-    await reloadApps();
-    if (view.name === "today") renderToday();
-    else if (view.name === "triage" && !tri.busy && !tri.menu) renderTriage();
-    renderRail(); renderSyncPills();
-    if (!keys.hub?.length || keys.hub.some(key => key.startsWith("inbox/"))) {
-      host.trashChanged();
-      host.projectInboxChanged();
-    }
-    host.flushAll();
-  }
+  if (!namespaces.includes("hub")) return;
+  const queue = hubDataQueue;
+  const active = () => unlocked && queue === hubDataQueue;
+  queue.tail = queue.tail.then(() => refreshHubData(keys.hub, active)).catch(console.error);
 });
+
+async function refreshHubData(keys, active) {
+  if (!active()) return;
+  const full = !keys?.length || keys.some(key => key === "inbox" || key === "deliveries");
+  const touched = pattern => full || keys.some(key => pattern.test(key));
+  if (!full && keys.every(key => key.startsWith("app-reminders/"))) return;
+  if (full) await state.load(active);
+  else await state.loadChanges(keys, active);
+  if (!active()) return;
+  host.statisticsChanged("hub", keys);
+  if (touched(/^themes\//)) {
+    for (const key of keys || []) {
+      const id = /^themes\/([^/]+)(?:\/photo)?$/.exec(key)?.[1];
+      if (!customPhotos.has(id)) continue;
+      URL.revokeObjectURL(customPhotos.get(id));
+      customPhotos.delete(id);
+    }
+    await loadCustomPhotos();
+    if (!active()) return;
+  }
+  if (touched(/^(?:settings(?:-local)?$|themes\/)/)) applyTheme();
+  if (touched(/^apps\//)) {
+    await reloadApps(undefined, active);
+    if (!active()) return;
+  } else if (view.name === "settings") renderSettings();
+  if (view.name === "today") renderToday();
+  else if (view.name === "triage" && !tri.busy && !tri.menu) renderTriage();
+  else if (view.name === "apps") renderApps();
+  renderNavbar(); renderRail(); renderSyncPills();
+  if (touched(/^inbox\//)) {
+    host.trashChanged();
+    host.projectInboxChanged();
+  }
+  if (touched(/^(inbox|deliveries)\//)) host.flushAll();
+}
 
 /* ───────── запуск ───────── */
 let platform = "pc", wired = false;
@@ -1576,8 +1602,7 @@ async function enterHub() {
   host.apps.clear();
   try { host.setApps(await core.apps()); }
   catch (e) { console.error(e); toast(`Список приложений не прочитался: ${e.message || e}`, { tone: "danger", icon: "circle-alert" }); }
-  // приложения с карточкой на «Сегодня» и получатели корзины запускаются сразу, в фоне
-  for (const a of host.list()) if (a.manifest.card || (a.manifest.accepts || []).length) host.ensure(a.id);
+  host.startBackgroundApps();
   host.flushAll();
   host.migrateNotes(() => unlocked);
   if (!wired) {
@@ -1591,6 +1616,7 @@ async function enterHub() {
   phoneCapture();
   document.querySelector(".hub-backdrop").setAttribute("data-scene", "open");
   go("today");
+  host.refreshKnowledgeCard();
   widgetsReady = true;
   void openFromWidget();
 }

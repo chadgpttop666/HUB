@@ -10,6 +10,7 @@ const tauriCore = {
   async apps() { return T.core.invoke("apps_list"); },
   async dump(ns, prefix) { return T.core.invoke("data_dump", { ns, prefix }); },
   async dumpKeys(ns, keys) { return T.core.invoke("data_dump_keys", { ns, keys }); },
+  async knowledgeNoteMetadata() { return T.core.invoke("knowledge_note_metadata"); },
   async get(ns, key) {
     const st = await T.core.invoke("data_stat", { ns, key });
     if (!st) return undefined;
@@ -181,6 +182,12 @@ const devCore = {
       else if (value !== undefined) json[key] = value;
     }
     return { json, blobs: blobMeta };
+  },
+  async knowledgeNoteMetadata() {
+    const { json } = await this.dump("knowledge", "notes");
+    return Object.fromEntries(Object.entries(json).map(([key, note]) => [key, {
+      id: note?.id, vaultId: note?.vaultId, folderId: note?.folderId,
+    }]));
   },
   async get(ns, key) {
     devGuard();

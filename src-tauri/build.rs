@@ -3,6 +3,7 @@ fn main() {
     let permissions = tauri_build::AppManifest::new().commands(&[
         "data_dump",
         "data_dump_keys",
+        "knowledge_note_metadata",
         "data_get",
         "data_stat",
         "data_preview",

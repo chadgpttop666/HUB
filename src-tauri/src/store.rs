@@ -503,15 +503,19 @@ impl Store {
 
     /// Все данные пространства: JSON-значения целиком, у Blob — только тип и размер.
     pub fn dump(&self, ns: &str) -> Result<Dump, String> {
-        self.dump_dir(ns, None)
+        self.dump_dir(ns, None, None)
     }
 
     /// Ключи под конкретным префиксом. Планировщик не читает всю корзину и настройки.
     pub fn dump_prefix(&self, ns: &str, prefix: &str) -> Result<Dump, String> {
-        self.dump_dir(ns, Some(prefix))
+        self.dump_dir(ns, Some(prefix), None)
     }
 
-    fn dump_dir(&self, ns: &str, prefix: Option<&str>) -> Result<Dump, String> {
+    pub fn json_fields(&self, ns: &str, prefix: &str, fields: &[&str]) -> Result<Map<String, Value>, String> {
+        Ok(self.dump_dir(ns, Some(prefix), Some(fields))?.json)
+    }
+
+    fn dump_dir(&self, ns: &str, prefix: Option<&str>, fields: Option<&[&str]>) -> Result<Dump, String> {
         let _mutation = self.mutation_guard();
         let key = self.data_key()?;
         let (dir, mut parts) = match prefix {
@@ -520,11 +524,18 @@ impl Store {
         };
         let mut out = Dump::default();
         let _g = self.guard();
-        if dir.exists() { walk(&dir, ns, &mut parts, &mut out, &key)?; }
-        if let Some(revisions) = self.revisions.lock().unwrap_or_else(|e| e.into_inner()).namespaces.get(ns) {
-            let prefix = prefix.map(|p| format!("{p}/"));
-            out.basis = revisions.iter().filter(|(key, _)| prefix.as_ref().is_none_or(|p| key.starts_with(p)))
-                .map(|(key, rev)| (key.clone(), rev.clock())).collect();
+        if dir.exists() { walk(&dir, ns, &mut parts, &mut out, &key, fields)?; }
+        if fields.is_none() {
+            if let Some(revisions) = self.revisions.lock().unwrap_or_else(|e| e.into_inner()).namespaces.get(ns) {
+                let with_clock = |(key, rev): (&String, &Revision)| (key.clone(), rev.clock());
+                out.basis = if let Some(prefix) = prefix {
+                    let prefix = format!("{prefix}/");
+                    revisions.range(prefix.clone()..).take_while(|(key, _)| key.starts_with(&prefix))
+                        .map(with_clock).collect()
+                } else {
+                    revisions.iter().map(with_clock).collect()
+                };
+            }
         }
         Ok(out)
     }
@@ -656,7 +667,7 @@ fn blob_meta(base: &Path, ns: &str, key: &str, dkey: &DataKey) -> Result<Option<
     Ok(Some(BlobMeta { size, mime }))
 }
 
-fn walk(dir: &Path, ns: &str, prefix: &mut Vec<String>, out: &mut Dump, dkey: &DataKey) -> Result<(), String> {
+fn walk(dir: &Path, ns: &str, prefix: &mut Vec<String>, out: &mut Dump, dkey: &DataKey, fields: Option<&[&str]>) -> Result<(), String> {
     let mut entries: Vec<_> = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?.flatten().collect();
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
@@ -669,14 +680,14 @@ fn walk(dir: &Path, ns: &str, prefix: &mut Vec<String>, out: &mut Dump, dkey: &D
         if ft.is_dir() {
             if let Some(seg) = decode_segment(&name) {
                 prefix.push(seg);
-                walk(&path, ns, prefix, out, dkey)?;
+                walk(&path, ns, prefix, out, dkey, fields)?;
                 prefix.pop();
             }
             continue;
         }
         let (stem, kind) = if let Some(s) = name.strip_suffix(".json") {
             (s, "json")
-        } else if let Some(s) = name.strip_suffix(".bin") {
+        } else if let Some(s) = name.strip_suffix(".bin").filter(|_| fields.is_none()) {
             (s, "bin")
         } else {
             continue; // .type, .tmp и чужие файлы
@@ -687,7 +698,11 @@ fn walk(dir: &Path, ns: &str, prefix: &mut Vec<String>, out: &mut Dump, dkey: &D
         if kind == "json" {
             let bytes = fs::read(&path).map_err(|e| e.to_string())?;
             let plain = crypto::open_record(dkey, &record_context(ns, &key, "json"), &bytes)?;
-            let value = serde_json::from_slice::<Value>(&plain).map_err(|e| e.to_string())?;
+            let mut value = serde_json::from_slice::<Value>(&plain).map_err(|e| e.to_string())?;
+            if let Some(fields) = fields {
+                let Some(object) = value.as_object_mut() else { continue };
+                object.retain(|name, _| fields.contains(&name.as_str()));
+            }
             out.json.insert(key, value);
         } else if let Some(meta) = blob_meta(&path.with_extension(""), ns, &key, dkey)? {
             out.blobs.insert(key, serde_json::json!({ "type": meta.mime, "size": meta.size }));
@@ -754,6 +769,18 @@ mod tests {
         assert!(dump.basis.contains_key("records/removed"));
         assert!(!dump.basis.contains_key("missing"));
         assert_eq!(s.dump_prefix("app", "records").unwrap().basis, dump.basis);
+    }
+
+    #[test]
+    fn note_metadata_reads_only_selected_json_fields() {
+        let (_d, s) = store();
+        s.set_json("knowledge", "notes/first", &json!({"id":"first", "folderId":"work", "body":"full note"})).unwrap();
+        s.set_json("knowledge", "notes/malformed", &json!("not a note")).unwrap();
+        s.set_blob("knowledge", "notes/file", "text/plain", b"file").unwrap();
+        s.set_json("knowledge", "versions/first", &json!({"id":"first"})).unwrap();
+        let metadata = s.json_fields("knowledge", "notes", &["id", "folderId"]).unwrap();
+        assert_eq!(metadata.len(), 1);
+        assert_eq!(metadata["notes/first"], json!({"id":"first", "folderId":"work"}));
     }
 
     #[test]

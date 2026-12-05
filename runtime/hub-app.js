@@ -30,8 +30,16 @@ document.addEventListener("contextmenu", event => event.preventDefault());
   }
   function send(method, params) { host.postMessage({ __hub: 1, session: session, method: method, params: params || {} }, "*"); }
 
-  var listeners = {};
-  function on(event, fn) { (listeners[event] = listeners[event] || []).push(fn); return function () { off(event, fn); }; }
+  var listeners = {}, pendingOpen;
+  function on(event, fn) {
+    (listeners[event] = listeners[event] || []).push(fn);
+    if (event === "app.open" && pendingOpen) {
+      var opening = pendingOpen;
+      pendingOpen = null;
+      queueMicrotask(function () { emit("app.open", opening.payload); });
+    }
+    return function () { off(event, fn); };
+  }
   function off(event, fn) { var l = listeners[event]; if (l) listeners[event] = l.filter(function (f) { return f !== fn; }); }
   function emit(event, payload) {
     (listeners[event] || []).slice().forEach(function (fn) {
@@ -56,6 +64,7 @@ document.addEventListener("contextmenu", event => event.preventDefault());
     else if (m.event === "theme") applyTheme(m.payload);
     else if (m.event === "inbox.items") receiveItems(m.payload || []);
     else if (m.event === "today.action") emit("today.action", m.payload || {});
+    else if (m.event === "app.open" && !(listeners["app.open"] || []).length) pendingOpen = m;
     else if (m.event) emit(m.event, m.payload);
   });
 

@@ -24,6 +24,19 @@ export const tagsOf = text => [...new Set((String(text).match(/(^|\s)#([\p{L}\p{
 export const isCardConflict = c => c.ns === "hub" && c.key.startsWith("cards/");
 const attachmentKey = (id, index) => `inbox-files/${id}/${index}`;
 export const inboxMetricPrefix = "inbox-metrics/";
+const singleTheme = key => /^themes\/[^/]+$/.test(key);
+const shellRecord = key => ["settings", "settings-local"].includes(key) || singleTheme(key)
+  || /^(inbox|deliveries|inbox-metrics|cards|conflicts|sync-folders)\//.test(key);
+
+function mergeRecords(entries, prefix, changes, from = (_, value) => value) {
+  const updated = new Map(entries.map(entry => [prefix + entry.id, entry]));
+  for (const [key, value] of changes) {
+    if (!key.startsWith(prefix)) continue;
+    if (value) updated.set(key, from(key.slice(prefix.length), value));
+    else updated.delete(key);
+  }
+  return [...updated.values()];
+}
 
 function makeItem(text, { tags = [], source = null } = {}) {
   text = String(text || "").trim().slice(0, 4000);
@@ -51,8 +64,9 @@ export class HubState extends EventTarget {
     this.themes = [];                // свои темы (themes/<id>)
     this.onError = null;
   }
-  async load() {
+  async load(active = () => true) {
     const { json, basis } = await core.dump(NS);
+    if (!active()) return;
     this.revisions = new Map(Object.entries(basis || {}));
     this.items = []; this.trashItems = []; this.deliveries = []; this.cards = {}; this.conflicts = []; this.folders = []; this.themes = [];
     this.inboxMetrics.clear();
@@ -79,13 +93,72 @@ export class HubState extends EventTarget {
     for (const [old, prefix, list] of [["inbox", "inbox/", this.items], ["deliveries", "deliveries/", this.deliveries]]) {
       if (!Array.isArray(json[old])) continue;
       for (const x of json[old]) if (x?.id && !Object.hasOwn(json, prefix + x.id) && !list.some(y => y.id === x.id)) {
+        if (!active()) return;
         (old === "inbox" && x.trashedAt ? this.trashItems : list).push(x);
         await core.set(NS, prefix + x.id, x);
       }
+      if (!active()) return;
       await core.remove(NS, old);
     }
     for (const id of this.resolved.keys()) if (!json[`conflicts/${id}`]) this.resolved.delete(id);
     this.conflicts.sort((a, b) => (b.at || 0) - (a.at || 0));
+  }
+
+  async loadChanges(keys, active) {
+    const records = [...new Set(keys)].filter(shellRecord);
+    await Promise.all(records.map(key => queues.get(key)));
+    if (!active()) return;
+    const writes = new Map(records.map(key => [key, queues.get(key)]));
+    const changes = new Map();
+    for (let i = 0; i < records.length; i += 256) {
+      const batch = records.slice(i, i + 256);
+      const { json, basis } = await core.dumpKeys(NS, batch);
+      if (!active()) return;
+      for (const key of batch) {
+        if (queues.get(key) !== writes.get(key)) continue;
+        changes.set(key, { value: Object.hasOwn(json, key) ? json[key] : undefined,
+          revision: Object.hasOwn(basis || {}, key) ? basis[key] : undefined });
+      }
+    }
+    for (const [key, { value, revision }] of changes) {
+      if (queues.get(key) !== writes.get(key)) { changes.delete(key); continue; }
+      if (revision) this.revisions.set(key, revision);
+      else this.revisions.delete(key);
+      changes.set(key, value);
+    }
+    const touches = prefix => [...changes.keys()].some(key => key.startsWith(prefix));
+    if (touches("inbox/")) {
+      const inbox = mergeRecords([...this.items, ...this.trashItems], "inbox/", changes);
+      this.items = inbox.filter(item => !item.trashedAt);
+      this.trashItems = inbox.filter(item => item.trashedAt);
+    }
+    if (touches("deliveries/")) this.deliveries = mergeRecords(this.deliveries, "deliveries/", changes);
+    if (touches("sync-folders/")) this.folders = mergeRecords(this.folders, "sync-folders/", changes);
+    const themes = new Map([...changes].filter(([key]) => singleTheme(key)));
+    if (themes.size) this.themes = mergeRecords(this.themes, "themes/", themes, (id, value) => ({ ...value, id, custom: true }));
+    for (const [key, value] of changes) {
+      if (key.startsWith(inboxMetricPrefix)) {
+        if (value) this.inboxMetrics.set(key, value);
+        else this.inboxMetrics.delete(key);
+      } else if (key.startsWith("cards/")) {
+        if (value) this.cards[key.slice(6)] = value;
+        else delete this.cards[key.slice(6)];
+      }
+    }
+    if (touches("conflicts/")) {
+      const conflicts = new Map();
+      for (const [key, value] of changes) {
+        if (!key.startsWith("conflicts/")) continue;
+        const id = key.slice(10);
+        if (value && this.resolved.get(id) === JSON.stringify(value.basis) && this.resolved.has(id)) continue;
+        this.resolved.delete(id);
+        conflicts.set(key, value);
+      }
+      this.conflicts = mergeRecords(this.conflicts, "conflicts/", conflicts, (id, value) => Object.assign({ id }, value))
+        .sort((a, b) => (b.at || 0) - (a.at || 0));
+    }
+    if (changes.has("settings")) this.settings = Object.assign({ theme: "forest" }, changes.get("settings"));
+    if (changes.has("settings-local")) this.local = Object.assign({ autolock: 15 }, changes.get("settings-local"));
   }
   changed(what) { this.dispatchEvent(new CustomEvent("change", { detail: what })); }
   get unresolvedCount() { return this.conflicts.filter(c => !isCardConflict(c)).length; }

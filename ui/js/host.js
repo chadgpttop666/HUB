@@ -7,7 +7,7 @@ import { core } from "./core.js";
 import { affectsStatistics, readChronosActivity, statisticsDiary, statisticsReport } from "./statistics-data.js";
 import { calendarAction, reminderAction, confirmAppAlarm, checkedFiles, pickFiles } from "./app-api.js";
 import { listKnowledgeTrash, changeKnowledgeTrash } from "./knowledge-trash.js";
-import { migrateListNotes, receiveKnowledgeDelivery, undoKnowledgeDelivery } from "./knowledge-import.js";
+import { knowledgeCard, migrateListNotes, receiveKnowledgeDelivery, undoKnowledgeDelivery } from "./knowledge-import.js";
 
 const SANDBOX = "allow-scripts allow-downloads allow-modals";
 const randomToken = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
@@ -61,7 +61,7 @@ export class AppHost {
     this.onOpenApp = onOpenApp;
     this.apps = new Map();     // id → { id, manifest, source }
     this.frames = new Map();   // id → { iframe, loaded, inboxReady, sent:Set, queue:Promise }
-    this.timers = new Map();
+    this.knowledgeDeliveries = { sent: new Set() };
     this.retracting = new Set();
     this.active = null;
     window.addEventListener("message", e => this.onMessage(e));
@@ -72,6 +72,13 @@ export class AppHost {
   }
   list() { return [...this.apps.values()]; }
   name(id) { const a = this.apps.get(id); return a ? a.manifest.name || id : id; }
+
+  startBackgroundApps() {
+    for (const app of this.list()) {
+      if (app.id === "knowledge" && app.source === "builtin") continue;
+      if (app.manifest.card || app.manifest.accepts?.length) this.ensure(app.id);
+    }
+  }
 
   /* все «куда перенести» из манифестов: [{ appId, type, label, name, icon }] */
   targets() {
@@ -183,14 +190,17 @@ export class AppHost {
     if (f?.ticket) void core.appDocumentClose(f.ticket).catch(() => {});
     if (f) f.iframe.remove();
     this.frames.delete(id);
-    clearTimeout(this.timers.get(id));
-    this.timers.delete(id);
+    clearTimeout(f?.deliveryTimer);
     if (this.active === id) this.active = null;
   }
 
   /* замок: страницы приложений держат расшифрованные данные в памяти — убрать их целиком */
   reset() {
     for (const id of this.frames.keys()) this.remove(id);
+    clearTimeout(this.knowledgeDeliveries.deliveryTimer);
+    this.knowledgeDeliveries = { sent: new Set() };
+    clearTimeout(this.knowledgeCardTimer);
+    this.knowledgeCardRequest = null;
   }
   visible(id) { const f = this.frames.get(id); return !!(f && !f.iframe.hidden); }
 
@@ -230,8 +240,25 @@ export class AppHost {
     if (this.active === "nine-lists" && this.apps.get("nine-lists")?.source === "builtin") this.post("nine-lists", "inbox.trash-changed");
   }
 
-  knowledgeTrashChanged(keys) {
+  knowledgeChanged(keys) {
     if (!keys?.length || keys.some(key => key.startsWith("trash/"))) this.trashChanged();
+    if (!keys?.length || keys.some(key => /^(notes|folders|vaults|trash)\//.test(key))) this.refreshKnowledgeCard();
+  }
+
+  refreshKnowledgeCard() {
+    if (this.apps.get("knowledge")?.source !== "builtin" || this.frames.has("knowledge")) return;
+    clearTimeout(this.knowledgeCardTimer);
+    const request = this.knowledgeCardRequest = Symbol();
+    this.knowledgeCardTimer = setTimeout(async () => {
+      if (this.frames.has("knowledge")) return;
+      try {
+        const card = sanitizeCard(await knowledgeCard());
+        if (this.knowledgeCardRequest === request && !this.frames.has("knowledge") &&
+            this.state.cards.knowledge?.main !== card.main) this.state.setCard("knowledge", card);
+      } catch (error) {
+        if (this.knowledgeCardRequest === request) console.warn("Карточка Базы знаний не обновилась", error);
+      }
+    }, 75);
   }
 
   projectInboxChanged() {
@@ -294,49 +321,72 @@ export class AppHost {
   }
 
   /* доставки в приложения */
+  isKnowledgeDelivery(delivery) {
+    return delivery.type === "notes" && this.apps.get("knowledge")?.source === "builtin" &&
+      ["knowledge", "nine-lists"].includes(delivery.appId) && this.apps.get(delivery.appId)?.source === "builtin";
+  }
+
   async flushDeliveries(id) {
-    const f = this.frames.get(id);
-    clearTimeout(this.timers.get(id));
-    const now = Date.now();
-    const mine = this.state.deliveries.filter(d => d.appId === id);
-    if (!mine.length) return;
-    if (!f) { this.ensure(id); return; }
-    const managed = d => this.apps.get("knowledge")?.source === "builtin" && d.type === "notes" &&
-      (d.appId === "knowledge" || d.appId === "nine-lists" && this.apps.get(id)?.source === "builtin");
-    if (!f.loaded || (!f.inboxReady && !mine.some(managed)) || f.hydrating) return;
+    const jobs = [];
+    if (["knowledge", "nine-lists"].includes(id)) {
+      const queue = this.knowledgeDeliveries;
+      const current = () => this.knowledgeDeliveries === queue;
+      jobs.push(this.flushDeliveryQueue(queue, current, d => this.isKnowledgeDelivery(d), async (d, files) => {
+        const active = () => { if (!current()) throw new Error("Сеанс доставки завершён"); };
+        const changed = await receiveKnowledgeDelivery(d, files, active);
+        active();
+        await this.state.acceptDelivery({ ...d, appId: "knowledge" });
+        queue.sent.delete(d.id);
+        if (!current()) return;
+        this.statisticsChanged("knowledge", changed);
+        this.knowledgeChanged(changed);
+        if (changed.length) void this.refreshData("knowledge", changed);
+      }));
+    }
+    const matches = d => d.appId === id && !this.isKnowledgeDelivery(d);
+    if (this.state.deliveries.some(matches)) {
+      const frame = this.ensure(id);
+      if (frame.loaded && frame.inboxReady) {
+        const session = frame.session;
+        jobs.push(this.flushDeliveryQueue(frame, () => this.frames.get(id) === frame && frame.session === session,
+          matches, (d, files) => this.post(id, "inbox.items", [{ id: d.id, type: d.type, label: d.label,
+            item: files.length ? { ...d.item, files } : d.item }])));
+      }
+    }
+    await Promise.all(jobs);
+  }
+
+  async flushDeliveryQueue(queue, current, matches, deliver) {
+    clearTimeout(queue.deliveryTimer);
+    if (queue.hydrating || !current()) return;
     const inInbox = item => this.state.items.some(entry => entry.id === item.id) || this.state.trashItems.some(entry => entry.id === item.id);
-    const canSend = d => (f.inboxReady || managed(d)) && !f.sent.has(d.id) && !this.retracting.has(d.id) && !inInbox(d.item);
-    const due = mine.filter(d => Date.parse(d.notBefore) <= now && canSend(d));
-    const session = f.session;
+    const canSend = d => matches(d) && !queue.sent.has(d.id) && !this.retracting.has(d.id) && !inInbox(d.item);
+    const now = Date.now();
+    const due = this.state.deliveries.filter(d => Date.parse(d.notBefore) <= now && canSend(d));
     const retry = new Set();
-    f.hydrating = true;
+    queue.hydrating = true;
     try {
       for (const d of due) {
         try {
           const files = await this.state.readAttachments(d.item);
-          if (this.frames.get(id) !== f || f.session !== session) return;
+          if (!current()) return;
           if (!canSend(d) || !this.state.deliveries.some(item => item.id === d.id)) continue;
-          f.sent.add(d.id);
-          if (managed(d)) {
-            const changed = await receiveKnowledgeDelivery(d, files);
-            if (this.frames.get(id) !== f || f.session !== session) return;
-            await this.state.acceptDelivery({ ...d, appId: "knowledge" });
-            f.sent.delete(d.id);
-            this.statisticsChanged("knowledge", changed);
-            this.knowledgeTrashChanged(changed);
-            if (changed.length) void this.refreshData("knowledge", changed);
-          } else this.post(id, "inbox.items", [{ id: d.id, type: d.type, label: d.label, item: files.length ? { ...d.item, files } : d.item }]);
+          queue.sent.add(d.id);
+          await deliver(d, files);
         } catch {
-          f.sent.delete(d.id);
+          queue.sent.delete(d.id);
           retry.add(d.id);
         }
+        if (!current()) return;
       }
     } finally {
-      f.hydrating = false;
-      if (this.frames.get(id) === f && (f.inboxReady || mine.some(managed))) {
-        const later = this.state.deliveries.filter(d => d.appId === id && canSend(d))
-          .map(d => retry.has(d.id) ? Date.now() + 8000 : Date.parse(d.notBefore));
-        if (later.length) this.timers.set(id, setTimeout(() => this.flushDeliveries(id), Math.max(0, Math.min(...later) - Date.now()) + 50));
+      queue.hydrating = false;
+      if (current()) {
+        const next = this.state.deliveries.reduce((at, d) => canSend(d)
+          ? Math.min(at, retry.has(d.id) ? Date.now() + 8000 : Date.parse(d.notBefore) || Infinity) : at, Infinity);
+        if (Number.isFinite(next)) queue.deliveryTimer = setTimeout(() => {
+          void this.flushDeliveryQueue(queue, current, matches, deliver);
+        }, Math.max(0, next - Date.now()) + 50);
       }
     }
   }
@@ -350,7 +400,7 @@ export class AppHost {
     }
     const moved = (key, changed) => {
       this.statisticsChanged("knowledge", changed);
-      this.knowledgeTrashChanged(changed);
+      this.knowledgeChanged(changed);
       if (changed.length) void this.refreshData("knowledge", changed);
       void this.refreshData("nine-lists", [key]);
     };
@@ -371,19 +421,21 @@ export class AppHost {
 
   async transfer(item, target) {
     if (item.attachments?.length && !target.files) throw new Error("Приложение не принимает вложения");
-    this.ensure(target.appId);
+    if (!this.isKnowledgeDelivery(target)) this.ensure(target.appId);
     const d = await this.state.deliver(item, target, DELIVERY_DELAY);
-    setTimeout(() => this.flushDeliveries(target.appId), DELIVERY_DELAY + 50);
+    void this.flushDeliveries(target.appId);
     return d;
   }
 
   async undoTransfer(delivery) {
     const { id, appId, item } = delivery;
     const frame = this.frames.get(appId);
+    const knowledge = this.isKnowledgeDelivery(delivery);
+    const sent = knowledge ? this.knowledgeDeliveries.sent : frame?.sent;
     if (this.retracting.has(id)) return false;
     this.retracting.add(id);
     try {
-      if (frame?.sent.has(id) && this.state.deliveries.some(d => d.id === id)) {
+      if (sent?.has(id) && this.state.deliveries.some(d => d.id === id)) {
         await new Promise((resolve, reject) => {
           const finish = error => {
             clearTimeout(timeout);
@@ -401,8 +453,7 @@ export class AppHost {
         });
       }
       const pending = this.state.deliveries.some(d => d.id === id);
-      if (delivery.type === "notes" && ["knowledge", "nine-lists"].includes(appId) &&
-        this.apps.get("knowledge")?.source === "builtin" && this.apps.get(appId)?.source === "builtin") {
+      if (knowledge) {
         const undo = () => undoKnowledgeDelivery(delivery, async () => {
           await this.state.restoreDeliveryItem(item);
           if (pending) await this.state.cancelDelivery(id);
@@ -411,6 +462,7 @@ export class AppHost {
         const changed = await (frame ? this.enqueue(frame, undo) : undo());
         if (!changed) return false;
         this.statisticsChanged("knowledge", changed);
+        this.knowledgeChanged(changed);
         if (changed.length) void this.refreshData("knowledge", changed);
         return true;
       }
@@ -508,7 +560,7 @@ export class AppHost {
             if (saved && typeof saved === "object") revisions.set(key, saved);
             if (m.method === "data.set") f.keys.add(key); else f.keys.delete(key);
             if (id === "chronos" && this.apps.get(id)?.source === "builtin") this.activityChanged([key]);
-            if (id === "knowledge" && this.apps.get(id)?.source === "builtin") this.knowledgeTrashChanged([key]);
+            if (id === "knowledge" && this.apps.get(id)?.source === "builtin") this.knowledgeChanged([key]);
             this.statisticsChanged(id, [key]);
           });
           try { await job; reply(true); }
@@ -579,7 +631,7 @@ export class AppHost {
             } finally {
               if (keys.size) {
                 void this.refreshData("knowledge", [...keys]);
-                this.trashChanged();
+                this.knowledgeChanged([...keys]);
               }
             }
           } else if (m.method === "inbox.trash.restore") reply(await this.state.setTrashed(String(p.id), false));

@@ -3,6 +3,40 @@ import { photoType } from "./capture-files.js";
 
 const ns = "knowledge", lists = "nine-lists";
 const chunkSize = 4 * 1024 * 1024;
+const activeVaultKey = "localstorage/active-vault";
+
+export async function knowledgeCard() {
+  const [notes, { json: vaults }, { json: folders }, { json: trash }, saved] = await Promise.all([
+    core.knowledgeNoteMetadata(), core.dump(ns, "vaults"), core.dump(ns, "folders"),
+    core.dump(ns, "trash"), core.get(ns, activeVaultKey),
+  ]);
+  const trashed = id => typeof trash[`trash/${id}`]?.trashedAt === "string" && trash[`trash/${id}`].id === id;
+  const available = ["default", ...Object.keys(vaults).sort().map(key => key.slice("vaults/".length)).filter(id => id !== "default")]
+    .filter(id => {
+      const vault = vaults[`vaults/${id}`];
+      const valid = vault?.id === id && typeof vault.name === "string" && vault.name.trim();
+      return !(trashed(id) && trash[`trash/${id}`].kind === "vault") && (valid ? !vault.purged : id === "default");
+    });
+  const vault = available.includes(saved) ? saved : available[0];
+  const hidden = new Map();
+  const hiddenFolder = id => {
+    const seen = new Set();
+    while (id && !seen.has(id)) {
+      const folder = folders[`folders/${id}`];
+      if (folder?.id !== id || !folder.name) break;
+      if (hidden.has(id)) break;
+      seen.add(id);
+      if (trashed(id)) break;
+      id = folder.parent;
+    }
+    const result = hidden.get(id) ?? (seen.has(id) && trashed(id));
+    for (const folder of seen) hidden.set(folder, result);
+    return result;
+  };
+  const count = Object.entries(notes).filter(([key, note]) => note?.id && key === `notes/${note.id}`
+    && (note.vaultId || "default") === vault && !trashed(note.id) && !hiddenFolder(note.folderId)).length;
+  return { main: count ? `Заметок: ${count}` : "Заметок пока нет", action: { label: "Открыть", open: "note-list" } };
+}
 
 // Stable across devices and retries, even for list records with old non-UUID IDs.
 async function importId(...parts) {
@@ -33,10 +67,11 @@ async function destination() {
   return { vaultId, folderId: folderId || null };
 }
 
-async function importNote(id, item, files, { createdAt, capturedAt, trashedAt } = {}) {
+async function importNote(id, item, files, { createdAt, capturedAt, trashedAt, active = () => {} } = {}) {
   const key = `notes/${id}`, markerKey = `trash/${id}`, changed = [];
-  if (await core.get(ns, key)) return changed;
+  if (await core.get(ns, key)) return [key];
   const place = await destination();
+  active();
   if (trashedAt && !(await core.get(ns, markerKey))) {
     // Stage the trash marker before the note so an interrupted import stays in the trash.
     await core.set(ns, markerKey, { id, vaultId: place.vaultId, title: String(item.text || "").slice(0, 160), trashedAt });
@@ -56,25 +91,29 @@ async function importNote(id, item, files, { createdAt, capturedAt, trashedAt } 
     const type = photo || file.type || "application/octet-stream";
     if (count > 32) throw new Error("Вложение превышает 128 МБ");
     for (let i = 0; i < count; i++) {
+      active();
       const chunk = `${base}/chunks/${i}`;
       await core.set(ns, chunk, file.slice(i * chunkSize, (i + 1) * chunkSize));
       changed.push(chunk);
     }
+    active();
     await core.set(ns, `${base}/meta`, { base, noteId: id, name, size: file.size, count, type });
     changed.push(`${base}/meta`);
     body.push(photo ? `![[${base}/${suffix}]]` : `[[${base}/${suffix}|${suffix}]]`);
   }
   const time = new Date(createdAt ?? Date.now()).getTime();
   const created = Number.isFinite(time) ? time : Date.now();
+  active();
   await core.set(ns, key, { id, ...place, title, body: body.join("\n\n"), createdAt: created, updatedAt: created,
     ...(capturedAt ? { sourceCapturedAt: capturedAt, sourceCaptureId: item.id } : {}) });
   changed.push(key);
   return changed;
 }
 
-export async function receiveKnowledgeDelivery(delivery, files) {
+export async function receiveKnowledgeDelivery(delivery, files, active) {
   const id = await importId("inbox", delivery.id);
-  return importNote(id, delivery.item, files, { createdAt: delivery.movedAt, capturedAt: delivery.item.created });
+  active();
+  return importNote(id, delivery.item, files, { createdAt: delivery.movedAt, capturedAt: delivery.item.created, active });
 }
 
 export async function undoKnowledgeDelivery(delivery, restore, pending) {

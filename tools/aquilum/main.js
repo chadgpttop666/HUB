@@ -1,5 +1,4 @@
 import { h, render } from "preact";
-import { GraphView } from "../src/components/Graph/GraphView";
 import { readVersions, checkpoint } from "./note-history.js";
 import { noteIdFromPath, setGraphNotes, wikiTargets } from "./graph-gateway.js";
 import { EditorState } from "@codemirror/state";
@@ -19,7 +18,7 @@ import { noteStarterTemplate } from "../src/modules/templates/starter";
 import { applyPlaceholders } from "../src/modules/templates/placeholders";
 import { attachmentByTarget, attachmentTarget, attachmentUrl, downloadAttachment, forgetAttachmentUrls, isBook, isImage, listAttachments, readAttachment, saveAttachment } from "./attachments.js";
 import { openReader, closeReader } from "./reader.js";
-import { createFolder, ensureFolderPath, folderChoices, folderIsHidden, folderPath, folderTrail, initializeFolders, newNoteFolder, openMoveDialog, renderTree, resetFolderSelection, revealFolder } from "./folders.js";
+import { createFolder, ensureFolderPath, folderChoices, folderIsHidden, folderPath, folderTrail, initializeFolders, newNoteFolder, openMoveDialog, renderTree, reorderTreeNote, resetFolderSelection, revealFolder } from "./folders.js";
 import { currentVault, initializeVaults, refreshVaults, selectVault, showVaultDialog, vaultAvailable, vaultChoices, vaultName, vaultOf } from "./vaults.js";
 import { closeContextMenu, contextRow, openContextMenu } from "./context-menu.js";
 import { configureDataview, notePath } from "./dataview-gateway.js";
@@ -53,7 +52,11 @@ const attachButton = element("attach");
 const library = element("library");
 let attachingTo = null;
 let queryTimer;
+let listTimer;
+let outlineTimer;
 let graphCamera = null;
+let GraphView;
+let graphLoading;
 let graphRevision = 0;
 let graphTheme = 0;
 let activeId = null;
@@ -150,7 +153,7 @@ async function writeNote(id, job) {
       const current = drafts.get(id);
       if (sameContent(current, note)) drafts.delete(id);
       else if (current && !current.createdAt) drafts.set(id, { ...current, createdAt: note.createdAt });
-      renderLists();
+      if (!previous) renderCard(availableNotes());
       refreshQueries();
     }
   } catch {
@@ -211,7 +214,7 @@ function treeNote(note, depth) {
   label.textContent = noteName(note);
   row.append(icon("file-text"), label);
   if (note.id === activeId) row.setAttribute("aria-current", "true");
-  contextRow(row, event => openContextMenu(event, noteActions(note)));
+  contextRow(row, event => openContextMenu(event, noteActions(getNote(note.id))));
   return row;
 }
 
@@ -234,19 +237,31 @@ function treeFile(file, depth) {
 }
 
 function renderLists() {
+  clearTimeout(listTimer);
   const query = element("search").value.trim().toLocaleLowerCase();
   const all = availableNotes();
   renderTree(all, filesInWorkspace, query);
-
-  const inbound = all.filter(note => note.id !== activeId &&
-    [...wikiTargets(note.body)].some(target => findNote(target)?.id === activeId));
-  element("backlinks").replaceChildren(...inbound.map(navButton));
-  const count = all.filter(note => notes.has(note.id)).length;
-  hub.today.set({ main: count ? `Заметок: ${count}` : "Заметок пока нет", action: { label: "Открыть", open: "note-list" } });
+  renderBacklinks(all);
+  renderCard(all);
   renderTabs();
 }
 
+function renderBacklinks(all) {
+  const inbound = all.filter(note => note.id !== activeId &&
+    [...wikiTargets(note.body)].some(target => findNote(target)?.id === activeId));
+  element("backlinks").replaceChildren(...inbound.map(navButton));
+}
+
+let lastCardCount;
+function renderCard(all) {
+  const count = all.filter(note => notes.has(note.id)).length;
+  if (count === lastCardCount) return;
+  lastCardCount = count;
+  hub.today.set({ main: count ? `Заметок: ${count}` : "Заметок пока нет", action: { label: "Открыть", open: "note-list" } });
+}
+
 function renderOutline() {
+  clearTimeout(outlineTimer);
   const panel = element("outline");
   panel.replaceChildren();
   if (!view) return;
@@ -273,12 +288,16 @@ function renderOutline() {
 function updateDraft(body) {
   const current = activeNote();
   if (!current) return;
+  if (body !== current.body) {
+    clearTimeout(outlineTimer);
+    outlineTimer = setTimeout(renderOutline, 120);
+  }
   queueDraft({ ...current, title: title.value, body });
-  renderOutline();
 }
 
 function queueDraft(draft) {
   const { id } = draft;
+  const titleChanged = getNote(id)?.title !== draft.title;
   if (!saves.get(id)?.writing && sameContent(notes.get(id), draft)) {
     drafts.delete(id);
     const job = saves.get(id);
@@ -288,12 +307,27 @@ function queueDraft(draft) {
     drafts.set(id, draft);
     scheduleSave(id);
   }
-  renderLists();
+  if (element("search").value.trim()) {
+    clearTimeout(listTimer);
+    listTimer = setTimeout(renderLists, 180);
+  } else if (titleChanged) {
+    reorderTreeNote(draft, getNote, noteName(draft));
+    renderTabs();
+    clearTimeout(listTimer);
+    listTimer = setTimeout(() => renderBacklinks(availableNotes()), 180);
+  }
   refreshQueries();
   updateControls();
 }
 
 function renderGraph() {
+  if (!GraphView) {
+    graphLoading ??= import("../src/components/Graph/GraphView").then(module => {
+      GraphView = module.GraphView;
+      if (!graphPanel.hidden) renderGraph();
+    }).catch(showError).finally(() => { graphLoading = null; });
+    return;
+  }
   setGraphNotes([...notes.values()].filter(visibleInVault)
     .map(note => ({ ...note, folder: folderPath(note.folderId) })));
   render(h(GraphView, {
@@ -420,9 +454,10 @@ function refreshQueries() {
   clearTimeout(queryTimer);
   const editor = view, id = activeId;
   if (!editor) return;
-  const queries = [...new Set(findDataviewBlocks(editor.state).map(block => block.query).filter(Boolean))];
-  if (!queries.length) return;
   queryTimer = setTimeout(async () => {
+    if (view !== editor) return;
+    const queries = [...new Set(findDataviewBlocks(editor.state).map(block => block.query).filter(Boolean))];
+    if (!queries.length) return;
     await Promise.all(queries.map(query => evaluateDataviewQuery("knowledge", id, query)));
     if (view === editor) editor.dispatch({ effects: dataviewDataReady.of(null) });
   }, 200);

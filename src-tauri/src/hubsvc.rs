@@ -288,8 +288,8 @@ impl Hub {
     }
 
     fn folder_defs(store: &Store) -> Vec<FolderDef> {
-        let Ok(d) = store.dump("hub") else { return vec![] };
-        d.json.into_iter().filter(|(k, _)| k.starts_with("sync-folders/")).filter_map(|(_, v)| serde_json::from_value(v).ok()).collect()
+        let Ok(d) = store.dump_prefix("hub", "sync-folders") else { return vec![] };
+        d.json.into_values().filter_map(|v| serde_json::from_value(v).ok()).collect()
     }
 
     pub fn status(&self, store: &Store) -> SyncStatus {
