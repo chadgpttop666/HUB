@@ -1,12 +1,14 @@
 import { h, render } from "preact";
 import { readVersions, checkpoint } from "./note-history.js";
 import { noteIdFromPath, setGraphNotes, wikiTargets } from "./graph-gateway.js";
-import { EditorState } from "@codemirror/state";
+import { EditorState, Prec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { syntaxHighlighting } from "@codemirror/language";
 import { bodySetup } from "../src/components/Editor/extensions/bodySetup";
 import { editorMarkdownSupport } from "../src/components/Editor/extensions/markdownConfig";
 import { livePreviewExtension, invalidateWikiLinks } from "../src/components/Editor/extensions/livePreviewPlugin";
+import { imageFocusExtension } from "../src/components/Editor/extensions/image/focus";
+import { imageEmbedTheme } from "../src/components/Editor/extensions/image/theme";
 import { aquilumEditorTheme, markdownStyles } from "../src/components/Editor/extensions/theme";
 import { editorLinkExtension } from "../src/components/Editor/extensions/links";
 import { tablesExtension } from "../src/components/Editor/extensions/tables";
@@ -16,7 +18,8 @@ import { isFrontmatterExpanded, setFrontmatterExpanded } from "../src/components
 import { frontmatterRange } from "../src/modules/docs/frontmatter";
 import { noteStarterTemplate } from "../src/modules/templates/starter";
 import { applyPlaceholders } from "../src/modules/templates/placeholders";
-import { attachmentByTarget, attachmentTarget, attachmentUrl, downloadAttachment, forgetAttachmentUrls, isBook, isImage, listAttachments, readAttachment, saveAttachment } from "./attachments.js";
+import { attachmentByTarget, attachmentTarget, attachmentUrl, deleteAttachment, downloadAttachment, forgetAttachmentUrls, isBook, isImage, listAttachments, readAttachment, saveAttachment } from "./attachments.js";
+import { showImagePreview } from "./image-controls.js";
 import { openReader, closeReader } from "./reader.js";
 import { createFolder, ensureFolderPath, folderChoices, folderIsHidden, folderPath, folderTrail, initializeFolders, newNoteFolder, openMoveDialog, renderTree, reorderTreeNote, resetFolderSelection, revealFolder } from "./folders.js";
 import { currentVault, initializeVaults, refreshVaults, selectVault, showVaultDialog, vaultAvailable, vaultChoices, vaultName, vaultOf } from "./vaults.js";
@@ -51,6 +54,8 @@ const noteDate = new Intl.DateTimeFormat("ru-RU", { dateStyle: "medium", timeSty
 const attachButton = element("attach");
 const library = element("library");
 let attachingTo = null;
+let displayedAttachments;
+const removingAttachments = new Set();
 let queryTimer;
 let listTimer;
 let outlineTimer;
@@ -232,6 +237,7 @@ function treeFile(file, depth) {
     ["Открыть", "file-text", () => openAttachment(file)],
     ["Открыть заметку", "notebook-pen", () => openNote(file.noteId)],
     ["Скачать файл", "download", () => downloadAttachment(file)],
+    ["Удалить вложение", "trash-2", () => removeAttachmentFromNote(file.noteId, file), true],
   ]));
   return row;
 }
@@ -518,8 +524,28 @@ function openNote(id, { external = false, replace = false } = {}) {
     state: previous?.doc.toString() === note.body ? previous : EditorState.create({
       doc: note.body,
       extensions: [
+        Prec.highest(EditorView.domEventHandlers({
+          paste(event) {
+            const clipboard = event.clipboardData;
+            const direct = Array.from(clipboard?.files || []);
+            const files = direct.length ? direct : Array.from(clipboard?.items || [])
+              .filter(item => item.kind === "file").map(item => item.getAsFile()).filter(Boolean);
+            if (!files.length) return false;
+            event.preventDefault();
+            void attachFiles(files).catch(showError);
+            return true;
+          },
+          keydown(event, editor) {
+            if (!["Delete", "Backspace"].includes(event.key)) return false;
+            const button = editor.dom.querySelector('.q-md-image[data-selected="true"] [data-remove-image]');
+            if (!button) return false;
+            event.preventDefault();
+            button.click();
+            return true;
+          },
+        })),
         bodySetup, editorMarkdownSupport, syntaxHighlighting(markdownStyles), tablesExtension, frontmatterBlock,
-        aquilumEditorTheme, dataviewTheme, EditorView.lineWrapping,
+        aquilumEditorTheme, dataviewTheme, imageFocusExtension, imageEmbedTheme, EditorView.lineWrapping,
         livePreviewExtension({
           workspacePath: "knowledge",
           notePath: () => id,
@@ -815,6 +841,7 @@ function noteActions(note) {
       if (activeId === note.id) return showHistory();
     }],
     ["Скачать Markdown", "download", () => exportNote(note)],
+    ["Вложения заметки", "paperclip", () => showNoteAttachments(note.id)],
     ["В повторение", "layers", async () => {
       await flushNote(note.id);
       if (isHidden(notes.get(note.id))) throw new Error("Заметка недоступна");
@@ -847,7 +874,7 @@ function openWorkspaceMenu(event, anchor = element("tree-tools")) {
 }
 
 async function refreshTreeFiles() {
-  filesInWorkspace = await listAttachments();
+  filesInWorkspace = (await listAttachments()).filter(file => !isImage(file));
   renderLists();
 }
 
@@ -860,7 +887,9 @@ function insertAtEnd(id, text) {
 }
 
 async function openAttachment(file) {
-  if (isBook(file)) {
+  if (isImage(file)) {
+    showImagePreview(await attachmentUrl("knowledge", attachmentTarget(file)), file.name);
+  } else if (isBook(file)) {
     await openReader(file, passage => insertAtEnd(file.noteId, passage.split("\n").map(line => `> ${line}`).join("\n")));
   } else {
     await downloadAttachment(file);
@@ -871,7 +900,7 @@ function attachmentButton(file) {
   const button = document.createElement("button");
   button.type = "button";
   button.textContent = file.name;
-  button.title = isBook(file) ? "Открыть книгу" : "Скачать файл";
+  button.title = isImage(file) ? "Открыть изображение" : isBook(file) ? "Открыть книгу" : "Скачать файл";
   button.addEventListener("click", () => {
     if (library.open) library.close();
     void openAttachment(file).catch(showError);
@@ -879,25 +908,94 @@ function attachmentButton(file) {
   return button;
 }
 
-async function attachFiles() {
-  if (!activeId || attachingTo !== null) return;
+function withoutAttachment(body, base) {
+  return body.replace(/!?\[\[([^\[\]\r\n]+)\]\]/g, (match, content) =>
+    content.split("|", 1)[0].trim().startsWith(`${base}/`) ? "" : match);
+}
+
+async function showNoteAttachments(id) {
+  const dialog = element("note-attachments");
+  displayedAttachments = id;
+  const files = await listAttachments(id);
+  if (displayedAttachments !== id) return;
+  const list = element("note-attachment-list");
+  list.replaceChildren(...files.map(file => {
+    const row = document.createElement("li");
+    row.className = "knowledge-attachment-row";
+    const open = attachmentButton(file);
+    open.className = "hub-btn hub-btn--sm hub-btn--quiet";
+    const remove = button("Удалить", () => void removeAttachmentFromNote(id, file).catch(showError));
+    remove.className = "hub-btn hub-btn--sm hub-btn--quiet";
+    remove.setAttribute("aria-label", `Удалить ${file.name}`);
+    row.append(open, remove);
+    return row;
+  }));
+  element("note-attachment-empty").hidden = files.length > 0;
+  if (!dialog.open) dialog.showModal();
+}
+
+async function removeAttachmentFromNote(id, file) {
+  if (removingAttachments.has(file.base) || attachingTo === id || isHidden(getNote(id))) return;
+  if (!window.confirm(`Удалить «${file.name}» из заметки?`)) return;
+  removingAttachments.add(file.base);
+  try {
+    const note = getNote(id);
+    const body = withoutAttachment(note.body, file.base);
+    if (body !== note.body) {
+      if (activeId === id && view) {
+        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: body }, userEvent: "delete" });
+      } else queueDraft({ ...note, body });
+      await flushNote(id);
+    }
+    const stillUsed = [...new Map([...notes, ...drafts]).values()].some(note => withoutAttachment(note.body, file.base) !== note.body);
+    if (!stillUsed) await deleteAttachment(file);
+    await refreshTreeFiles();
+    if (element("note-attachments").open && displayedAttachments === id) await showNoteAttachments(id);
+  } finally {
+    removingAttachments.delete(file.base);
+  }
+}
+
+async function attachFiles(pasted) {
+  if (!activeId) return;
+  if (attachingTo !== null) throw new Error("Дождитесь загрузки текущего вложения");
   const id = activeId;
+  const editor = view, doc = editor?.state.doc, selection = editor?.state.selection.main;
   attachingTo = id;
+  const saved = [];
+  let inserted = false;
   updateControls();
   try {
-    const files = await hub.files.pick({ multiple: true });
+    const files = pasted ?? await hub.files.pick({ multiple: true, paste: true });
     if (!files.length) return;
+    if (files.length > 8 || files.reduce((total, file) => total + file.size, 0) > 128 * 1024 * 1024) {
+      throw new Error("Выберите до 8 файлов общим размером до 128 МБ");
+    }
     await flushNote(id);
     for (const [index, picked] of files.entries()) {
-      if (isHidden(notes.get(id))) throw new Error("Заметка уже в мусоре");
+      if (isHidden(notes.get(id)) || pendingTrash.has(id)) throw new Error("Заметка уже в мусоре");
       if (activeId === id) status.textContent = `Добавляется файл ${index + 1} из ${files.length}…`;
       const file = await saveAttachment(id, picked);
+      saved.push(file);
       const target = attachmentTarget(file);
       if (isImage(file)) await attachmentUrl("knowledge", target);
-      const name = file.name.replace(/[\[\]#|\n\r]/g, "_");
-      insertAtEnd(id, isImage(file) ? `![[${target}]]` : `[[${target}|${name}]]`);
     }
+    if (isHidden(getNote(id)) || pendingTrash.has(id)) throw new Error("Заметка уже в мусоре");
+    const embeds = saved.map(file => {
+      const target = attachmentTarget(file);
+      const name = file.name.replace(/[\[\]#|\n\r]/g, "_");
+      return isImage(file) ? `![[${target}]]` : `[[${target}|${name}]]`;
+    }).join("\n\n");
+    if (editor && activeId === id && view === editor && view.state.doc === doc) {
+      const insert = `${selection.from && doc.sliceString(selection.from - 1, selection.from) !== "\n" ? "\n\n" : ""}${embeds}\n\n`;
+      view.dispatch({ changes: { from: selection.from, to: selection.to, insert },
+        selection: { anchor: selection.from + insert.length }, userEvent: "input" });
+      view.focus();
+    } else insertAtEnd(id, embeds);
+    inserted = true;
+    await flushNote(id);
   } finally {
+    if (!inserted) await Promise.allSettled(saved.map(deleteAttachment));
     attachingTo = null;
     updateControls();
     void refreshTreeFiles();
@@ -987,6 +1085,7 @@ async function start() {
   configureDataview(availableNotes, findNote, toggleQueryTask);
   hub.data.watch("attachments/", async (changes, { source }) => {
     if (source !== "external") return;
+    for (const change of changes) if (change.deleted && change.key.endsWith("/meta")) forgetAttachmentUrls(change.key.slice(0, -5));
     void refreshTreeFiles();
     if (library.open) void renderLibrary();
     const editor = view;
@@ -1050,6 +1149,10 @@ async function start() {
   element("mobile-inspector").onclick = inspectorButton.onclick = () => { inspector = !(inspector ?? desktopInspector.matches); showInspector(); };
   showInspector();
   attachButton.addEventListener("click", () => void attachFiles().catch(showError));
+  element("editor").addEventListener("hub:remove-attachment", event => {
+    void removeAttachmentFromNote(activeId, event.detail).catch(showError);
+  });
+  element("note-attachments").addEventListener("close", () => { displayedAttachments = null; });
   element("library-open").addEventListener("click", () => {
     library.showModal();
     void renderLibrary().catch(showError);

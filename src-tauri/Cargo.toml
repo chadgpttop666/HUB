@@ -1,6 +1,6 @@
 [package]
 name = "hub"
-version = "0.1.31"
+version = "0.1.32"
 description = "Личный хаб: оболочка, корзина, приложения в песочницах"
 edition = "2021"
 publish = false
@@ -38,6 +38,9 @@ rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(any(windows, target_os = "android"))'.dependencies]
 jiff = { version = "0.2", features = ["serde", "tzdb-bundle-always"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+tauri-plugin-fs = "2"
 
 [dev-dependencies]
 jiff = { version = "0.2", features = ["serde", "tzdb-bundle-always"] }

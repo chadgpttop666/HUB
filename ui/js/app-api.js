@@ -113,17 +113,26 @@ export function clipboardFiles(event) {
     .map(item => item.getAsFile()).filter(Boolean);
 }
 
+let filePicker;
+export const openFilePicker = () => filePicker?.dialog.open ? filePicker : null;
+
 export function pickFiles(name, { accept, multiple = false, paste = false } = {}) {
   const tokens = acceptTokens(accept);
   const dialog = modal(`<h2 class="hub-dialog__title" id="app-api-dialog-title">Файлы для приложения</h2>
-    <p class="hub-dialog__body">${paste ? "Выберите файлы или вставьте скопированные файлы и изображения (Ctrl+V)." : `«${esc(name)}» получит выбранные файлы.`}</p>
+    <p class="hub-dialog__body">«${esc(name)}» получит выбранные файлы.</p>
+    ${paste ? '<p class="hub-hint">Перетащите файлы сюда или вставьте их через Ctrl+V.</p>' : ""}
     <p><input type="file" aria-label="Выбрать файлы"${multiple === true ? " multiple" : ""} accept="${esc(tokens.join(","))}"></p>
     <p class="hub-hint hub-hint--error" role="status"></p>
     <form method="dialog" class="hub-dialog__actions"><button class="hub-btn" value="cancel">Отмена</button></form>`);
   const input = dialog.querySelector("input");
   let picked = [];
   return new Promise(resolve => {
+    const showError = error => {
+      dialog.querySelector('[role="status"]').textContent = error.message;
+      input.value = "";
+    };
     const select = files => {
+      if (!dialog.open || !files.length) return;
       try {
         checkedFiles(files);
         if (!multiple && files.length > 1) throw new Error("Выберите один файл");
@@ -131,17 +140,30 @@ export function pickFiles(name, { accept, multiple = false, paste = false } = {}
         picked = files;
         dialog.close();
       } catch (error) {
-        dialog.querySelector('[role="status"]').textContent = error.message;
-        input.value = "";
+        showError(error);
       }
     };
     input.addEventListener("change", () => select([...input.files]));
-    if (paste) dialog.addEventListener("paste", event => {
-      const files = clipboardFiles(event);
-      if (!files.length) return;
-      event.preventDefault();
-      select(files);
-    });
-    dialog.addEventListener("close", () => resolve(picked), { once: true });
+    const picker = { dialog, select, showError };
+    if (paste) {
+      filePicker = picker;
+      dialog.addEventListener("paste", event => {
+        const files = clipboardFiles(event);
+        if (!files.length) return;
+        event.preventDefault();
+        select(files);
+      });
+      for (const type of ["dragover", "drop"]) dialog.addEventListener(type, event => {
+        if (!Array.from(event.dataTransfer?.types || []).includes("Files")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (type === "dragover") event.dataTransfer.dropEffect = "copy";
+        else select(Array.from(event.dataTransfer.files));
+      });
+    }
+    dialog.addEventListener("close", () => {
+      if (filePicker === picker) filePicker = null;
+      resolve(picked);
+    }, { once: true });
   });
 }

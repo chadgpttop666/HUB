@@ -111,8 +111,9 @@ await hub.reminders.schedule("stretch", { at: Date.now() + 30 * 60_000, kind: "s
 await hub.reminders.cancel("stretch");
 
 // Вызывай из видимого приложения. При отмене выбора вернётся [].
-const files = await hub.files.pick({ multiple: true, accept: ".pdf,image/*" });
+const files = await hub.files.pick({ multiple: true, accept: ".pdf,image/*", paste: true });
 if (files.length) await hub.inbox.add("Материалы к семинару", { files });
+await hub.files.save("заметки.txt", new Blob(["Текст заметки"], { type: "text/plain" }));
 
 // Привяжи к нажатию кнопки. ID экрана берётся из манифеста приложения-получателя.
 openButton.onclick = () => hub.apps.open("calendar", { open: "event", id: event.id });

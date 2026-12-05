@@ -264,7 +264,10 @@ document.addEventListener("contextmenu", event => event.preventDefault());
       cancel: function (id) { return call("reminders.cancel", { id: id }); },
       permissions: function (request) { return call("reminders.permissions", { request: request || "" }); }
     },
-    files: { pick: function (options) { return call("files.pick", options || {}); } },
+    files: {
+      pick: function (options) { return call("files.pick", options || {}); },
+      save: function (name, blob) { return call("files.save", { name: name, blob: blob }); }
+    },
     apps: {
       open: function (id, action) { return call("apps.open", { appId: id, action: action }); },
       onOpen: function (fn) { return on("app.open", fn); }

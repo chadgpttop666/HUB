@@ -56,6 +56,10 @@ body { padding: clamp(var(--space-3), 3vw, var(--control-md)); }
 #content-title { flex: 1; font-size: var(--font-size-base); overflow-wrap: anywhere; }
 
 .lists-records, .lists-files { list-style: none; padding: 0; margin: 0; }
+.lists-month { border-bottom: var(--hairline) solid var(--line); }
+.lists-month summary { padding: var(--space-3); cursor: pointer; }
+.lists-month summary span:first-of-type { margin-inline: var(--space-2); text-transform: capitalize; }
+.lists-month summary span + span { margin-inline-start: var(--space-2); }
 .lists-record {
   position: relative; display: flex; align-items: center; gap: var(--space-1); min-width: 0;
   min-height: var(--space-10); padding-inline: var(--space-1);

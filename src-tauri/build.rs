@@ -12,6 +12,7 @@ fn main() {
         "data_conflict_blob",
         "blob_get",
         "blob_put",
+        "save_export",
         "apps_list",
         "hub_info",
         "set_launcher_icon",

@@ -32,6 +32,7 @@
     "allow-data-conflict-blob",
     "allow-blob-get",
     "allow-blob-put",
+    "allow-save-export",
     "allow-apps-list",
     "allow-hub-info",
     "allow-set-launcher-icon",

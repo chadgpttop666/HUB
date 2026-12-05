@@ -742,6 +742,25 @@ export class AppHost {
           active(); reply(files);
           break;
         }
+        case "files.save": {
+          permission("files"); active();
+          const { name, blob } = p;
+          if (typeof name !== "string" || !name.trim() || name.length > 200 || name === "." || name === ".." ||
+            /[\\/:*?"<>|\x00-\x1f\x7f]/.test(name) || !(blob instanceof Blob)) throw new Error("Укажите файл и его имя");
+          if (core.saveExport) reply(await core.saveExport(name, blob));
+          else {
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement("a");
+            link.href = url;
+            link.download = name;
+            document.body.append(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            reply(true);
+          }
+          break;
+        }
         case "apps.open": {
           active();
           const target = this.apps.get(p.appId);

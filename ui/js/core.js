@@ -103,6 +103,11 @@ const tauriCore = {
   },
   droppedPackage: path => T.core.invoke("dropped_package", { path }),
   readDroppedFile: path => T.core.invoke("read_dropped_file", { path }),
+  async saveExport(name, blob) {
+    return T.core.invoke("save_export", new Uint8Array(await blob.arrayBuffer()), {
+      headers: { "hub-filename": encodeURIComponent(name) },
+    });
+  },
   async openUrl(url) { return T.core.invoke("plugin:opener|open_url", { url }); },
   onDragDrop({ enter, over, leave, drop }) {
     T.event.listen("tauri://drag-enter", e => enter(e.payload));

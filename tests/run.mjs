@@ -642,6 +642,13 @@ await test("системное перетаскивание направляет
     });
     await native.locator("#capture-main").getByText("для-корзины.txt", { exact: true }).waitFor();
     assert(!(await native.evaluate(() => window.__dropTest.invoked.includes("package_inspect"))), "вложение не открывает установщик");
+    const picked = await native.evaluate(async () => {
+      const { pickFiles } = await import("/js/app-api.js");
+      const files = pickFiles("База знаний", { multiple: true, paste: true });
+      window.__dropTest.events["tauri://drag-drop"]({ payload: { paths: ["C:/notes/для-заметки.txt"] } });
+      return (await files).map(file => file.name);
+    });
+    eq(picked, ["для-заметки.txt"], "системное перетаскивание передаёт файл открытому диалогу");
     await native.locator('[data-card="repetition"]').click({ position: { x: 60, y: 55 } });
     await native.evaluate(() => {
       const frame = document.querySelector('iframe[data-app="repetition"]');
@@ -1984,6 +1991,135 @@ await test("Частичное обновление оболочки приме�
     eq(result.name, "Новое имя");
     eq(result.conflicts, ["received"]);
   } finally { await box.close(); }
+});
+
+await test("База знаний: вставка, перетаскивание, просмотр и удаление картинок", async () => {
+  const box = await browser.newPage({ viewport: { width: 1200, height: 850 } });
+  try {
+    await box.addInitScript(() => {
+      if (window !== window.top) return;
+      localStorage.setItem("hubdev-keys", "image-test");
+      localStorage.setItem("hubdev-device-entry", "image-test");
+    });
+    await box.goto(URL0);
+    await box.locator("#screen-today:not([hidden])").waitFor();
+    await box.evaluate(() => window.__hubShell.openApp("knowledge"));
+    const app = box.frameLocator('iframe[data-app="knowledge"]');
+    await app.locator("#new-note").click();
+    await app.locator("#title").fill("Картинки в заметке");
+    const pixels = Array.from(await readFile(join(root, "src-tauri", "icons", "32x32.png")));
+    const picker = box.getByRole("dialog", { name: "Файлы для приложения" });
+    for (const [index, [type, name]] of [["drop", "Перетащено.png"], ["paste", "Из буфера.png"]].entries()) {
+      await app.locator("#attach").click();
+      await picker.waitFor();
+      await picker.evaluate((dialog, { pixels, type, name }) => {
+        const data = new DataTransfer();
+        data.items.add(new File([Uint8Array.from(pixels)], name, { type: "image/png" }));
+        dialog.dispatchEvent(type === "paste" ? new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data })
+          : new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data }));
+      }, { pixels, type, name });
+      await picker.waitFor({ state: "hidden" });
+      await app.locator(".q-md-image").nth(index).waitFor();
+      await app.locator("#attach:enabled").waitFor();
+    }
+    const editor = app.getByRole("textbox", { name: "Текст заметки" });
+    await editor.evaluate((editor, pixels) => {
+      const data = new DataTransfer();
+      data.items.add(new File([Uint8Array.from(pixels)], "В редакторе.png", { type: "image/png" }));
+      editor.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
+    }, pixels);
+    const embeds = app.locator(".q-md-image");
+    await embeds.nth(2).waitFor();
+    await app.getByText("Сохранено", { exact: true }).waitFor();
+    eq(await app.locator("#note-list .tree-file").count(), 0, "изображения скрыты в дереве файлов");
+    const open = embeds.first().getByRole("button", { name: "Открыть изображение" });
+    await open.hover();
+    eq(await open.evaluate(button => getComputedStyle(button, "::after").content), '"Открыть изображение"');
+    await open.click();
+    const preview = app.locator("#image-preview");
+    await preview.waitFor();
+    await waitFor(() => preview.locator("img").evaluate(img => img.naturalWidth === 32), 6000, "картинка открылась");
+    await preview.getByRole("button", { name: "Закрыть" }).click();
+    await embeds.first().getByRole("button", { name: "Изменить выравнивание" }).click();
+    eq(await embeds.first().getAttribute("data-align"), "right");
+    await embeds.first().getByRole("button", { name: "Изменить размер" }).click();
+    assert(await embeds.first().locator(".q-md-image-wrap").evaluate(node => !!node.style.width), "размер изменился");
+    await embeds.first().getByRole("button", { name: "Кадрировать", exact: true }).click();
+    await embeds.first().getByRole("button", { name: "Отменить кадрирование" }).click();
+    box.once("dialog", dialog => dialog.accept());
+    await embeds.first().getByRole("button", { name: "Удалить изображение" }).click();
+    await box.waitForFunction(async () => {
+      const { core } = window.__hubShell;
+      const { json, blobs } = await core.dump("knowledge", "attachments");
+      return Object.keys(json).length === 2 && Object.keys(blobs).length === 2;
+    });
+    eq(await embeds.count(), 2);
+    await embeds.first().getByRole("button", { name: "Показать Markdown" }).click();
+    await waitFor(async () => (await editor.innerText()).includes("![[attachments/"), 5000, "исходная строка картинки раскрывается");
+  } finally { await box.close(); }
+});
+
+await test("9 списков: выгрузка и загрузка записей с вложением и месяцами", async () => {
+  const origin = await browser.newPage(), restored = await browser.newPage();
+  const setup = async page => {
+    await page.addInitScript(() => {
+      if (window !== window.top) return;
+      localStorage.setItem("hubdev-keys", "lists-test");
+      localStorage.setItem("hubdev-device-entry", "lists-test");
+    });
+    await page.goto(URL0);
+    await page.locator("#screen-today:not([hidden])").waitFor();
+  };
+  const frame = page => page.frameLocator('iframe[data-app="nine-lists"]');
+  const menu = async (app, label) => {
+    await app.getByRole("button", { name: "Действия списка" }).click();
+    await app.locator("#menu").getByRole("button", { name: label }).click();
+  };
+  try {
+    await setup(origin);
+    await origin.evaluate(async () => {
+      const { host, core, openApp } = window.__hubShell;
+      const notes = [
+        { id: "fresh", text: "Декабрьская запись", created: "2026-10-12T12:00:00Z", completedAt: "2026-12-05T12:00:00Z",
+          attachments: [{ key: "attachments/fresh/0", name: "План.txt", type: "text/plain", size: 12 }] },
+        { id: "old", text: "Ноябрьская запись", created: "2026-10-01T12:00:00Z", completedAt: "2026-11-02T12:00:00Z" },
+      ];
+      await core.set("nine-lists", "attachments/fresh/0", new Blob(["archive test"], { type: "text/plain" }));
+      for (const note of notes) await core.set("nine-lists", `records/${note.id}`, { ...note, list: "done", tags: ["тест"] });
+      await host.refreshData("nine-lists");
+      openApp("nine-lists");
+    });
+    const app = frame(origin);
+    await app.getByRole("button", { name: /Сделано/ }).click();
+    const december = app.locator('[data-month="2026-12"]'), november = app.locator('[data-month="2026-11"]');
+    await december.waitFor();
+    eq(await december.evaluate(summary => summary.parentElement.open), true);
+    eq(await november.evaluate(summary => summary.parentElement.open), false);
+    await november.click();
+    await app.getByRole("button", { name: "Ноябрьская запись", exact: true }).waitFor();
+    await november.click();
+    await app.getByRole("button", { name: "Ноябрьская запись", exact: true }).waitFor({ state: "hidden" });
+    const [download] = await Promise.all([origin.waitForEvent("download"), menu(app, "Выгрузить список")]);
+    eq(download.suggestedFilename(), "Хаб-Сделано.hub-list");
+    const backup = await download.path();
+    await setup(restored);
+    await restored.evaluate(() => window.__hubShell.openApp("nine-lists"));
+    const target = frame(restored);
+    await menu(target, "Загрузить из файла");
+    await target.locator("#list-archive").setInputFiles(backup);
+    await target.locator('[data-month="2026-12"]').waitFor();
+    await menu(target, "Загрузить из файла");
+    await target.locator("#list-archive").setInputFiles(backup);
+    await target.getByText("Записи из файла уже есть в Хабе", { exact: true }).waitFor();
+    eq(await restored.evaluate(async () => Object.keys((await window.__hubShell.core.dump("nine-lists", "records")).json).length), 2);
+    const attachment = await restored.evaluate(async () => {
+      const { core } = window.__hubShell;
+      const { attachments } = await core.get("nine-lists", "records/fresh");
+      return (await core.get("nine-lists", attachments[0].key)).text();
+    });
+    eq(attachment, "archive test");
+    await target.locator('[data-month="2026-11"]').waitFor();
+  } finally { await Promise.all([origin.close(), restored.close()]); }
 });
 
 await test("База знаний: история из меню, вложения и общий мусор", async () => {

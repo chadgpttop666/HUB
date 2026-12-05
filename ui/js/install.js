@@ -2,6 +2,7 @@
    Перетащил в окно → хаб показывает, что приложение просит, и что в нём не по правилам → «Установить». */
 import { core, inTauri } from "./core.js";
 import { droppedName, readDroppedFiles } from "./capture-files.js";
+import { openFilePicker } from "./app-api.js";
 
 const H = window.HubUI;
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -100,6 +101,7 @@ export function watchDrops(ctx) {
   let overlay, paths = [], destination;
   const show = ({ position } = {}) => {
     if (!ctx.unlocked() || !paths.length) return;
+    if (openFilePicker()) return;
     const area = ctx.captureAt(position) ? "capture"
       : paths.every(path => repertoire.test(path)) && ctx.repetitionAt(position) ? "repetition" : "install";
     if (overlay && destination === area) return;
@@ -125,6 +127,16 @@ export function watchDrops(ctx) {
       hide();
       const dropped = payload?.paths || [];
       if (!ctx.unlocked() || !dropped.length) return;
+      const picker = openFilePicker();
+      if (picker) {
+        try {
+          const files = await readDroppedFiles(dropped, true);
+          if (openFilePicker() === picker && ctx.unlocked()) picker.select(files);
+        } catch (error) {
+          if (openFilePicker() === picker) picker.showError(error);
+        }
+        return;
+      }
       const capture = ctx.captureAt(payload.position);
       if (capture) {
         try {

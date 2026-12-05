@@ -298,6 +298,7 @@ window.HubProjects = function createProjects(api) {
 
   return {
     async load() { for (const key of await hub.data.keys("project-steps/")) accept(key, hub.data.peek(key)); },
+    archiveSteps(ids) { return [...snapshot.values()].filter(step => ids.has(step.projectId)); },
     accept, complete, read,
     select(id) { selected = id; },
     render(rows, visible) {

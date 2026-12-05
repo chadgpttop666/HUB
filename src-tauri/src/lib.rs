@@ -26,6 +26,7 @@ mod windows_icon;
 use serde::Serialize;
 use serde_json::Value;
 use std::fs;
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use store::{Dump, RecordPreview, Stat, Store};
 use sync::Clock;
@@ -123,6 +124,39 @@ async fn blob_put(store: State<'_, Store>, request: Request<'_>) -> Result<Optio
         InvokeBody::Raw(bytes) => store.set_blob_from(&ns, &key, &mime, bytes, basis),
         InvokeBody::Json(_) => Err("ожидались байты".into()),
     }
+}
+
+#[tauri::command]
+async fn save_export(window: WebviewWindow, request: Request<'_>) -> Result<bool, String> {
+    use tauri_plugin_dialog::DialogExt;
+    trusted_shell(&window)?;
+    let session = window.state::<Store>().session();
+    let name = request.headers().get("hub-filename").and_then(|value| value.to_str().ok())
+        .and_then(percent_decode).ok_or("Укажите имя файла")?;
+    if name.trim().is_empty() || name == "." || name == ".." || name.chars().count() > 200 ||
+        name.chars().any(|c| c.is_control() || "<>:\"/\\|?*".contains(c)) {
+        return Err("Недопустимое имя файла".into());
+    }
+    let InvokeBody::Raw(bytes) = request.body() else { return Err("Ожидались данные файла".into()) };
+    let app = window.app_handle().clone();
+    let picker = app.clone();
+    let path = tauri::async_runtime::spawn_blocking(move || {
+        picker.dialog().file().set_title("Сохранить файл").set_file_name(name).blocking_save_file()
+    }).await.map_err(|error| error.to_string())?;
+    let Some(path) = path else { return Ok(false) };
+    trusted_shell(&window)?;
+    if window.state::<Store>().session() != session { return Err("Сеанс сохранения завершён".into()); }
+    #[cfg(target_os = "android")]
+    let file = {
+        use tauri_plugin_fs::{FsExt, OpenOptions};
+        let mut options = OpenOptions::new();
+        options.write(true).truncate(true).create(true);
+        app.fs().open(path, options)
+    };
+    #[cfg(not(target_os = "android"))]
+    let file = fs::File::create(path.into_path().map_err(|error| error.to_string())?);
+    file.and_then(|mut file| file.write_all(bytes)).map_err(|error| error.to_string())?;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -569,7 +603,7 @@ pub fn run() {
     }
 
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(updates::android_plugin()).plugin(system_bars::plugin()).plugin(reminders::android_plugin()).plugin(branding::plugin()).plugin(chronos_widget::plugin());
+    let builder = builder.plugin(tauri_plugin_fs::init()).plugin(updates::android_plugin()).plugin(system_bars::plugin()).plugin(reminders::android_plugin()).plugin(branding::plugin()).plugin(chronos_widget::plugin());
 
     builder
         .manage(updates::Updates::default())
@@ -639,6 +673,7 @@ pub fn run() {
             data_conflict_blob,
             blob_get,
             blob_put,
+            save_export,
             apps_list,
             hub_info,
             branding::set_launcher_icon,

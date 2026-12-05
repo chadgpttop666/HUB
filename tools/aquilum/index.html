@@ -121,6 +121,16 @@
     <div class="history-heading"><h2 id="library-title">Библиотека</h2><form method="dialog"><button aria-label="Закрыть библиотеку">Закрыть</button></form></div>
     <ul id="books"></ul>
   </dialog>
+  <dialog id="note-attachments" class="hub-dialog" aria-labelledby="attachments-title">
+    <div class="history-heading"><h2 id="attachments-title" class="hub-dialog__title">Вложения заметки</h2><form method="dialog"><button class="hub-btn hub-btn--sm" type="submit">Закрыть</button></form></div>
+    <p id="note-attachment-empty" class="hub-muted" hidden>Вложений пока нет</p>
+    <ul class="hub-list" id="note-attachment-list"></ul>
+  </dialog>
+  <dialog id="image-preview" class="hub-dialog" aria-labelledby="image-preview-title">
+    <div class="history-heading"><h2 id="image-preview-title" class="hub-dialog__title"></h2><form method="dialog"><button class="hub-btn hub-btn--sm" type="submit">Закрыть</button></form></div>
+    <p id="image-preview-status" class="hub-hint" role="status"></p>
+    <img id="image-preview-content" alt="" hidden>
+  </dialog>
   <dialog id="book-reader" class="knowledge-dialog" aria-labelledby="reader-title">
     <div class="history-heading"><h2 id="reader-title">Читалка</h2><button id="reader-close" type="button" aria-label="Закрыть книгу">Закрыть</button></div>
     <article id="reader-text" tabindex="0" aria-label="Текст книги"></article>

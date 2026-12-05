@@ -17,11 +17,13 @@ const sortOptions = { default: "По умолчанию", manual: "Вручну�
 const records = new Map(), orders = new Map(), imports = new Map(), checked = new Set();
 const prefix = "records/", orderPrefix = "orders/", organizationKey = "organization", preferenceKey = "view-preferences";
 const date = new Intl.DateTimeFormat("ru", { dateStyle: "medium", timeStyle: "short" });
+const monthFormat = new Intl.DateTimeFormat("ru", { month: "long", year: "numeric" });
 const collator = new Intl.Collator("ru", { sensitivity: "base", numeric: true });
 const newId = () => crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
 const search = $("lists-search"), localSearch = $("local-search"), editor = $("editor"), menu = $("menu");
 const form = $("edit-form"), fields = form.elements, sectionForm = $("section-form"), moveForm = $("move-form");
 const pageSize = 100;
+const monthLimits = new Map();
 const filePreview = $("file-preview");
 const photoTypes = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", bmp: "image/bmp" };
 let editorFileUrls = [], previewUrl, previewRequest;
@@ -258,6 +260,33 @@ function sorted(rows, sorting, list = selected) {
   });
 }
 
+function completedMonth(entry) {
+  const date = new Date(entry.completedAt || entry.created);
+  if (!Number.isFinite(date.getTime())) return "";
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function completedGroups(rows, searching) {
+  const groups = new Map();
+  for (const entry of rows) {
+    const key = completedMonth(entry);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(entry);
+  }
+  const months = [...groups.keys()].sort().reverse();
+  return months.map((key, index) => {
+    const entries = groups.get(key);
+    const label = key ? monthFormat.format(new Date(entries[0].completedAt || entries[0].created)) : "Без даты";
+    const expanded = preferences.done?.months?.[key] ?? (searching || index === 0);
+    const count = monthLimits.get(key) || pageSize;
+    return `<li class="lists-month"><details${expanded ? " open" : ""}>
+      <summary data-month="${key}"><span>${esc(label)}</span><span class="hub-muted">${recordCount(entries.length)}</span></summary>
+      ${expanded ? `<ul class="lists-records">${entries.slice(0, count).map(entry => recordHTML(entry, false)).join("")}</ul>
+        ${count < entries.length ? `<button class="hub-btn hub-btn--sm hub-btn--quiet" type="button" data-more-month="${key}">Показать ещё ${Math.min(pageSize, entries.length - count)}</button>` : ""}` : ""}
+    </details></li>`;
+  }).join("");
+}
+
 function sectionNav(sections, groups, count, filter, words) {
   function item(id, total, found, section) {
     const name = sectionName(id);
@@ -306,6 +335,7 @@ function render() {
   const focus = document.activeElement;
   const focusedRow = focus?.closest("[data-id]");
   const focusedSection = focus?.closest("[data-section]")?.dataset.section;
+  const focusedMonth = focus?.closest("[data-month], [data-more-month]")?.closest("details")?.querySelector("[data-month]")?.dataset.month;
   closeMenu();
   const current = isTrash() ? trashList : lists[selected];
   const words = wordsIn(search.value), searching = words.length > 0;
@@ -334,6 +364,7 @@ function render() {
   const rows = sorted(query.length ? unfiltered.filter(entry => matchesSearch(entry, query, searching)) : [...unfiltered],
     searching ? "default" : sortingFor(selected));
   const projectWorkspace = loaded && selected === "projects" && !searching && !manageProjectList;
+  const byMonth = selected === "done" && !searching;
   const canAdd = loaded && !searching && supportsSections(selected);
 
   for (const button of $("tabs").querySelectorAll("[data-list]")) {
@@ -382,8 +413,9 @@ function render() {
   $("empty-action").textContent = query.length ? "Сбросить поиск" : "Добавить запись";
   $("empty-action").dataset.action = query.length ? "clear-query" : "add";
   $("empty-action").hidden = !query.length && !canAdd;
-  $("records").innerHTML = overview || projectWorkspace ? "" : rows.slice(0, limit).map(entry => recordHTML(entry, searching)).join("");
-  $("more").hidden = rows.length <= limit;
+  $("records").innerHTML = overview || projectWorkspace ? "" : byMonth ? completedGroups(rows, localWords.length > 0)
+    : rows.slice(0, limit).map(entry => recordHTML(entry, searching)).join("");
+  $("more").hidden = byMonth || rows.length <= limit;
   $("more").textContent = `Показать ещё ${Math.min(pageSize, Math.max(0, rows.length - limit))}`;
   $("add-row").hidden = !canAdd || !rows.length || overview || choosing;
   $("list-title").closest("header").hidden = projectWorkspace;
@@ -394,6 +426,7 @@ function render() {
   if (focus?.isConnected) return;
   if (focusedRow) focusRecord(focusedRow.dataset.id, focus.dataset.action || "edit");
   else if (focusedSection) visibleSectionButton(focusedSection)?.focus({ preventScroll: true });
+  else if (focusedMonth !== undefined) $("records").querySelector(`[data-month="${focusedMonth}"]`)?.focus({ preventScroll: true });
 }
 
 function visibleSectionButton(id) {
@@ -401,13 +434,14 @@ function visibleSectionButton(id) {
 }
 
 function focusRecord(id, action = "edit") {
-  const row = [...$("records").children].find(item => item.dataset.id === id);
+  const row = $("records").querySelector(`[data-id="${CSS.escape(id)}"]`);
   const target = row?.querySelector(`[data-action="${action}"]`) || row?.querySelector("button");
   (target || $("content-title").getClientRects().length && $("content-title") || $("list-title")).focus({ preventScroll: true });
 }
 
 function resetRows() {
   limit = pageSize;
+  monthLimits.clear();
   mobileSections = false;
 }
 
@@ -925,13 +959,21 @@ function locate(entry) {
   if (entry.list === "projects" && !$("project-workspace").hidden) { $("project-name").focus(); return; }
   const position = [...records.values()].map(currentRecord).filter(item => item.list === entry.list &&
     !item.trashedAt && (selection() === "all" || (item.sectionId || "unassigned") === selection()));
-  const index = sorted(position, sortingFor(selected)).findIndex(item => item.id === entry.id);
-  if (index >= limit) {
-    limit = Math.ceil((index + 1) / pageSize) * pageSize;
+  if (selected === "done") {
+    const key = completedMonth(entry);
+    const index = sorted(position.filter(item => completedMonth(item) === key), sortingFor(selected)).findIndex(item => item.id === entry.id);
+    remember({ months: { ...preferences.done?.months, [key]: true } });
+    if (index >= pageSize) monthLimits.set(key, Math.ceil((index + 1) / pageSize) * pageSize);
     render();
+  } else {
+    const index = sorted(position, sortingFor(selected)).findIndex(item => item.id === entry.id);
+    if (index >= limit) {
+      limit = Math.ceil((index + 1) / pageSize) * pageSize;
+      render();
+    }
   }
   focusRecord(entry.id);
-  [...$("records").children].find(row => row.dataset.id === entry.id)?.scrollIntoView({ block: "nearest" });
+  $("records").querySelector(`[data-id="${CSS.escape(entry.id)}"]`)?.scrollIntoView({ block: "nearest" });
 }
 
 function closeMenu(restoreFocus = false) {
@@ -975,6 +1017,9 @@ function openMenu(button) {
     if ([...records.values()].some(entry => !entry.trashedAt && currentRecord(entry).list === selected)) {
       actions.push(["Выбрать записи", startChoosing, "list-checks"]);
     }
+    const list = selected;
+    actions.push(["Выгрузить список", () => void run(() => exportList(list)), "download"]);
+    actions.push(["Загрузить из файла", () => $("list-archive").click(), "upload"]);
   }
   if (type === "sort") {
     const options = isTrash() ? Object.entries(sortOptions).filter(([id]) => id !== "manual") : Object.entries(sortOptions);
@@ -1015,6 +1060,135 @@ function openMenu(button) {
   }
   showMenu(button, actions);
 }
+
+async function exportList(list) {
+  const entries = orderedCollection(list), files = [], rows = [];
+  for (const entry of entries) {
+    const attachments = [];
+    for (const [index, file] of (entry.attachments || []).entries()) {
+      const blob = await attachment(entry, index);
+      files.push(blob);
+      attachments.push({ name: file.name, size: blob.size, type: blob.type || file.type || "" });
+    }
+    const { attachments: _files, inboxDeliveryId, placementRevision, ...record } = entry;
+    rows.push({ entry: record, files: attachments });
+  }
+  const archive = HubListArchive.create({
+    list, sections: sectionsFor(list), records: rows, sort: sortingFor(list),
+    steps: projects.archiveSteps(new Set(entries.map(entry => entry.id))),
+  }, files);
+  await hub.files.save(`Хаб-${lists[list].title}.hub-list`, archive);
+}
+
+const archiveId = id => typeof id === "string" && /^[a-z0-9._-]{1,128}$/i.test(id) && id !== "." && id !== "..";
+const archiveStrings = ["text", "created", "device", "source", "who", "outcome", "nextStep",
+  "decomposition", "completionCriteria", "discussionNotes", "noteCreatedAt", "completedAt"];
+
+function importRecord(entry, list) {
+  const record = { id: entry.id, list, text: "", tags: [], sectionId: archiveId(entry.sectionId) ? entry.sectionId : null };
+  for (const field of archiveStrings) if (typeof entry[field] === "string") record[field] = entry[field];
+  if (Array.isArray(entry.tags)) record.tags = entry.tags.filter(tag => typeof tag === "string");
+  if (list === "done" && typeof entry.completedFrom?.list === "string" && Object.hasOwn(lists, entry.completedFrom.list)) {
+    const { list, sectionId } = entry.completedFrom;
+    record.completedFrom = { list, sectionId: archiveId(sectionId) ? sectionId : null };
+  }
+  if (archiveId(entry.projectStep?.projectId) && archiveId(entry.projectStep?.stepId)) {
+    record.projectStep = { projectId: entry.projectStep.projectId, stepId: entry.projectStep.stepId };
+  }
+  return record;
+}
+
+async function importList(file) {
+  const archive = await HubListArchive.read(file);
+  const { list } = archive;
+  const invalid = () => new Error("Повреждён файл списка Хаба");
+  if (typeof list !== "string" || !Object.hasOwn(lists, list)) throw invalid();
+  const ids = new Set();
+  const rows = archive.records.map(({ entry, files }) => {
+    if (!archiveId(entry?.id) || ids.has(entry.id) || entry.list !== list) throw invalid();
+    ids.add(entry.id);
+    return { record: importRecord(entry, list), files };
+  });
+  const sections = archive.sections.map(section => {
+    if (!supportsSections(list) || !archiveId(section?.id) || typeof section.name !== "string" ||
+        !section.name.trim() || section.name.length > 80) throw invalid();
+    return { id: section.id, list, name: section.name, icon: Object.hasOwn(sectionIcons, section.icon) ? section.icon : "folder",
+      color: Object.hasOwn(sectionColors, section.color) ? section.color : "neutral" };
+  });
+  const steps = new Map(), stepKeys = new Set();
+  for (const item of archive.steps) {
+    if (!archiveId(item?.id) || !ids.has(item.projectId) || typeof item.text !== "string" || !Number.isFinite(item.order)) throw invalid();
+    const { id, projectId, order, text, completedAt } = item;
+    const key = `project-steps/${projectId}/${id}`;
+    if (stepKeys.has(key)) throw invalid();
+    stepKeys.add(key);
+    const value = { id, projectId, order, text, completed: item.completed === true,
+      completedAt: typeof completedAt === "string" ? completedAt : null, ...(item.deleted === true ? { deleted: true } : {}) };
+    if (item.linkedTaskId === `project-step-${projectId}-${id}`) value.linkedTaskId = item.linkedTaskId;
+    if (!steps.has(projectId)) steps.set(projectId, []);
+    steps.get(projectId).push([key, value]);
+  }
+  const existing = orderedCollection(list);
+  const taken = new Map(sectionsFor(list).map(section => [section.id, section]));
+  const mapped = new Map();
+  const addedSections = [];
+  for (const section of sections) {
+    const match = taken.get(section.id) || [...taken.values()].find(item => collator.compare(item.name, section.name) === 0);
+    if (match) mapped.set(section.id, match.id);
+    else {
+      taken.set(section.id, section);
+      mapped.set(section.id, section.id);
+      addedSections.push(section);
+    }
+  }
+  if (addedSections.length && rows.some(({ record }) => !records.has(record.id))) {
+    await saveOrganization({ ...organization, sections: [...organization.sections, ...addedSections] });
+  }
+  const saved = [];
+  try {
+    for (const { record, files } of rows) {
+      if (records.has(record.id)) continue;
+      record.sectionId = validSection(list, mapped.get(record.sectionId));
+      const attachments = [];
+      const base = `attachments/${record.id}/import-${newId()}`;
+      let written = false;
+      try {
+        for (const [index, file] of files.entries()) {
+          const key = `${base}/${index}`;
+          const blob = file.blob;
+          attachments.push({ key, name: file.name, size: blob.size, type: blob.type });
+          await hub.data.set(key, blob);
+        }
+        if (records.has(record.id) || hub.data.peek(prefix + record.id)) continue;
+        for (const [key, step] of steps.get(record.id) || []) {
+          await hub.data.set(key, step);
+          projects.accept(key, step);
+        }
+        if (records.has(record.id) || hub.data.peek(prefix + record.id)) continue;
+        await hub.data.set(prefix + record.id, { ...record, attachments });
+        written = true;
+        records.set(record.id, { ...record, attachments });
+        saved.push(record.id);
+      } finally {
+        if (!written) await Promise.allSettled(attachments.map(item => hub.data.remove(item.key)));
+      }
+    }
+    if (saved.length && (sortingFor(list) === "manual" || !existing.length && archive.sort === "manual")) {
+      const order = [...new Set([...existing.map(entry => entry.id), ...saved])];
+      await hub.data.set(orderPrefix + list, order);
+      orders.set(list, order);
+    }
+    select(list);
+    if (!existing.length && saved.length && Object.hasOwn(sortOptions, archive.sort)) remember({ sort: archive.sort });
+    H.toast(saved.length ? `Загружено ${recordCount(saved.length)}` : "Записи из файла уже есть в Хабе", { icon: "check" });
+  } finally { render(); }
+}
+
+$("list-archive").addEventListener("change", event => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (file) void run(() => importList(file));
+});
 
 menu.addEventListener("click", event => {
   const choice = event.target.closest("[data-choice]");
@@ -1128,6 +1302,18 @@ $("records").addEventListener("change", event => {
   if (event.target.checked) checked.add(id); else checked.delete(id);
   $("selection-count").textContent = `Выбрано ${checked.size}`;
   $("move-selected").disabled = checked.size === 0;
+});
+$("records").addEventListener("click", event => {
+  const summary = event.target.closest("[data-month]");
+  const more = event.target.closest("[data-more-month]");
+  if (summary) {
+    event.preventDefault();
+    remember({ months: { ...preferences.done?.months, [summary.dataset.month]: !summary.parentElement.open } });
+  } else if (more) {
+    const key = more.dataset.moreMonth;
+    monthLimits.set(key, (monthLimits.get(key) || pageSize) + pageSize);
+  } else return;
+  render();
 });
 
 // Указатель внутри приложения оставляет системный перенос файлов в ведении оболочки Tauri.

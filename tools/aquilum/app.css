@@ -94,6 +94,62 @@ html[data-hub-embedded] {
 
 .note-search input::placeholder { color: var(--text-faint); }
 .knowledge .hub-icon { width: 15px; height: 15px; flex-shrink: 0; }
+.knowledge .knowledge-image-tools {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-1);
+  margin-block-start: var(--space-1);
+  padding: var(--space-1);
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  animation: none;
+  line-height: normal;
+}
+.knowledge .knowledge-image-tools button {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  min-width: calc(var(--space-2) * 5);
+  min-height: calc(var(--space-2) * 5);
+  color: var(--text);
+  background: var(--surface-strong);
+}
+.knowledge .knowledge-image-tools button[hidden] { display: none; }
+.knowledge .knowledge-image-tools button svg { width: var(--space-4); height: var(--space-4); }
+.knowledge .knowledge-image-tools [data-resize-image] { touch-action: none; }
+.knowledge .knowledge-image-tools button:is(:hover, :focus-visible)::after {
+  content: attr(data-tip);
+  position: absolute;
+  inset-block-end: 100%;
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  z-index: 1;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--space-1);
+  color: var(--text);
+  background: var(--surface-strong);
+  font: var(--text-t-label);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.knowledge-attachment-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  overflow-wrap: anywhere;
+}
+#image-preview { width: min(94vw, var(--note-width, 740px)); }
+#image-preview-content {
+  display: block;
+  width: 100%;
+  max-height: 75dvh;
+  object-fit: contain;
+}
+#image-preview-content[hidden], #image-preview-status:empty { display: none; }
 
 .knowledge nav button {
   display: block;

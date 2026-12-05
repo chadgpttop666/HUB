@@ -25,6 +25,10 @@ export default defineConfig({
           ["documents/toggleTaskInFile", "dataview-gateway", "toggleTaskInFile"],
           ["docs/vaultAttachments", "attachments", "attachmentUrl, cachedAttachmentUrl, forgetAttachmentUrls"],
         ];
+        if (path.endsWith("/src/components/Editor/extensions/image/interaction.ts")) {
+          const controls = fileURLToPath(new URL("./image-controls.js", import.meta.url));
+          return `export { bindImageEmbedEvents } from ${JSON.stringify(controls)};`;
+        }
         const adapter = adapters.find(([module]) => path.endsWith(`/src/modules/${module}.ts`));
         if (!adapter) return;
         const [, file, exports] = adapter;

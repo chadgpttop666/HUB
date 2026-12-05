@@ -13,7 +13,7 @@ app="$checkout/aquilum-app"
 git -C "$checkout" submodule update --init --depth 1 aquilum-app/vendor/foliate-js
 stage="$(mktemp -d "$app/.hub-knowledge.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
-cp "$root/tools/aquilum/"{index.html,main.js,app.css,graph-gateway.js,note-history.js,aquilum-events.js,vite.config.mjs,attachments.js,folders.js,vaults.js,context-menu.js,reader.js,dataview-gateway.js} "$stage/"
+cp "$root/tools/aquilum/"{index.html,main.js,app.css,graph-gateway.js,note-history.js,aquilum-events.js,vite.config.mjs,attachments.js,folders.js,vaults.js,context-menu.js,reader.js,dataview-gateway.js,image-controls.js} "$stage/"
 cp -R "$root/tools/aquilum/dataview" "$stage/"
 node "$stage/dataview/prepare.mjs" "$app/core/src/search" "$stage/dataview"
 cargo build --locked --manifest-path "$stage/dataview/Cargo.toml" --release --target wasm32-unknown-unknown

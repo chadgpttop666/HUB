@@ -2,23 +2,25 @@ const { hub } = window;
 const root = "attachments/";
 const chunkSize = 4 * 1024 * 1024;
 const fileIdPattern = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
-const targetPattern = new RegExp(`^attachments/(${fileIdPattern})/(${fileIdPattern})/[^/]+$`);
-const images = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif", avif: "image/avif", bmp: "image/bmp" };
+const targetPattern = new RegExp(`^(attachments/[a-z0-9._-]{1,128}/${fileIdPattern})/[^/]+$`, "i");
+const images = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif", avif: "image/avif", bmp: "image/bmp", svg: "image/svg+xml" };
+const imageExtension = new Map(Object.entries(images).reverse().map(([ext, type]) => [type, ext]));
 const books = new Set(["epub", "fb2", "fbz", "mobi", "azw3"]);
 const urls = new Map(), pendingUrls = new Map();
 const extension = name => name.split(".").at(-1).toLowerCase();
 
-export function isImage(file) { return Object.hasOwn(images, extension(file.name)); }
+export function isImage(file) { return Object.hasOwn(images, extension(file.name)) || imageExtension.has(file.type); }
 export function isBook(file) { return books.has(extension(file.name)); }
 export function attachmentTarget(file) {
-  const name = file.name.replace(/[\\/\[\]#|\n\r]/g, "_");
+  let name = file.name.replace(/[\\/\[\]#|?\n\r]/g, "_");
+  if (!Object.hasOwn(images, extension(name)) && imageExtension.has(file.type)) name += `.${imageExtension.get(file.type)}`;
   return `${file.base}/${name}`;
 }
 
 export async function saveAttachment(noteId, file) {
   const base = `${root}${noteId}/${crypto.randomUUID()}`;
   const count = Math.ceil(file.size / chunkSize);
-  const name = (file.name || "Файл").slice(0, 240);
+  const name = (file.name || (imageExtension.has(file.type) ? `Изображение.${imageExtension.get(file.type)}` : "Файл")).slice(0, 240);
   const type = images[extension(name)] || file.type || "application/octet-stream";
   const record = { base, noteId, name, type, size: file.size, count };
   const attempted = [];
@@ -43,8 +45,19 @@ export async function listAttachments(noteId) {
 }
 
 export function attachmentByTarget(target) {
-  const match = targetPattern.exec(target);
-  return match && hub.data.peek(`${root}${match[1]}/${match[2]}/meta`);
+  const match = typeof target === "string" && targetPattern.exec(target);
+  if (!match) return;
+  const base = match[1];
+  if (base.split("/").some(part => part === "." || part === "..")) return;
+  const record = hub.data.peek(`${base}/meta`);
+  return record?.base === base ? record : undefined;
+}
+
+export async function deleteAttachment(record) {
+  const keys = await hub.data.keys(`${record.base}/chunks/`);
+  for (const key of keys) await hub.data.remove(key);
+  await hub.data.remove(`${record.base}/meta`);
+  forgetAttachmentUrls(record.base);
 }
 
 export async function readAttachment(record) {
@@ -66,10 +79,13 @@ export function cachedAttachmentUrl(_workspace, target) {
   return urls.get(target);
 }
 
-export function forgetAttachmentUrls() {
-  for (const url of urls.values()) URL.revokeObjectURL(url);
-  urls.clear();
-  pendingUrls.clear();
+export function forgetAttachmentUrls(base) {
+  const matches = target => !base || target.startsWith(`${base}/`);
+  for (const [target, url] of urls) if (matches(target)) {
+    URL.revokeObjectURL(url);
+    urls.delete(target);
+  }
+  for (const target of pendingUrls.keys()) if (matches(target)) pendingUrls.delete(target);
 }
 
 export function attachmentUrl(workspace, target) {
