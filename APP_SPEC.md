@@ -139,6 +139,8 @@ hub.apps.onOpen(({ open, id, sourceApp }) => showScreen(open, id));
 
 ### Карточка на «Сегодня»: `hub.today`
 
+Мосты рецензий, читалки и анимаций достижений доступны встроенным «Книгам» и «9 спискам». Песочница приложения не получает доступ к микрофону или камере.
+
 Приложение отдаёт **данные**, хаб рисует карточку сам.
 
 ```js
@@ -336,7 +338,7 @@ HubUI.greeting();                                       // «Добрый веч
 
 `<i data-icon="имя">`, размеры 16 (`hub-icon--sm`), 20 (обычный), 24 (`hub-icon--lg`). Только эти имена:
 
-`alarm-clock`, `archive`, `arrow-big-up`, `arrow-down`, `arrow-left`, `arrow-right`, `arrow-up`, `battery-medium`, `bell`, `book-open`, `book-open-text`, `brain`, `calendar`, `calendar-days`, `chart-column`, `check`, `check-check`, `chevron-down`, `chevron-left`, `chevron-right`, `chevron-up`, `circle-alert`, `circle-check`, `circle-x`, `clock`, `cloud`, `cloud-check`, `cloud-off`, `cloud-upload`, `command`, `copy`, `corner-down-left`, `database`, `download`, `dumbbell`, `ellipsis`, `ellipsis-vertical`, `external-link`, `eye`, `eye-off`, `file-archive`, `file-text`, `fingerprint`, `folder`, `folder-plus`, `folder-sync`, `forward`, `git-compare-arrows`, `globe`, `hard-drive`, `hourglass`, `house`, `image`, `image-plus`, `inbox`, `info`, `key-round`, `keyboard`, `languages`, `layers`, `layout-grid`, `leaf`, `lightbulb`, `list-checks`, `list-todo`, `lock`, `lock-open`, `mic`, `minus`, `monitor`, `monitor-smartphone`, `moon`, `notebook-pen`, `package`, `palette`, `panel-left`, `pause`, `pencil`, `play`, `plus`, `printer`, `refresh-cw`, `repeat`, `rotate-ccw`, `search`, `send-horizontal`, `settings`, `share-2`, `shield-check`, `signal`, `sliders-horizontal`, `smartphone`, `sun`, `sunrise`, `tag`, `timer`, `trash-2`, `trees`, `triangle-alert`, `type`, `undo-2`, `upload`, `wifi`, `x`
+`alarm-clock`, `archive`, `arrow-big-up`, `arrow-down`, `arrow-left`, `arrow-right`, `arrow-up`, `battery-medium`, `bell`, `book-open`, `book-open-text`, `brain`, `calendar`, `calendar-days`, `chart-column`, `check`, `check-check`, `chevron-down`, `chevron-left`, `chevron-right`, `chevron-up`, `circle-alert`, `circle-check`, `circle-x`, `clock`, `cloud`, `cloud-check`, `cloud-off`, `cloud-upload`, `command`, `copy`, `corner-down-left`, `database`, `download`, `dumbbell`, `ellipsis`, `ellipsis-vertical`, `external-link`, `eye`, `eye-off`, `file-archive`, `file-text`, `fingerprint`, `folder`, `folder-plus`, `folder-sync`, `forward`, `git-compare-arrows`, `globe`, `hard-drive`, `hourglass`, `house`, `image`, `image-plus`, `inbox`, `info`, `key-round`, `keyboard`, `languages`, `layers`, `layout-grid`, `leaf`, `lightbulb`, `list-checks`, `list-todo`, `lock`, `lock-open`, `minus`, `monitor`, `monitor-smartphone`, `moon`, `notebook-pen`, `package`, `palette`, `panel-left`, `pause`, `pencil`, `play`, `plus`, `printer`, `refresh-cw`, `repeat`, `rotate-ccw`, `search`, `send-horizontal`, `settings`, `share-2`, `shield-check`, `signal`, `sliders-horizontal`, `smartphone`, `sun`, `sunrise`, `tag`, `timer`, `trash-2`, `trees`, `triangle-alert`, `type`, `undo-2`, `upload`, `wifi`, `x`
 
 ## Нельзя
 

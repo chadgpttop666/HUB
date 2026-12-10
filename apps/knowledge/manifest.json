@@ -7,7 +7,8 @@
   "entry": "index.html",
   "accepts": [{ "type": "notes", "label": "Новая заметка в Базе знаний", "files": true }],
   "actions": [
-    "note"
+    "note",
+    "book-file"
   ],
   "permissions": {
     "network": [],

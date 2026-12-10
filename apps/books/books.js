@@ -97,7 +97,10 @@ function materialPane(book) {
   const list = [...materials.entries()].filter(([id]) => id.startsWith(book.id + "/")).map(([, item]) => item);
   return `<div class="book-pane">${list.map(item => `<article class="hub-glass" style="padding:var(--space-3)">
     ${item.text ? `<blockquote>${esc(item.text)}</blockquote>` : ""}<p class="book-meta">${esc([item.page ? "Стр. " + item.page : "", item.source, item.comment].filter(Boolean).join(" · "))}</p>
-    <div class="hub-btn-row">${(item.files || []).map((name, i) => button(name, "download-material", `data-item="${esc(item.id)}" data-file="${i}"`)).join("")}
+    <div class="hub-btn-row">${(item.files || []).map((name, i) => {
+      const attrs = `data-item="${esc(item.id)}" data-file="${i}"`;
+      return /\.(pdf|epub)$/i.test(name) ? button(`Читать · ${name}`, "read-material", attrs) : button(name, "download-material", attrs);
+    }).join("")}
     ${item.text ? button("В Корзину для Повторения", "question", `data-item="${esc(item.id)}"`) : ""}${button("Удалить", "remove-material", `data-item="${esc(item.id)}"`)}</div></article>`).join("")}
     ${list.length ? "" : '<p class="hub-muted">Цитат и материалов пока нет.</p>'}
     <form class="book-pane" data-book-section="quote">${area("text", "Цитата или тезис", "", 4000, 3)}
@@ -296,6 +299,11 @@ async function action(element) {
     const blob = name && await hub.data.get(`material-files/${active}/${item}/${Number(file)}`);
     if (!(blob instanceof Blob)) throw Error("Файл ожидает синхронизации");
     await hub.files.save(name, blob); return;
+  }
+  if (action === "read-material" && book && bookId(item)) {
+    const result = await hub.books.readFile(book.id, item, Number(file));
+    await hub.apps.open("knowledge", { open: "book-file", id: result.id });
+    return;
   }
   if (action === "remove-material" && bookId(item) && confirm("Удалить материал?")) {
     const key = active + "/" + item;

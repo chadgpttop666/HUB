@@ -145,6 +145,22 @@ export async function publishBookReview(bookId, active) {
   return id;
 }
 
+export async function publishBookFile(bookId, itemId, index, active) {
+  const isId = value => typeof value === "string" && /^[a-zA-Z0-9._-]{1,90}$/.test(value) && ![".", ".."].includes(value);
+  if (!isId(bookId) || !isId(itemId) || !Number.isInteger(index) || index < 0 || index >= 8) throw Error("Проверьте материал книги");
+  const { json } = await core.dumpKeys("books", [`books/${bookId}`, `materials/${bookId}/${itemId}`]);
+  const book = json[`books/${bookId}`], material = json[`materials/${bookId}/${itemId}`];
+  const name = material?.files?.[index];
+  if (book?.id !== bookId || material?.id !== itemId || typeof name !== "string" || !/\.(pdf|epub)$/i.test(name)) throw Error("Выберите PDF или EPUB из материалов книги");
+  const id = await importId("book-reader", bookId, itemId, index);
+  if (await core.get(ns, `trash/${id}`)) throw Error("Восстановите файл книги из мусора Базы знаний");
+  const file = await core.get("books", `material-files/${bookId}/${itemId}/${index}`);
+  if (!(file instanceof Blob) || file.size > 32 * 1024 * 1024) throw Error("Файл ожидает синхронизации или превышает 32 МиБ");
+  active();
+  const changed = await importNote(id, { text: `${book.title}\n\n${material.text || ""}` }, [new File([file], name, { type: file.type })], { active });
+  return { id, changed };
+}
+
 export async function undoKnowledgeDelivery(delivery, restore, pending) {
   const id = await importId("inbox", delivery.id);
   const key = `notes/${id}`, marker = `trash/${id}`;

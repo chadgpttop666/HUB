@@ -8,7 +8,7 @@ import { affectsStatistics, readChronosActivity, statisticsDiary, statisticsRepo
 import { metricPrefix, publishMetric, readMetrics } from "./app-metrics.js";
 import { calendarAction, reminderAction, confirmAppAlarm, checkedFiles, pickFiles } from "./app-api.js";
 import { listKnowledgeTrash, changeKnowledgeTrash } from "./knowledge-trash.js";
-import { knowledgeCard, migrateListNotes, publishBookReview, receiveKnowledgeDelivery, undoKnowledgeDelivery } from "./knowledge-import.js";
+import { knowledgeCard, migrateListNotes, publishBookFile, publishBookReview, receiveKnowledgeDelivery, undoKnowledgeDelivery } from "./knowledge-import.js";
 
 const SANDBOX = "allow-scripts allow-downloads allow-modals";
 const randomToken = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
@@ -812,6 +812,15 @@ export class AppHost {
           reply({ id: note });
           break;
         }
+        case "books.readFile": {
+          active();
+          if (id !== "books" || this.apps.get(id)?.source !== "builtin" || this.apps.get("knowledge")?.source !== "builtin") throw Error("Действие доступно встроенным «Книгам»");
+          const result = await this.enqueue(f, () => publishBookFile(p.id, p.item, p.index, active));
+          this.knowledgeChanged(result.changed);
+          await this.refreshData("knowledge", result.changed);
+          reply({ id: result.id });
+          break;
+        }
         case "books.publication": {
           active();
           if (id !== "books" || this.apps.get(id)?.source !== "builtin" || !["copy", "share"].includes(p.action)) throw Error("Действие доступно встроенным «Книгам»");
@@ -841,6 +850,7 @@ export class AppHost {
             if (!Array.isArray(target.manifest.actions) || typeof open !== "string" || !target.manifest.actions.includes(open)
               || (record !== undefined && (typeof record !== "string" || record.length > 128))) throw new Error("Приложение не поддерживает этот экран");
             action = { open, id: record, sourceApp: id };
+            if (open === "book-file" && (id !== "books" || this.apps.get(id)?.source !== "builtin" || target.source !== "builtin")) throw Error("Действие доступно встроенным «Книгам»");
             if (open === "book-reading") {
               if (id !== "books" || this.apps.get(id)?.source !== "builtin" || target.source !== "builtin"
                 || !/^[a-zA-Z0-9._-]{1,90}$/.test(record || "") || [".", ".."].includes(record)) throw Error("Проверьте книгу");

@@ -177,6 +177,7 @@ try {
     await modal.getByLabel("Автор", { exact: true }).fill("Елена Северина");
     await modal.getByLabel("Страниц", { exact: true }).fill("200");
     await modal.getByLabel("Слов на страницу").fill("250");
+    await modal.getByLabel("Жанры через запятую").fill("История, Городоведение");
     await modal.getByLabel("Статус", { exact: true }).selectOption("read");
     await modal.getByLabel("Закончил читать").fill("2026-12-09");
     await modal.getByRole("button", { name: "Сохранить книгу" }).click();
@@ -212,6 +213,32 @@ try {
     await share.getByRole("button", { name: "Закрыть" }).click();
     await books.getByRole("button", { name: "Заметка в Базе знаний" }).click();
     await knowledge.locator(".cm-content").getByText(/историю улиц/).first().waitFor();
+    const bookId = await page.evaluate(async encoded => {
+      const { core, host } = window.__hubShell;
+      const { json } = await core.dump("books", "books");
+      const book = Object.values(json).find(value => value.title === "Город и время");
+      const input = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+      const name = "Конспект для книги.pdf", key = `materials/${book.id}/test-material`;
+      await core.set("books", `material-files/${book.id}/test-material/0`, new File([input], name, { type: "application/pdf" }));
+      await core.set("books", key, { v: 1, id: "test-material", text: "Материал книги", files: [name] });
+      await host.refreshData("books", [key]);
+      return book.id;
+    }, pdfData().toString("base64"));
+    await open("books", { open: "book", id: bookId });
+    await books.getByRole("button", { name: "Цитаты", exact: true }).click();
+    await books.getByRole("button", { name: /Читать · Конспект для книги/ }).click();
+    const reader = knowledge.getByRole("dialog", { name: "Просмотр PDF" });
+    await reader.getByText("Страница 1 из 1").waitFor();
+    await reader.getByRole("button", { name: "Закрыть" }).click();
+    await open("statistics", { open: "dashboard" });
+    const stats = app("statistics");
+    await stats.locator("#stats-dashboard .dashboard-card").first().waitFor();
+    const booksReport = await stats.locator("body").evaluate(async () => {
+      const { books } = await hub.stats.report("2026-12-09", "2026-12-10");
+      return books[0];
+    });
+    assert.deepEqual(booksReport.genres, { История: 1, Городоведение: 1 });
+    assert.deepEqual([booksReport.pairedDifficulty, booksReport.pairedValue], [32000, 128000]);
   });
 
   await test("Империя, Мрамор и автоматический Сенат", async () => {

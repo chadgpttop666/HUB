@@ -1210,8 +1210,12 @@ async function start() {
 }
 const ready = start();
 hub.apps.onOpen(async action => {
-  if (action.open !== "note") return;
+  if (action.open !== "note" && !(action.open === "book-file" && action.sourceApp === "books")) return;
   await ready;
   openNote(action.id);
+  if (action.open === "book-file" && activeId === action.id) {
+    const file = (await listAttachments(action.id)).find(record => /\.(pdf|epub)$/i.test(record.name));
+    if (file) await openAttachment(file);
+  }
 });
 void ready.catch(showError);

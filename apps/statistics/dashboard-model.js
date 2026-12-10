@@ -40,6 +40,8 @@
     readingTime: { source: "books", title: "Время чтения", unit: "time" },
     bookDifficulty: { source: "books", title: "Сложность прочитанных книг", unit: "number" },
     bookValue: { source: "books", title: "Ценность прочитанных книг", unit: "number" },
+    bookEfficiency: { source: "books", title: "Сложность на единицу ценности", unit: "number", ratio: true, ratioScale: 1 },
+    bookGenres: { source: "books", title: "Прочитанные книги по жанрам", unit: "count", default: "sum" },
   };
   const sourceNames = { chronos: "Хронос", "my-day": "Мой день", lists: "9 списков и проекты", review: "Повторение",
     knowledge: "База знаний", inbox: "Корзина", calendar: "Календарь", books: "Книги", external: "Другие приложения" };
@@ -171,6 +173,8 @@
       case "readingTime": return flat("books", row => row.minutes);
       case "bookDifficulty": return flat("books", row => row.difficulty);
       case "bookValue": return flat("books", row => row.value);
+      case "bookEfficiency": return ratios("books", row => [row.pairedDifficulty, row.pairedValue]);
+      case "bookGenres": return (report.books || []).flatMap(row => Object.entries(row.genres).map(([genre, value]) => ({ date: row.date, genre, value })));
       default: return [];
     }
   }
@@ -188,10 +192,10 @@
     const reduce = items => {
       if (!metric.ratio) return aggregate(items.map(item => item.value), card.op || metric.default || "sum");
       const den = items.reduce((sum, item) => sum + item.den, 0);
-      return den ? 100 * items.reduce((sum, item) => sum + item.num, 0) / den : null;
+      return den ? (metric.ratioScale ?? 100) * items.reduce((sum, item) => sum + item.num, 0) / den : null;
     };
     const group = row => {
-      if (card.group === "category" || card.group === "activity") return row[card.group] || "—";
+      if (["category", "activity", "genre"].includes(card.group)) return row[card.group] || "—";
       if (card.group === "month") return row.date.slice(0, 7);
       if (card.group === "week") return shift(row.date, -((noon(row.date).getDay() + 6) % 7));
       return row.date;

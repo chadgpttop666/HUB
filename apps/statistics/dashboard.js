@@ -119,7 +119,9 @@
     const comparison = against && Number.isFinite(base?.value) && Number.isFinite(against.value) ?
       `<p class="hub-muted">Сравнение полных дней · ${esc(M.format(base.value, result.unit))} и ${esc(M.format(against.value, result.unit))}
       <br>${reference.first} — ${reference.through}</p>` : "";
-    const caption = result.denominator ? `<p class="hub-muted">Знаменатель · ${result.denominator} ${card.metric === "remembered" ? "проверенных ответов" : "непропущенных целей"}</p>`
+    const denominatorLabel = { remembered: "проверенных ответов", bookEfficiency: "суммарной ценности" }[card.metric] || "непропущенных целей";
+    const caption = result.denominator ? `<p class="hub-muted">Знаменатель · ${M.format(result.denominator, "number")} ${denominatorLabel}</p>`
+      : card.metric === "bookGenres" ? '<p class="hub-muted">Книга может относиться к нескольким жанрам.</p>'
       : card.chart === "ring" && ["category", "activity"].includes(card.group)
         ? `<p class="hub-muted">Доли от суммы после фильтра · ${esc(M.format(result.value, result.unit))}</p>` : "";
     const chart = graphic ? `<canvas width="720" height="300" role="img" aria-label="${esc(card.title)}"></canvas><p class="hub-hint dashboard-tooltip" aria-live="polite"></p>` : "";
@@ -287,6 +289,10 @@
   function optionsFor(card) {
     const metric = own(M.measures, card.metric) ? M.measures[card.metric] : null;
     const chronos = metric?.source === "chronos", time = card.metric === "minutes", formula = card.metric === "formula";
+    if (card.metric === "bookGenres") return {
+      chartOptions: { table: M.charts.table, rank: M.charts.rank, bars: M.charts.bars }, op: { sum: "Сумма" },
+      groups: { genre: "По жанрам" }, chronos: false, formula: false,
+    };
     const chartOptions = Object.fromEntries(Object.entries(M.charts).filter(([id]) =>
       !["heat", "histogram", "box", "stacked", "percent", "ring", "rank"].includes(id)
       || time && ["ring", "rank", "heat", "stacked", "percent"].includes(id) || chronos && ["histogram", "box"].includes(id)));
@@ -333,7 +339,7 @@
       const available = optionsFor(draft);
       if (!own(available.chartOptions, draft.chart) || !own(available.groups, draft.group)) throw Error("Выберите совместимые параметры карточки");
       if (!available.chronos) { draft.category = ""; draft.activity = ""; draft.utc = false; }
-      if ((draft.chart === "ring" || draft.chart === "rank") && !["category", "activity"].includes(draft.group)) draft.group = "category";
+      if ((draft.chart === "ring" || draft.chart === "rank") && !["category", "activity", "genre"].includes(draft.group)) draft.group = "category";
       if (draft.trend !== "off" && (draft.group !== "day" || !["line", "bars"].includes(draft.chart))) draft.trend = "off";
       if (available.formula) M.parseFormula(draft.formula);
       return draft;

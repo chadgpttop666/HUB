@@ -96,7 +96,8 @@ export async function statisticsReport(first, after, builtIn, state) {
 }
 
 function bookReport(dates, store, activity) {
-  const days = new Map(dates.map(date => [date, { date, read: null, minutes: null, difficulty: null, value: null }]));
+  const days = new Map(dates.map(date => [date, { date, read: null, minutes: null, difficulty: null, value: null,
+    pairedDifficulty: null, pairedValue: null, genres: Object.create(null) }]));
   const bookIds = new Set();
   const add = (day, key, value) => { if (day && Number.isFinite(value)) day[key] = (day[key] ?? 0) + value; };
   for (const [key, book] of Object.entries(store)) {
@@ -106,10 +107,18 @@ function bookReport(dates, store, activity) {
     const day = days.get(book.finished);
     if (!day) continue;
     add(day, "read", 1);
+    const genres = Array.isArray(book.genres) ? book.genres.filter(genre => typeof genre === "string" && genre.trim() && genre.length <= 60) : [];
+    for (const genre of new Set(genres.length ? genres : ["Без жанра"])) {
+      day.genres[genre] = (day.genres[genre] ?? 0) + 1;
+    }
     const scale = values => Object.fromEntries(Object.entries(values || {}).filter(([, value]) => Number.isInteger(value) && value >= 1 && value <= 5));
     const score = window.HubBookScore(scale(store[`evaluation/${book.id}`]), book.pages, book.wordsPerPage);
     add(day, "difficulty", score.difficulty?.index);
     add(day, "value", score.value?.index);
+    if (score.difficulty && score.value) {
+      add(day, "pairedDifficulty", score.difficulty.index);
+      add(day, "pairedValue", score.value.index);
+    }
   }
   const tracked = new Set();
   for (const row of activity) if (bookIds.has(row.bookId) && row.endedAt != null) tracked.add(row.bookId);

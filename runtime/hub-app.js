@@ -281,6 +281,7 @@ document.addEventListener("contextmenu", event => event.preventDefault());
     achievements: appId === "nine-lists" ? { show: function (kind) { return call("achievements.show", { kind: kind }); } } : undefined,
     books: appId === "books" ? {
       knowledge: function (id) { return call("books.knowledge", { id: id }); },
+      readFile: function (id, item, index) { return call("books.readFile", { id: id, item: item, index: index }); },
       publication: function (action, name, blob) { return call("books.publication", { action: action, name: name, blob: blob }); },
     } : undefined,
     version: 2,
