@@ -10,7 +10,11 @@
     const value = complete(b) ? b.reduce((product, n) => product * n, 1) : null;
     const volume = Number.isFinite(pages) && pages > 0 && Number.isFinite(words) && words > 0 ? pages * words / 100 : 1;
     const round = number => Math.round(number * 10) / 10;
-    const calculate = raw => raw == null ? null : { base: round(raw), index: round(raw * volume), normalized: round(Math.min(10, raw ** 0.25)) };
+    const calculate = raw => {
+      if (raw == null) return null;
+      const base = round(raw);
+      return { base, index: round(raw * volume), normalized: round(Math.min(10, base ** 0.25)) };
+    };
     return { difficulty: calculate(difficulty), value: calculate(value), volume };
   }
   window.HubBookScore = booksScore;

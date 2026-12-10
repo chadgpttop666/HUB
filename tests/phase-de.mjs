@@ -189,9 +189,11 @@ try {
     await books.getByRole("button", { name: "Сохранить оценки" }).click();
     const values = await books.locator("body").evaluate(() => {
       const { difficulty, value } = window.HubBookScore(Object.fromEntries(bookFactors.map(([key]) => [key,4])), 200, 250);
-      return [difficulty.base, difficulty.index, value.base, value.index];
+      const edge = window.HubBookScore({ linguisticDifficulty: 1, conceptualDifficulty: 1, structuralComplexity: 1,
+        contextualDistance: 1, clarityOfExposition: 3 }).difficulty;
+      return [difficulty.base, difficulty.index, value.base, value.index, edge.normalized];
     });
-    assert.deepEqual(values, [64, 32000, 256, 128000]);
+    assert.deepEqual(values, [64, 32000, 256, 128000, 0.7]);
     await books.getByRole("button", { name: "Рецензия", exact: true }).click();
     await books.getByLabel("Короткий тезис").fill("Хороший пример того, как повседневные маршруты меняют восприятие времени.");
     await books.getByLabel("Текст рецензии").fill("Автор рассматривает историю улиц и общественных пространств. Особое внимание уделено памяти города.\n\nПодойдёт тем, кому интересна повседневная история.");
