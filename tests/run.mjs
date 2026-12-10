@@ -189,10 +189,23 @@ await test("корзина требует решения для записи и�
     eq(await box.locator("#triage [data-target], #triage img[data-preview]").count(), 0);
     await box.keyboard.press("2");
     eq(await box.evaluate(() => window.__hubShell.state.deliveries.length), 0);
+    await box.getByRole("button", { name: "Решить позже" }).click();
+    await box.locator("#screen-today:not([hidden])").waitFor();
+    await box.evaluate(() => window.__hubShell.go("triage"));
+    await box.getByText("Эта запись была добавлена без авторизации. Вы добавляли её?").waitFor();
     await box.getByRole("button", { name: "Да", exact: true }).click();
     await box.getByText("Куда перенести").waitFor();
     assert(await box.evaluate(async () => (await window.__hubShell.core.get("hub", "inbox/review")).captureReviewed));
     eq(await box.locator("#triage img[data-preview]").count(), 0);
+    await box.evaluate(async () => {
+      const { state, core, go } = window.__hubShell;
+      await core.set("hub", "inbox/review", { ...(await core.get("hub", "inbox/review")), captureReviewed: false });
+      await state.load();
+      go("triage");
+    });
+    await box.getByRole("button", { name: "Нет, в мусор" }).click();
+    await box.getByText("Перемещено в мусор", { exact: true }).waitFor();
+    assert(await box.evaluate(async () => (await window.__hubShell.core.get("hub", "inbox/review")).trashedAt));
   } finally { await box.close(); }
 });
 
@@ -908,7 +921,8 @@ await test("настройки Android видны при скрытых пане
     eq(await native.locator("#sync-pending").innerText(), "2 изменения", "видна очередь");
     assert((await native.locator("#sync-received").innerText()).includes("3 изменения"), "видна последняя загрузка");
     assert((await native.locator("#sync-applied").innerText()).includes("1 изменение"), "видно последнее применение");
-    await native.locator("#sync-peers").getByText(/получен журнал №4.*применён №3/).waitFor();
+    const peers = await native.locator("#sync-peers").innerText();
+    assert(peers.includes("получен журнал №4") && peers.includes("применён №3"), "видны оба номера журнала");
     await native.evaluate(() => window.__syncTest.status({
       state: "error", phase: "send", pending: 2, problem: { code: "timeout", message: "Drive не ответил вовремя" }, retryAt: Date.now() + 60000,
     }));

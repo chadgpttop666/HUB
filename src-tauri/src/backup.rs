@@ -53,20 +53,59 @@ fn add<W: Write + Seek>(zip: &mut ZipWriter<W>, name: &str, bytes: &[u8]) -> Res
     zip.write_all(bytes).map_err(|e| e.to_string())
 }
 
-fn validate_inbox(store: &Store, metadata: &Record, value: &Value) -> Result<(), String> {
-    let Some(id) = metadata.key.strip_prefix("inbox/").filter(|_| metadata.namespace == "hub") else {
+fn validate_file(store: &Store, record: &Record, key: &str, size: Option<u64>) -> Result<(), String> {
+    let stat = store.stat(&record.namespace, key)?;
+    if stat.is_some_and(|stat| stat.kind == "blob" && size.is_none_or(|size| stat.size == size)) {
         return Ok(());
-    };
+    }
+    Err(format!("В записи {}/{} отсутствует или повреждено вложение {key}", record.namespace, record.key))
+}
+
+fn validate_links(store: &Store, record: &Record, value: &Value) -> Result<(), String> {
     if value["purging"] == true { return Ok(()); }
-    if let Some(files) = value["attachments"].as_array() {
-        for (index, file) in files.iter().enumerate() {
-            let actual = store.stat("hub", &format!("inbox-files/{id}/{index}"))?;
-            if !actual.is_some_and(|stat| stat.kind == "blob" && file["size"].as_u64().is_none_or(|size| size == stat.size)) {
-                return Err(format!("В записи корзины {id} отсутствует или повреждено вложение №{}", index + 1));
+    match record.namespace.as_str() {
+        "hub" if record.key.starts_with("inbox/") || record.key.starts_with("deliveries/") => {
+            let item = if record.key.starts_with("deliveries/") { &value["item"] } else { value };
+            if let Some(files) = item["attachments"].as_array() {
+                let id = record.key.strip_prefix("inbox/").or_else(|| item["id"].as_str())
+                    .ok_or("У записи Корзины с вложениями отсутствует идентификатор")?;
+                for (index, file) in files.iter().enumerate() {
+                    validate_file(store, record, &format!("inbox-files/{id}/{index}"), file["size"].as_u64())?;
+                }
             }
         }
+        "nine-lists" if record.key.starts_with("records/") => {
+            if let Some(files) = value["attachments"].as_array() {
+                let id = record.key.trim_start_matches("records/");
+                for file in files {
+                    let key = file["key"].as_str().filter(|key| key.starts_with(&format!("attachments/{id}/")))
+                        .ok_or_else(|| format!("Некорректная ссылка на вложение в записи «9 списков»: {id}"))?;
+                    validate_file(store, record, key, file["size"].as_u64())?;
+                }
+            }
+        }
+        "knowledge" if record.key.starts_with("attachments/") && record.key.ends_with("/meta") => {
+            const CHUNK: u64 = 4 * 1024 * 1024;
+            let base = record.key.trim_end_matches("/meta");
+            let size = value["size"].as_u64().filter(|&size| size <= 32 * CHUNK);
+            let size = size.filter(|size| value["base"] == base && value["count"].as_u64() == Some(size.div_ceil(CHUNK)))
+                .ok_or_else(|| format!("Некорректное описание вложения Базы знаний: {base}"))?;
+            for index in 0..size.div_ceil(CHUNK) {
+                validate_file(store, record, &format!("{base}/chunks/{index}"), Some((size - index * CHUNK).min(CHUNK)))?;
+            }
+        }
+        _ => {}
     }
     Ok(())
+}
+
+fn linked_record(record: &Record) -> bool {
+    match record.namespace.as_str() {
+        "hub" => record.key.starts_with("inbox/") || record.key.starts_with("deliveries/"),
+        "nine-lists" => record.key.starts_with("records/"),
+        "knowledge" => record.key.starts_with("attachments/") && record.key.ends_with("/meta"),
+        _ => false,
+    }
 }
 
 pub(crate) fn write<W: Write + Seek>(
@@ -96,7 +135,7 @@ pub(crate) fn write<W: Write + Seek>(
                 let mut payload = Zeroizing::new(header_len.to_le_bytes().to_vec());
                 payload.extend_from_slice(&metadata);
                 if let Some(value) = json {
-                    validate_inbox(store, &record, &value)?;
+                    validate_links(store, &record, &value)?;
                     serde_json::to_writer(&mut *payload, &value).map_err(|e| e.to_string())?;
                 } else {
                     let size = blob.as_ref().and_then(|meta| meta["size"].as_u64()).ok_or("Размер вложения неизвестен")?;
@@ -158,7 +197,7 @@ pub(crate) fn restore<R: Read + Seek>(
     let created = crypto::create(password)?;
     staging.open_with_key(created.key, true)?;
     let mut records = BTreeSet::new();
-    let mut inbox = Vec::new();
+    let mut links = Vec::new();
     for index in 0..manifest.count {
         let name = entry_name(index);
         let sealed = entry(&mut zip, index + 1, &name, MAX_RECORD + 44)?;
@@ -178,13 +217,13 @@ pub(crate) fn restore<R: Read + Seek>(
         } else {
             let json = serde_json::from_slice(&plain[start..]).map_err(|_| "Данные записи повреждены")?;
             staging.set_json_quiet(&record.namespace, &record.key, &json)?;
-            if record.namespace == "hub" && record.key.starts_with("inbox/") { inbox.push(record); }
+            if linked_record(&record) { links.push(record); }
         }
         if (index + 1) % 32 == 0 { progress(index + 1); }
     }
-    for record in inbox {
-        let value = staging.get_json("hub", &record.key)?.ok_or("Запись корзины не восстановилась")?;
-        validate_inbox(staging, &record, &value)?;
+    for record in links {
+        let value = staging.get_json(&record.namespace, &record.key)?.ok_or("Запись с вложением не восстановилась")?;
+        validate_links(staging, &record, &value)?;
     }
     progress(manifest.count);
     Ok((created.file, created.recovery))
@@ -211,7 +250,15 @@ mod tests {
         source.set_json("calendar", "events/ноябрь", &json!({"title":"встреча"})).unwrap();
         source.set_json("chronos", "sessions/1", &json!({"duration":1500})).unwrap();
         source.set_json("third-party", "records/test", &Value::Null).unwrap();
-        source.set_blob("hub", "packages/apps/third-party/index.html", "", b"<html>").unwrap();
+        let package = "apps/third-party/releases/test/index.html";
+        source.set_blob("hub", package, "", b"<html>").unwrap();
+        let knowledge = "attachments/note/file";
+        source.set_json("knowledge", &format!("{knowledge}/meta"),
+            &json!({"base":knowledge, "size":3, "count":1})).unwrap();
+        source.set_blob("knowledge", &format!("{knowledge}/chunks/0"), "", b"doc").unwrap();
+        let list_file = "attachments/task/file";
+        source.set_json("nine-lists", "records/task", &json!({"attachments":[{"key":list_file, "size":4}]})).unwrap();
+        source.set_blob("nine-lists", list_file, "text/plain", b"list").unwrap();
 
         let archive = write(Cursor::new(Vec::new()), &source, PASSWORD, |_| {}).unwrap().into_inner();
         for plain in ["секретный текст", "inbox/test", "не переносится", "third-party", PASSWORD] {
@@ -227,7 +274,9 @@ mod tests {
         }
         assert_eq!(target.get_blob("hub", "inbox-files/test/0").unwrap().unwrap(), b"pdf");
         assert_eq!(target.stat("hub", "inbox-files/test/0").unwrap().unwrap().mime.as_deref(), Some("application/pdf"));
-        assert_eq!(target.get_blob("hub", "packages/apps/third-party/index.html").unwrap().unwrap(), b"<html>");
+        assert_eq!(target.get_blob("hub", package).unwrap().unwrap(), b"<html>");
+        assert_eq!(target.get_blob("knowledge", &format!("{knowledge}/chunks/0")).unwrap().unwrap(), b"doc");
+        assert_eq!(target.get_blob("nine-lists", list_file).unwrap().unwrap(), b"list");
         assert!(target.get_json("hub", "device/inbox-secret").unwrap().is_none());
 
         let untouched = Store::new(dir.path().join("untouched"));
@@ -250,5 +299,16 @@ mod tests {
         *bytes.last_mut().unwrap() ^= 1;
         fs::write(&path, bytes).unwrap();
         assert!(write(Cursor::new(Vec::new()), &source, PASSWORD, |_| {}).is_err());
+    }
+
+    #[test]
+    fn export_detects_missing_knowledge_chunk() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = Store::new(dir.path().join("source"));
+        source.open_with_key(DataKey::random(), true).unwrap();
+        let base = "attachments/note/file";
+        source.set_json("knowledge", &format!("{base}/meta"), &json!({"base":base, "size":4, "count":1})).unwrap();
+        let error = write(Cursor::new(Vec::new()), &source, PASSWORD, |_| {}).unwrap_err();
+        assert!(error.contains("вложение") && error.contains("chunks/0"));
     }
 }

@@ -13,6 +13,7 @@ const fmtDay = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long" 
 function when(ms, seconds = false) {
   if (!ms) return "";
   const d = new Date(ms), now = new Date();
+  if (!Number.isFinite(d.getTime())) return "";
   const time = seconds ? hms.format(d) : hm(d);
   return d.toDateString() === now.toDateString() ? time : `${fmtDay.format(d)}, ${time}`;
 }
@@ -182,7 +183,7 @@ export function updateSyncSettingsStatus(el) {
   el.querySelector("#sync-peers").innerHTML = peers.length ? `
     <h3 class="hub-label">Другие устройства</h3>
     <dl class="shell-kv">${peers.map(([id, peer]) => `<dt>${esc(id)}</dt>
-      <dd>${esc(peer.sentAt ? when(peer.sentAt, true) : "Время отправки неизвестно")} · получен журнал №${esc(peer.receivedSeq)}
+      <dd>${esc(when(peer.sentAt, true) || "Время отправки неизвестно")} · получен журнал №${esc(peer.receivedSeq)}
       ${peer.appliedSeq ? `· применён №${esc(peer.appliedSeq)}` : ""}</dd>`).join("")}</dl>` : "";
   const maintenance = el.querySelector("#sync-maintenance");
   maintenance.hidden = !st.maintenanceProblem;

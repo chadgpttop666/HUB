@@ -696,7 +696,7 @@ function renderTriage() {
         <div class="hub-btn-row">
           <button class="hub-btn hub-btn--primary" type="button" data-tri="capture-yes">Да</button>
           <button class="hub-btn" type="button" data-tri="capture-no">Нет, в мусор</button>
-          <button class="hub-btn hub-btn--quiet" type="button" data-tri="skip">Решить позже</button>
+          <button class="hub-btn hub-btn--quiet" type="button" data-tri="capture-later">Решить позже</button>
         </div></div>` : arrange(inboxActions, settings.inboxActions).map(({ id }) => actions[id]).join("")}
     </div>
     ${review ? "" : `<section data-layout-block="destinations">
@@ -831,7 +831,8 @@ function snoozeOptions(now = new Date()) {
   return out;
 }
 function openSnoozeMenu() {
-  if (!currentItem() || tri.busy) return;
+  const item = currentItem();
+  if (!item || tri.busy || captureNeedsReview(item)) return;
   const btn = document.querySelector('[data-tri="snooze"]');
   closeSnoozeMenu();
   tri.menu = { idx: 0, opts: snoozeOptions() };
@@ -1236,6 +1237,10 @@ document.addEventListener("click", e => {
   else if (d.tri === "trash") trashCurrent();
   else if (d.tri === "capture-yes") reviewCapture();
   else if (d.tri === "capture-no") trashCurrent(true);
+  else if (d.tri === "capture-later" && !tri.busy) {
+    if (state.visibleItems().length > 1) step(1);
+    else go("today");
+  }
   else if (d.tri === "open-trash") openApp("nine-lists", { open: "trash" }, "app.open");
   else if (d.tri === "skip") step(1);
   else if (d.snooze) chooseSnooze(Number(d.snooze));
