@@ -1,4 +1,4 @@
-import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.mjs?url";
+import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 import { readAttachment, downloadAttachment } from "./attachments.js";
 
 const { hub } = window;

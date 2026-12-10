@@ -808,6 +808,7 @@ export class AppHost {
           if (id !== "books" || this.apps.get(id)?.source !== "builtin" || this.apps.get("knowledge")?.source !== "builtin") throw Error("Действие доступно встроенным «Книгам»");
           const note = await this.enqueue(f, () => publishBookReview(p.id, active));
           this.knowledgeChanged([`notes/${note}`]);
+          await this.refreshData("knowledge", [`notes/${note}`]);
           reply({ id: note });
           break;
         }

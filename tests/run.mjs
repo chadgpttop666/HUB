@@ -2659,7 +2659,7 @@ await test("9 списков: направления разбора, кален�
     const texts = ["Купить краску", "Собрать стеллаж", "Согласование", "Выучить итальянский", "Идея #конспект", "Встреча 31.12 в 15:00"];
     for (const [index, title] of destinations.entries()) {
       const item = await addThought(texts[index], index === 4 ? "идея.txt" : index === 0 ? "план.txt" : null);
-      if (index === 0) eq(await phone.locator(".hub-target__name").allTextContents(), [...byKey, "Повторение"]);
+      if (index === 0) eq(await phone.locator(".hub-target__name").allTextContents(), [...byKey, "Повторение", "Книги"]);
       await phone.locator("[data-target]").filter({ has: phone.getByText(title, { exact: true }) }).click();
       await phone.waitForFunction(id => !window.__hubShell.state.items.some(item => item.id === id), item.id);
     }

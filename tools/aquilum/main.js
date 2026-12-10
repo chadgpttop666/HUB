@@ -1113,9 +1113,6 @@ async function start() {
     await Promise.all(files.filter(isImage).map(file => attachmentUrl("knowledge", attachmentTarget(file))));
     if (view === editor) editor.dispatch({ effects: dataviewDataReady.of(null) });
   });
-  hub.apps.onOpen(action => {
-    if (action.open === "note") openNote(action.id);
-  });
   element("new-note").addEventListener("click", () => makeNote());
   element("example").addEventListener("click", () => makeNote("Пример справки", demoBody));
   element("template-note").addEventListener("click", () => makeNote("", applyPlaceholders(noteStarterTemplate, new Date())));
@@ -1211,4 +1208,10 @@ async function start() {
   await refreshTreeFiles();
   document.querySelector(".knowledge").inert = false;
 }
-void start().catch(showError);
+const ready = start();
+hub.apps.onOpen(async action => {
+  if (action.open !== "note") return;
+  await ready;
+  openNote(action.id);
+});
+void ready.catch(showError);
