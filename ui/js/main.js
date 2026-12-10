@@ -14,6 +14,9 @@ import { renderUpdates } from "./updates.js";
 import { cachedThemeSchedule, canonicalThemeId, themeAt, themeScheduleFor, validThemeTime } from "./theme-time.js";
 import { applyBrand, restoreLauncherBrand, renderBrand } from "./branding.js";
 import { openBackupExport } from "./backup.js";
+import { createMyDay } from "./my-day.js";
+import { dayPrefix, shiftDay } from "./my-day-data.js";
+import { dayReviewSources } from "./statistics-data.js";
 import { checkedFiles, clipboardFiles, pickFiles } from "./app-api.js";
 import { isFileDrag, photoType } from "./capture-files.js";
 import { editShortcut, getShortcut, loadShortcuts, matchesKey, matchShellKey, renderShortcuts,
@@ -34,6 +37,23 @@ let themes = [];
 let view = { name: "today", app: null };
 let desktopKeys;
 let activeShellKeys = shellShortcuts();
+const builtIn = id => host?.apps.get(id)?.source === "builtin";
+const myDay = createMyDay({
+  builtIn,
+  unlocked: () => unlocked,
+  inboxCount: () => state.visibleCount(),
+  changed: () => { if (unlocked && view.name === "today") renderToday(); },
+  onData: () => host?.statisticsChanged("hub", [dayPrefix]),
+  sources: date => dayReviewSources(date, builtIn),
+  source: (step, date) => {
+    if (step === "inbox") go("triage");
+    else if (step === "calendar") openApp("calendar", { open: "date", date: shiftDay(date, 1) }, "app.open");
+    else if (step === "chronos") openApp("chronos", { open: "journal", date }, "app.open");
+    else openApp("nine-lists", { open: step === "projects" ? "projects" : "backlog" }, "app.open");
+  },
+  returnButton: visible => { $("#my-day-return").hidden = !visible; },
+});
+const refreshMyDay = () => myDay.load().catch(error => console.warn("Не удалось прочитать «Мой день»", error));
 
 /* ───────── даты ───────── */
 const fmtLong = new Intl.DateTimeFormat("ru-RU", { weekday: "long", day: "numeric", month: "long" });
@@ -257,14 +277,14 @@ function openApp(id, action, event) {
   if (!host.apps.has(id)) return;
   recentApps.splice(0, recentApps.length, id, ...recentApps.filter(x => x !== id).slice(0, 5));
   closeSnoozeMenu();
-  const screen = id === "statistics" && ["planner", "review", "categories", "diary-settings"].includes(action?.open) ? action.open : null;
+  const screen = id === "statistics" && ["dashboard", "overview", "planner", "review", "categories", "diary-settings"].includes(action?.open) ? action.open : null;
   const repeatScreen = ["planner", "review", "diary-settings"].includes(screen) && host.apps.get("repetition")?.source === "builtin"
     && host.apps.get(id)?.source === "builtin";
   const target = repeatScreen ? "repetition" : id;
   view = { name: "app", app: id, screen };
   showScreen("shell"); $("#settings").hidden = true;
   if (target === "repetition" && !action) host.show(target, { open: "library" }, "app.open");
-  else if (target === "statistics" && !action) host.show(target, { open: "overview" }, "app.open");
+  else if (target === "statistics" && !action) host.show(target, { open: "dashboard" }, "app.open");
   else host.show(target, action, event, screen);
   $("#appbar-title").textContent = host.name(id);
   renderRail(); remember();
@@ -350,6 +370,7 @@ function cardHTML(c) {
       ? `<div class="shell-card-skeleton"><div class="hub-skeleton hub-skeleton--title"></div><div class="hub-skeleton hub-skeleton--text"></div></div>`
       : `<div class="hub-card__main">${esc(c.main)}</div>`}
     ${c.note ? `<p class="hub-card__note">${esc(c.note)}</p>` : ""}
+    ${c.progress != null ? `<progress class="hub-progress" aria-label="Выполнение целей" max="1" value="${c.progress}"></progress>` : ""}
     ${list ? `<ul class="hub-card__list">${list.slice(0, 4).map(x =>
       `<li><label class="hub-check${x.done ? " hub-check--done" : ""}"><input type="checkbox" tabindex="-1" ${x.done ? "checked" : ""} onclick="return false"><span>${esc(x.text)}</span></label></li>`).join("")}</ul>
       ${list.length > 4 ? `<p class="hub-card__more">ещё ${list.length - 4}</p>` : ""}` : ""}
@@ -378,7 +399,7 @@ function appCard(a) {
 const cardMarkup = new WeakMap();
 function renderToday() {
   renderHello();
-  const cards = arrange([inboxCard(), ...appsInOrder().map(appCard)], layout().todayOrder, card => card.key);
+  const cards = arrange([inboxCard(), ...appsInOrder().map(appCard), myDay.card()], layout().todayOrder, card => card.key);
   const box = $("#today-cards");
   const existing = new Map([...box.children].map(el => [el.dataset.card, el]));
   const template = document.createElement("template");
@@ -932,7 +953,7 @@ function openLayoutEditor() {
       ] },
       { name: "Сегодня", groups: [
         group("todayBlocks", "Блоки экрана", todayBlocks),
-        group("todayOrder", "Порядок карточек", [{ id: "inbox", name: "Корзина" }, ...apps]),
+        group("todayOrder", "Порядок карточек", [{ id: "inbox", name: "Корзина" }, ...apps, { id: "my-day", name: "Мой день" }]),
       ] },
       { name: "Корзина", groups: [
         group("inboxBlocks", "Блоки на экране разбора", inboxBlocks),
@@ -1229,8 +1250,10 @@ document.addEventListener("click", e => {
   else if (d.open) openApp(d.open);
   else if (d.cardAction) {
     if (d.cardAction === "inbox") go("triage");
+    else if (d.cardAction === "my-day") myDay.open();
     else { const c = state.cards[d.cardAction]; openApp(d.cardAction, c?.action); }
   }
+  else if (d.act === "my-day-return") myDay.open("review");
   else if (d.target) moveTo(Number(d.target));
   else if (d.tri === "snooze") { tri.menu ? closeSnoozeMenu() : openSnoozeMenu(); }
   else if (d.tri === "done") moveTo(null, true);
@@ -1409,7 +1432,9 @@ setInterval(() => {
 async function lockNow() {
   if (!unlocked || locking || passwordOptional) return;
   locking = true;
+  await myDay.flushNote();
   unlocked = false;
+  myDay.reset();
   hubDataQueue = { tail: Promise.resolve() };
   lastMove?.close?.();
   lastMove = null;
@@ -1491,6 +1516,7 @@ async function refreshHubData(keys, active) {
   if (full) await state.load(active);
   else await state.loadChanges(keys, active);
   if (!active()) return;
+  if (touched(/^day\//)) void refreshMyDay();
   host.statisticsChanged("hub", keys);
   if (touched(/^themes\//)) {
     for (const key of keys || []) {
@@ -1622,6 +1648,9 @@ async function enterHub() {
       toast,
       onHotkey: handleHotkey,
       onOpenApp: openApp,
+      onOpenMyDay: date => myDay.open("goals", date),
+      onOpenInbox: () => go("triage"),
+      onPlanChange: () => { if (unlocked) void refreshMyDay(); },
       onCard: () => {},
       onActivity: touch,
     });
@@ -1642,6 +1671,7 @@ async function enterHub() {
     history.replaceState({ v: "today", app: null }, "");
   }
   phoneCapture();
+  await refreshMyDay();
   document.querySelector(".hub-backdrop").setAttribute("data-scene", "open");
   go("today");
   host.refreshKnowledgeCard();

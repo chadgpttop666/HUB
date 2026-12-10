@@ -4,6 +4,7 @@ const T = window.__TAURI__;
 const windowApi = T.window.getCurrentWindow();
 const H = window.HubUI;
 const $ = id => document.getElementById(id);
+const { canResume } = window.HubChronosTime;
 const pin = $("pin-window"), input = $("quick-input"), dialog = $("start-dialog");
 const buttons = [...document.querySelectorAll("[data-action]")];
 const sameName = (a, b) => a.toLocaleLowerCase("ru") === b?.toLocaleLowerCase("ru");
@@ -28,9 +29,11 @@ function localInput(value) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 function tick() {
-  const record = view.active || view.latest;
+  const record = view.active || (canResume(view.latest) ? view.latest : null);
   const s = record ? Math.max(0, Math.floor((record.precedingMs + (record.endedAt ?? Date.now()) - record.startedAt) / 1000)) : 0;
   $("elapsed").textContent = `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`;
+  $("timer-name").textContent = record?.name || "Таймер свободен";
+  for (const button of buttons) if (button.dataset.action === "resume") button.hidden = !!view.active || !record;
 }
 function render() {
   const current = view.active;
@@ -173,6 +176,6 @@ T.event.listen("hub://chronos-store", () => { void refresh(); refreshTheme(); })
 T.event.listen("hub://data-changed", ({ payload }) => { if (payload?.namespaces?.includes("chronos")) void refresh(); });
 T.event.listen("hub://chronos-shown", () => { if (!dialog.open) input.focus(); if (!loaded) void refresh(); });
 window.addEventListener("storage", event => { if (["hub:theme", "hub:theme-phase", "hub:theme-schedule"].includes(event.key)) refreshTheme(); });
-setInterval(() => { if (view.active) tick(); }, 1000);
+setInterval(tick, 1000);
 refreshTheme();
 void refresh();

@@ -1,0 +1,116 @@
+import { core } from "./core.js";
+
+export const dayPrefix = "day/";
+export const legacyPlanKey = "localstorage/tb-plan";
+export const legacyGoals = [
+  { id: "balcony", name: "Прогулка", type: "check" },
+  { id: "cards", name: "Карточки", type: "minutes", auto: "cards" },
+  { id: "blocks", name: "Учебные блоки", type: "blocks" },
+  { id: "sport", name: "Спорт", type: "choice", rest: "O" },
+];
+export const goalStatuses = Object.freeze({ yes: "Выполнено", no: "Не выполнено", skip: "Пропущено", unset: "Не отмечено" });
+const pad = n => String(n).padStart(2, "0");
+export const dayDate = (date = new Date()) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+export function shiftDay(date, offset) {
+  const local = new Date(date + "T12:00");
+  local.setDate(local.getDate() + offset);
+  return dayDate(local);
+}
+const validId = id => /^[a-zA-Z0-9._-]{1,120}$/.test(id) && id !== "." && id !== "..";
+const valid = date => window.HubCalendar.validDate(date);
+const dateStart = date => +new Date(date + "T00:00");
+
+function legacyStatus(plan, goal, date) {
+  const value = plan.days?.[date]?.[goal.originalId];
+  if (typeof value === "boolean") return value ? "yes" : "no";
+  if (typeof value === "string" && value) return value === goal.rest ? "skip" : "yes";
+  if (typeof value === "number") return value + (goal.auto === "cards" ? Math.round((plan.timed?.[date] || 0) / 60) : 0) > 0 ? "yes" : "no";
+  if (goal.auto === "cards" && plan.timed?.[date] > 0) return "yes";
+  return "unset";
+}
+
+// Старый дневник остаётся доступен в исходном формате. Его ручные отметки
+// читаются по прежнему ID, пока для цели и даты не появится новое значение.
+export function dayModel(json = {}, plan = null) {
+  const templates = new Map(), marks = new Map(), reviews = new Map();
+  for (const [key, value] of Object.entries(json)) {
+    if (!key.startsWith(dayPrefix) || value?.v !== 1) continue;
+    const [, type, key1, key2] = key.split("/");
+    if (type === "template" && validId(key1) && valid(key2) && typeof value.title === "string") {
+      if (!templates.has(key1)) templates.set(key1, []);
+      templates.get(key1).push({ ...value, id: key1, since: key2 });
+    } else if (type === "goal" && valid(key1) && validId(key2) && Object.hasOwn(goalStatuses, value.status)) {
+      if (!marks.has(key1)) marks.set(key1, new Map());
+      marks.get(key1).set(key2, value);
+    } else if (type === "review" && valid(key1) && validId(key2)) {
+      if (!reviews.has(key1)) reviews.set(key1, {});
+      reviews.get(key1)[key2] = value;
+    }
+  }
+  const legacy = plan ? (Array.isArray(plan.acts) && plan.acts.length ? plan.acts : legacyGoals).flatMap((act, order) => {
+    if (typeof act?.id !== "string" || !validId(`legacy-${act.id}`) || typeof act.name !== "string" || act.hidden) return [];
+    return [{ id: `legacy-${act.id}`, originalId: act.id, title: act.id === "balcony" && act.name === "Балкон" ? "Прогулка" : act.name,
+      days: [], order, rest: act.rest, auto: act.auto }];
+  }) : [];
+  const legacyDates = new Set([...Object.keys(plan?.days || {}), ...Object.keys(plan?.timed || {})]);
+  for (const versions of templates.values()) versions.sort((a, b) => b.since.localeCompare(a.since));
+  const orderBy = (a, b) => (a.order ?? 0) - (b.order ?? 0) || a.title.localeCompare(b.title, "ru") || a.id.localeCompare(b.id);
+
+  function regular(date, includeArchived = false) {
+    const found = new Map();
+    if (legacyDates.has(date) || date >= dayDate()) for (const goal of legacy) found.set(goal.id, goal);
+    for (const [id, versions] of templates) {
+      const version = versions.find(row => row.since <= date);
+      if (version) found.set(id, version);
+    }
+    return [...found.values()].filter(goal => includeArchived || !goal.archived).sort(orderBy);
+  }
+  function goals(date) {
+    const byId = new Map();
+    const weekday = new Date(date + "T12:00").getDay();
+    for (const goal of regular(date)) {
+      if (!goal.days?.length || goal.days.includes(weekday)) byId.set(goal.id, { ...goal, status: "unset" });
+    }
+    for (const goal of legacy) if (byId.has(goal.id)) byId.get(goal.id).status = legacyStatus(plan, goal, date);
+    for (const [id, mark] of marks.get(date) || []) {
+      if (typeof mark.title === "string") byId.set(id, { ...byId.get(id), ...mark, id });
+    }
+    return [...byId.values()].sort(orderBy);
+  }
+  function summary(date) {
+    const list = goals(date), count = status => list.filter(goal => goal.status === status).length;
+    const done = count("yes"), missed = count("no"), skipped = count("skip"), pending = count("unset");
+    return { date, done, missed, skipped, pending, total: list.length - skipped, closed: Boolean(reviews.get(date)?.done?.at) };
+  }
+  return { regular, goals, summary, review: date => reviews.get(date) || {}, settings: json["day/options"] || {} };
+}
+
+export async function readDayModel(legacyAvailable = true, migrate = false) {
+  const [{ json }, legacy] = await Promise.all([
+    core.dump("hub", "day"),
+    legacyAvailable ? core.dumpKeys("repetition", [legacyPlanKey]) : { json: {} },
+  ]);
+  const plan = legacy.json[legacyPlanKey], today = dayDate();
+  const model = dayModel(json, plan);
+  if (!migrate) return model;
+  for (const goal of model.regular(today).filter(goal => goal.originalId && !goal.since)) {
+    if (Object.keys(json).some(key => key.startsWith(`day/template/${goal.id}/`))) continue;
+    const key = `day/template/${goal.id}/${today}`;
+    const value = { v: 1, title: goal.title, days: goal.days, order: goal.order, originalId: goal.originalId };
+    await core.set("hub", key, value);
+    json[key] = value;
+  }
+  return dayModel(json, plan);
+}
+
+export function timeOnDay(records, date, now = Date.now()) {
+  const start = dateStart(date), end = dateStart(shiftDay(date, 1));
+  const ranges = records.map(record => [Math.max(start, record.startedAt), Math.min(end, record.endedAt ?? now, now)])
+    .filter(([from, to]) => to > from).sort(([a], [b]) => a - b);
+  let covered = start, ms = 0;
+  for (const [from, to] of ranges) {
+    if (to > covered) ms += to - Math.max(from, covered);
+    covered = Math.max(covered, to);
+  }
+  return ms;
+}

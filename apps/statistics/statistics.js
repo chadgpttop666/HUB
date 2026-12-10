@@ -20,7 +20,7 @@ const colors = palette.slice(0, 5);
 const categoryDisplayKey = "category-display/";
 const validColor = value => typeof value === "string" && /^#[\da-f]{6}$/i.test(value);
 const categoryDisplay = id => hub.data.peek(categoryDisplayKey + id) || {};
-let selected = dateKey(new Date()), period = "week", screen = "overview", distribution = "category";
+let selected = dateKey(new Date()), period = "week", screen = "dashboard", distribution = "category";
 let records = [], report = null, reportPeriod = "", activityDirty = true, dataDirty = true, loading = false;
 let visibleRecords = [], visibleActivities = [], categories = new Map(), customKeys = [], filter = "all", limit = 30;
 let visibleDays = [];
@@ -140,9 +140,9 @@ function timeStep(peak) {
 
 function renderTimeChart(days) {
   $("time-heading").textContent = period === "month" ? "Время по неделям" : "Время по дням";
-  $("time-chart").innerHTML = barChart(days, [["Календарь", "planned", "plan"], ["Хронос", "actual", "actual"]], duration, timeStep);
-  $("time-table").innerHTML = `<table class="stats-table"><thead><tr><th>Дата</th><th>Календарь</th><th>Хронос</th></tr></thead><tbody>${
-    days.map(d => `<tr><th scope="row">${shortDate.format(d.start)}</th><td>${esc(duration(d.plan))}</td><td>${esc(duration(d.actual))}</td></tr>`).join("")
+  $("time-chart").innerHTML = barChart(days, [["Хронос", "actual", "actual"]], duration, timeStep);
+  $("time-table").innerHTML = `<table class="stats-table"><thead><tr><th>Дата</th><th>Хронос</th></tr></thead><tbody>${
+    days.map(d => `<tr><th scope="row">${shortDate.format(d.start)}</th><td>${esc(duration(d.actual))}</td></tr>`).join("")
   }</tbody></table>`;
 }
 
@@ -346,14 +346,12 @@ function renderCreations(creations) {
 
 function renderOverview(days, plans, reviews, diary, diaryColumns, inbox, creations) {
   const total = days.reduce((sum, d) => sum + d.actual, 0);
-  const plan = days.reduce((sum, d) => sum + d.plan, 0);
   const answers = reviews.reduce((sum, day) => sum + day.answers, 0);
   const graded = reviews.reduce((sum, day) => sum + day.graded, 0);
   const remembered = reviews.reduce((sum, day) => sum + day.remembered, 0);
   $("stats-total").textContent = duration(total);
   $("stats-count").textContent = visibleRecords.length;
-  $("stats-plan").textContent = plan || report ? duration(plan) : "—";
-  $("stats-plan-info").textContent = `Событий в календаре · ${plans.length}`;
+  $("stats-plan").textContent = report ? plans.filter(event => event.time).length : "—";
   $("stats-reviews").textContent = report ? answers : "—";
   $("stats-reviews-info").textContent = graded ? `Ответов · ${Math.round(100 * remembered / graded)}% «помню»` : "Ответов за период";
   renderTimeChart(days);
@@ -401,6 +399,14 @@ function renderCategoryRecords() {
 }
 
 function render() {
+  const dashboard = screen === "dashboard";
+  window.HubDashboard.show(dashboard);
+  $("legacy-stats-controls").hidden = dashboard;
+  $("stats-export").hidden = dashboard;
+  if (dashboard) {
+    for (const id of ["stats-overview", "stats-categories", "stats-state", "stats-error", "stats-retry"]) $(id).hidden = true;
+    return;
+  }
   const dates = range(), current = reportPeriod === dates.key;
   $("period-label").textContent = period === "day" ? dateFormat.format(dates.start) :
     `${shortDate.format(dates.start)} — ${dateFormat.format(+dates.after - 1)}`;
@@ -420,7 +426,7 @@ function render() {
 }
 
 async function refresh() {
-  if (!hub.visible || loading || !(dataDirty || activityDirty)) return;
+  if (screen === "dashboard" || !hub.visible || loading || !(dataDirty || activityDirty)) return;
   const dates = range();
   const readActivity = activityDirty, readData = dataDirty;
   activityDirty = dataDirty = false;
@@ -472,10 +478,11 @@ function shiftPeriod(offset) {
 function showScreen(value) {
   screen = value;
   document.querySelectorAll(".stats-nav [data-screen]").forEach(button => {
-    if (button.dataset.screen !== "planner") button.setAttribute("aria-pressed", String(button.dataset.screen === value));
+    if (["dashboard", "overview", "categories"].includes(button.dataset.screen)) button.setAttribute("aria-pressed", String(button.dataset.screen === value));
   });
   $("category-message").hidden = true;
   render();
+  void refresh();
   window.scrollTo(0, 0);
 }
 
@@ -500,17 +507,17 @@ for (const button of document.querySelectorAll("[data-distribution]")) button.on
 $("diary-more").onclick = () => { void loadOlderDiary(); };
 $("diary-history").onclick = event => {
   const date = event.target.closest("[data-diary-date]")?.dataset.diaryDate;
-  if (date) hub.stats.screen("planner", date).catch(showError);
+  if (date) hub.stats.screen("my-day", date).catch(showError);
 };
 
 for (const button of document.querySelectorAll("[data-screen]")) button.onclick = () => {
   const value = button.dataset.screen;
-  if (value === "overview" || value === "categories") showScreen(value);
+  if (["dashboard", "overview", "categories"].includes(value)) showScreen(value);
   hub.stats.screen(value).catch(showError);
 };
 $("review-details").onclick = () => hub.stats.screen("review").catch(showError);
 hub.apps.onOpen(action => {
-  const target = action.open === "categories" ? "categories" : "overview";
+  const target = ["categories", "overview"].includes(action.open) ? action.open : "dashboard";
   if (target !== screen) showScreen(target);
 });
 
@@ -669,4 +676,4 @@ hub.data.watch(legacyAssignments, render);
 hub.data.watch(namedAssignments, render);
 setInterval(() => { if (hub.visible && records.some(record => record.endedAt === null)) render(); }, 60000);
 H.icons(document.body);
-void loadCategories().then(() => { showScreen(hub.stats.initialScreen === "categories" ? "categories" : "overview"); void refresh(); }).catch(showError);
+void loadCategories().then(() => { showScreen(["categories", "overview"].includes(hub.stats.initialScreen) ? hub.stats.initialScreen : "dashboard"); }).catch(showError);

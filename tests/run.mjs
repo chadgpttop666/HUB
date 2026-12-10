@@ -381,6 +381,115 @@ await test("«Повторение»: экспорт (скачивание из 
   await waitFor(async () => (await fr.evaluate(() => loadRecords().length)) === 1, 4000, "запись вернулась из архива");
 });
 
+
+await test("Хронос: шесть часов, обратный сдвиг часов и устаревшие активные записи", async () => {
+  const values = await page.evaluate(() => {
+    const { canResume, timeline } = window.HubChronosTime;
+    const end = Date.parse("2026-12-01T22:00:00Z");
+    const newer = { id: "new", name: "Чтение", timer: true, startedAt: end + 1000, endedAt: end + 2000 };
+    const older = { id: "old", name: "Дело", startedAt: end - 7200000, endedAt: null };
+    return [canResume({ endedAt: end }, end + 21599000), canResume({ endedAt: end }, end + 21600000),
+      canResume({ endedAt: end }, end - 1), timeline([older, newer], end + 86400000)[0].endedAt,
+      timeline([older], end + 86400000)[0].endedAt, end + 1000];
+  });
+  eq(values.slice(0, 3), [true, false, false]);
+  eq(values[3], values[5], "устаревшая запись ограничена запуском следующего таймера");
+  eq(values[4], null, "единственная активная запись живёт после полуночи");
+});
+
+await test("Мой день: история целей, завершение ревью и пользовательская панель", async () => {
+  const dayPage = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, acceptDownloads: true });
+  dayPage.setDefaultTimeout(10_000);
+  try {
+    await dayPage.clock.setFixedTime(new Date("2026-12-09T10:00:00Z"));
+    await dayPage.goto(URL0);
+    await dayPage.getByRole("button", { name: /Начать без пароля/ }).click();
+    await dayPage.getByRole("button", { name: "Открыть Хаб", exact: true }).click();
+    await dayPage.locator("#screen-today:not([hidden])").waitFor();
+    await dayPage.evaluate(async () => {
+      await window.__hubShell.core.set("repetition", "localstorage/tb-plan", {
+        acts: [{ id: "habit", name: "Прогулка", type: "check" }],
+        days: { "2026-12-08": { habit: true } },
+      });
+    });
+    await dayPage.reload();
+    await dayPage.locator("[data-card=my-day] [data-card-action]").click();
+    const day = dayPage.locator("#my-day-dialog");
+    await day.getByLabel("Дата «Моего дня»").fill("2026-12-08");
+    eq(await day.getByLabel("Статус цели «Прогулка»").inputValue(), "yes");
+    await day.getByLabel("Дата «Моего дня»").fill("2026-12-09");
+    await day.getByLabel("Статус цели «Прогулка»").selectOption("yes");
+    await day.getByRole("button", { name: "Добавить на этот день" }).click();
+    await day.getByLabel("Название цели").fill("Прочитать статью");
+    await day.getByRole("button", { name: "Сохранить", exact: true }).click();
+    await day.getByLabel("Статус цели «Прочитать статью»").selectOption("no");
+    await day.getByRole("button", { name: "Вечернее ревью" }).click();
+    await day.locator("[data-review-step=goals]").click();
+    await day.getByRole("button", { name: "Готово, следующий этап" }).click();
+    for (const [current, next] of [["lists", "projects"], ["projects", "chronos"], ["chronos", "calendar"], ["calendar", "notes"]]) {
+      await day.locator(`[data-review-step=${current}][aria-pressed=true]`).waitFor();
+      await day.getByRole("button", { name: "Пропустить этап" }).click();
+      await day.locator(`[data-review-step=${next}][aria-pressed=true]`).waitFor();
+    }
+    await day.getByLabel("Что получилось и что изменить").fill("Дневная запись осталась в истории");
+    await day.getByRole("button", { name: "Завершить день" }).click();
+    await day.getByRole("heading", { name: "День завершён" }).waitFor();
+    await day.getByText("1 из 2", { exact: true }).waitFor();
+    await day.getByRole("button", { name: "На главную" }).click();
+    await dayPage.evaluate(async () => {
+      const { core, host, openApp } = window.__hubShell;
+      const lists = host.apps.get("nine-lists");
+      lists.manifest.permissions = { ...lists.manifest.permissions, metrics: true };
+      await core.set("nine-lists", "metrics/reviews/2026-12-09", { v: 1, title: "Личные проверки", unit: "count", value: 4 });
+      openApp("statistics");
+    });
+    const stats = dayPage.frameLocator('iframe[data-app="statistics"]');
+    await stats.locator('.dashboard-card[data-card="goals"]').getByText(/66,67\s*%/).waitFor();
+    await stats.getByRole("button", { name: "+ Панель" }).click();
+    const panel = stats.getByRole("dialog", { name: "Новая панель" });
+    await panel.getByLabel("Название панели").fill("Учёба");
+    await panel.getByLabel("Период", { exact: true }).selectOption("day");
+    await panel.getByRole("button", { name: "Сохранить", exact: true }).click();
+    await stats.getByRole("button", { name: "Добавить карточку" }).click();
+    const edit = stats.getByRole("dialog", { name: "Новая карточка" });
+    await edit.getByLabel("Источники и показатели").selectOption("goalRate");
+    assert((await edit.getByLabel("Источники и показатели").innerText()).includes("Личные проверки"), "зарегистрированный показатель доступен в редакторе");
+    await edit.getByLabel("График", { exact: true }).selectOption("number");
+    await edit.getByLabel("Название", { exact: true }).fill("Мои цели");
+    await edit.getByText("50 %", { exact: true }).waitFor();
+    await edit.getByRole("button", { name: "Сохранить", exact: true }).click();
+    const card = stats.locator(".dashboard-card").filter({ hasText: "Мои цели" });
+    await card.getByText("50 %", { exact: true }).waitFor();
+    await stats.getByRole("button", { name: "Выгрузить панель" }).click();
+    const exportDialog = stats.getByRole("dialog", { name: "Выгрузить статистику" });
+    await exportDialog.getByLabel("Формат", { exact: true }).selectOption("xlsx");
+    await exportDialog.getByLabel("Подтверждаю выгрузку открытого файла").check();
+    const [download] = await Promise.all([dayPage.waitForEvent("download"), exportDialog.getByRole("button", { name: "Выгрузить", exact: true }).click()]);
+    assert(download.suggestedFilename().endsWith(".xlsx"));
+    const workbook = await readFile(await download.path());
+    eq(workbook.subarray(0, 2).toString(), "PK");
+    assert(workbook.includes(Buffer.from("xl/worksheets/sheet1.xml")) && workbook.includes(Buffer.from("<v>50</v>")));
+    await stats.getByRole("button", { name: "Выгрузить панель" }).click();
+    await exportDialog.getByLabel("Формат", { exact: true }).selectOption("pdf");
+    await exportDialog.getByLabel("Подтверждаю выгрузку открытого файла").check();
+    const [pdf] = await Promise.all([dayPage.waitForEvent("download"), exportDialog.getByRole("button", { name: "Выгрузить", exact: true }).click()]);
+    eq((await readFile(await pdf.path())).subarray(0, 8).toString(), "%PDF-1.4");
+    const formulas = await stats.locator("body").evaluate(() => {
+      const { parseFormula } = window.HubDashboardModel;
+      let incompatible = false;
+      try { parseFormula("minutes + completed"); } catch { incompatible = true; }
+      return [parseFormula("(minutes / minutes) * 100").unit, incompatible];
+    });
+    eq(formulas, ["number", true]);
+    await dayPage.reload();
+    await dayPage.locator("#screen-today:not([hidden])").waitFor();
+    await dayPage.evaluate(() => window.__hubShell.openApp("statistics"));
+    await stats.getByRole("button", { name: "Учёба", exact: true }).click();
+    await stats.locator(".dashboard-card").filter({ hasText: "Мои цели" }).getByText("50 %", { exact: true }).waitFor();
+    assert(await stats.locator("body").evaluate(body => body.scrollWidth <= body.clientWidth));
+  } finally { await dayPage.close(); }
+});
+
 await test("тема: «Туман» перекрашивает хаб и приложение", async () => {
   await page.evaluate(() => window.__hubShell.go("settings"));
   await page.waitForSelector("#settings:not([hidden]) .hub-themes");
@@ -505,6 +614,15 @@ await test("расписание: предпросмотр ответа ИИ, ш
   await cal.getByRole("button", { name: "Предпросмотр" }).click();
   eq(await cal.locator("#import-results input:disabled").count(), 2, "дубль и событие без даты исключены");
   assert((await cal.locator("#import-results").innerText()).includes("Пересечение по времени"), "предпросмотр предупреждает о пересечении");
+  assert(await cal.getByRole("button", { name: "Добавить выбранное" }).isDisabled(), "ошибка блокирует весь импорт");
+  answer.events.pop();
+  const reply = "\uFEFFГотовое расписание:\r\n\r\n```JSON\r\n" + JSON.stringify(answer) + "\r\n```\r\nСчастливого дня";
+  await cal.locator("#import-text").fill(reply);
+  await cal.getByRole("button", { name: "Предпросмотр" }).click();
+  const checked = await cal.locator("#import-results").innerText();
+  await cal.locator("#import-file").setInputFiles({ name: "schedule.txt", mimeType: "text/plain", buffer: Buffer.from(reply) });
+  await cal.locator("#import-results input:checked").last().waitFor();
+  eq(await cal.locator("#import-results").innerText(), checked, "файл и вставка дают одинаковый предпросмотр");
   await cal.getByRole("button", { name: "Добавить выбранное" }).click();
   await cal.getByText(/Сохранено: 2/).waitFor();
   await cal.getByRole("button", { name: "Закрыть", exact: true }).click();
@@ -524,6 +642,12 @@ await test("расписание: предпросмотр ответа ИИ, ш
     await cal.getByRole("button", { name: "Импорт", exact: true }).click();
     await cal.getByRole("button", { name: "Отменить последний импорт" }).click();
     await cal.getByText(/Отменено: 2/).waitFor();
+    await cal.locator("#import-text").fill(reply);
+    await cal.getByRole("button", { name: "Предпросмотр" }).click();
+    const mobilePreview = await cal.locator("#import-results").innerText();
+    await cal.locator("#import-file").setInputFiles({ name: "schedule.txt", mimeType: "text/plain", buffer: Buffer.from(reply) });
+    await cal.locator("#import-results input:checked").last().waitFor();
+    eq(await cal.locator("#import-results").innerText(), mobilePreview, "в мобильной раскладке файл и вставка совпадают");
     await cal.getByRole("button", { name: "Закрыть", exact: true }).click();
     assert(!(await cal.locator("#day-list").innerText()).includes("Новый семинар"), "добавленные события удалены");
     assert((await cal.locator("#day-list").innerText()).includes("Консультация"), "прежнее событие сохранено");
@@ -1445,7 +1569,7 @@ await test("Хронос: импорт без дублей, таймер, ста
     await app.getByRole("button", { name: "Стоп", exact: true }).click();
     await app.getByRole("heading", { name: "Чем сейчас занят?" }).waitFor();
     eq(await app.getByRole("button", { name: "Статистика", exact: true }).count(), 0, "статистика открывается отдельным приложением");
-    await chronos.evaluate(() => window.__hubShell.openApp("statistics"));
+    await chronos.evaluate(() => window.__hubShell.openApp("statistics", { open: "overview" }, "app.open"));
     const stats = chronos.frameLocator("iframe[data-app=statistics]");
     await stats.locator("#priority-time:text-is('1 ч 45 мин')").waitFor();
     await stats.getByRole("button", { name: "День", exact: true }).click();
@@ -1528,7 +1652,7 @@ await test("Хронос: импорт без дублей, таймер, ста
     const [prev, dateBox, next] = await Promise.all(["#previous-day", "#journal-date", "#next-day"].map(sel => app.locator(sel).boundingBox()));
     assert(prev.x < dateBox.x && dateBox.x < next.x && Math.abs(prev.y + prev.height / 2 - next.y - next.height / 2) < 2, "стрелки с двух сторон даты на одной строке");
     assert(await app.locator(".timer-panel").evaluate(el => parseFloat(getComputedStyle(el).borderTopLeftRadius) >= 20), "панель таймера скруглена");
-    await chronos.evaluate(() => window.__hubShell.openApp("statistics"));
+    await chronos.evaluate(() => window.__hubShell.openApp("statistics", { open: "overview" }, "app.open"));
     await stats.getByRole("button", { name: "По делам" }).click();
     await stats.locator("#category-chart li").filter({ hasText: "Разрабатываю Хронос" }).getByText(/15 мин/).waitFor();
     await chronos.evaluate(async () => {
@@ -1608,14 +1732,13 @@ await test("Статистика: дела, Корзина, автоматиче
       await state.deliver(note, target, 0);
       await host.migrateNotes(() => true);
       host.flushAll();
-      openApp("statistics");
+      openApp("statistics", { open: "overview" }, "app.open");
     });
     const stats = overview.frameLocator("iframe[data-app=statistics]");
     await stats.locator("#priority-days .chart-bars").waitFor();
     await stats.locator("#category-chart").getByText("Учебные блоки", { exact: true }).waitFor();
     await stats.locator("#overall-time > summary").click();
-    await stats.locator("#stats-plan:text-is('3 ч')").waitFor();
-    eq(await stats.locator("#stats-plan-info").innerText(), "Событий в календаре · 4");
+    await stats.locator("#stats-plan:text-is('3')").waitFor();
     eq(await stats.locator("#stats-total").innerText(), "2 ч 5 мин");
     eq(await stats.locator("#stats-reviews").innerText(), "5");
     assert((await stats.locator("#stats-reviews-info").innerText()).includes("50%"));
@@ -1642,7 +1765,7 @@ await test("Статистика: дела, Корзина, автоматиче
     eq(await stats.locator("#stats-total").innerText(), "2 ч 5 мин", "подгрузка дневника не меняет период отчёта");
     await overview.screenshot({ path: join(out, "21-statistics-overview.png"), animations: "disabled" });
 
-    await stats.getByRole("button", { name: "Категории", exact: true }).click();
+    await stats.getByRole("button", { name: "Категории Хроноса", exact: true }).click();
     const study = stats.getByRole("combobox", { name: "Категория: Учусь", exact: true });
     eq(await study.count(), 1, "две записи «Учусь» показаны одной строкой");
     eq(await study.inputValue(), "blocks", "перенос сохранённой категории записи");
@@ -1652,7 +1775,7 @@ await test("Статистика: дела, Корзина, автоматиче
     const category = stats.getByRole("row", { name: /Учебные блоки/ });
     eq(await category.locator("td:nth-last-child(-n+2)").allTextContents(), ["0 мин", "50 мин"]);
     await overview.evaluate(async () => { await window.__hubShell.host.reload("statistics"); });
-    await stats.getByRole("button", { name: "Категории", exact: true }).click();
+    await stats.getByRole("button", { name: "Категории Хроноса", exact: true }).click();
     eq(await study.inputValue(), "unassigned", "сброс категории не возвращает прежнее назначение");
     await study.selectOption("blocks");
     await stats.getByText("Категория занятия сохранена.").waitFor();
@@ -1672,12 +1795,12 @@ await test("Статистика: дела, Корзина, автоматиче
     const color = stats.getByLabel("Цвет категории «Самообучение»");
     await color.fill("#a439c9");
     await stats.getByLabel("Приоритет категории «Самообучение»").check();
-    await stats.getByRole("button", { name: "Обзор", exact: true }).click();
+    await stats.getByRole("button", { name: "История и отчёты", exact: true }).click();
     await stats.getByRole("heading", { name: "Приоритетные категории" }).waitFor();
     eq(await stats.locator("#priority-time").innerText(), "30 мин");
     eq(await stats.locator("#priority-days .swatch").first().evaluate(swatch => swatch.style.getPropertyValue("--swatch")), "#a439c9");
     await overview.evaluate(async () => { await window.__hubShell.host.reload("statistics"); });
-    await stats.getByRole("button", { name: "Категории", exact: true }).click();
+    await stats.getByRole("button", { name: "Категории Хроноса", exact: true }).click();
     eq(await stats.getByRole("combobox", { name: "Категория: Учусь" }).inputValue(), "blocks");
     assert((await stats.getByRole("combobox", { name: "Категория: Читаю" }).inputValue()).startsWith("custom-"));
     eq(await color.inputValue(), "#a439c9");
@@ -1699,8 +1822,12 @@ await test("Статистика: дела, Корзина, автоматиче
       [["Хронос", "Учебные блоки", 20], ["Хронос", "Учебные блоки", 75], ["Хронос", "Учебные блоки", 25]]);
     assert(exportData.rows.every(row => !Object.hasOwn(row, "title") && !Object.hasOwn(row, "note")));
 
-    await stats.getByRole("button", { name: "Обзор", exact: true }).click();
+    await stats.getByRole("button", { name: "История и отчёты", exact: true }).click();
     await stats.locator('[data-diary-date="2026-12-01"]').click();
+    const datedGoals = overview.getByRole("dialog", { name: "Мой день" });
+    eq(await datedGoals.getByLabel("Дата «Моего дня»").inputValue(), "2026-12-01");
+    await datedGoals.getByRole("button", { name: "Закрыть", exact: true }).click();
+    await overview.evaluate(() => window.__hubShell.openApp("statistics", { open: "planner", date: "2026-12-01" }, "app.open"));
     const repetition = overview.frameLocator("iframe[data-app=repetition]");
     await repetition.getByRole("heading", { name: "Дневник плана", exact: true }).waitFor();
     await repetition.locator(".plan-date-nav time[datetime='2026-12-01']").waitFor();
@@ -1738,7 +1865,7 @@ await test("Статистика: дела, Корзина, автоматиче
     assert(!(await repetition.locator("#section-plan").isVisible()), "в обычном Повторении дневник скрыт");
     eq((await repetition.locator("#repetition-tabs button").allTextContents()).map(text => text.trim()), ["Повторение", "База", "Плеер"]);
 
-    await overview.evaluate(() => window.__hubShell.openApp("statistics"));
+    await overview.evaluate(() => window.__hubShell.openApp("statistics", { open: "overview" }, "app.open"));
     await stats.getByRole("button", { name: "Дела и перенос" }).click();
     await repetition.getByRole("heading", { name: "Дела и перенос", exact: true }).waitFor();
     await repetition.getByText("Перенос из Obsidian", { exact: true }).waitFor();
@@ -1751,9 +1878,10 @@ await test("Статистика: дела, Корзина, автоматиче
     await overview.setViewportSize({ width: 360, height: 800 });
     assert(await stats.locator("body").evaluate(body => body.scrollWidth <= body.clientWidth), "обзор помещается на телефоне");
     await overview.screenshot({ path: join(out, "21-statistics-mobile.png"), animations: "disabled" });
-    await stats.getByRole("button", { name: "План", exact: true }).click();
-    await repetition.getByRole("heading", { name: "Дневник плана", exact: true }).waitFor();
-    assert(await repetition.locator("body").evaluate(body => body.scrollWidth <= body.clientWidth), "план помещается на телефоне");
+    await stats.getByRole("button", { name: "Мой день", exact: true }).click();
+    const day = overview.getByRole("dialog", { name: "Мой день" });
+    await day.waitFor();
+    assert(await day.evaluate(el => el.scrollWidth <= el.clientWidth), "цели помещаются на телефоне");
     await overview.screenshot({ path: join(out, "21-statistics-plan-mobile.png"), animations: "disabled" });
   } finally { await overview.close(); }
 });
@@ -2403,12 +2531,14 @@ await test("Хранилища и папки по умолчанию, перен
     assert(moved.notes[0].folderId);
     const undone = await box.evaluate(async () => {
       const { core, state, host } = window.__hubShell;
-      const item = state.add("Новая заметка из Корзины");
+      const raw = "  ## Многострочная заметка с длинным заголовком для списка, который целиком остаётся в тексте\n\nПродолжение с [[ссылкой]].";
+      const item = state.add(raw);
       const delivery = await state.deliver(item, { appId: "knowledge", type: "notes", name: "База знаний" }, 0);
       await host.flushDeliveries("knowledge");
       const notes = () => core.dump("knowledge", "notes").then(dump => Object.values(dump.json));
       const note = (await notes()).find(entry => entry.sourceCaptureId === item.id);
       if (!note) throw new Error("Заметка не принята");
+      if ([...note.title].length > 60 || !note.title.endsWith("…") || !note.body.includes(raw.trim())) throw new Error("Заголовок и тело не сохранены раздельно");
       const restored = await host.undoTransfer(delivery);
       return { folder: note.folderId, restored, inbox: state.items.some(entry => entry.id === item.id),
         note: (await notes()).some(entry => entry.id === note.id) };

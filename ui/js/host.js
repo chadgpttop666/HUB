@@ -5,6 +5,7 @@
    (сеть закрыта), <base> на папку приложения, токены темы, hub.css, данные приложения и hub-app.js. */
 import { core } from "./core.js";
 import { affectsStatistics, readChronosActivity, statisticsDiary, statisticsReport } from "./statistics-data.js";
+import { metricPrefix, publishMetric, readMetrics } from "./app-metrics.js";
 import { calendarAction, reminderAction, confirmAppAlarm, checkedFiles, pickFiles } from "./app-api.js";
 import { listKnowledgeTrash, changeKnowledgeTrash } from "./knowledge-trash.js";
 import { knowledgeCard, migrateListNotes, receiveKnowledgeDelivery, undoKnowledgeDelivery } from "./knowledge-import.js";
@@ -49,7 +50,7 @@ export function injectPrelude(html, prelude) {
 }
 
 export class AppHost {
-  constructor({ state, container, getTheme, getShortcuts, toast, onHotkey, onCard, onActivity, onOpenApp }) {
+  constructor({ state, container, getTheme, getShortcuts, toast, onHotkey, onCard, onActivity, onOpenApp, onOpenMyDay, onOpenInbox, onPlanChange }) {
     this.state = state;
     this.container = container;
     this.getTheme = getTheme;
@@ -59,6 +60,9 @@ export class AppHost {
     this.onCard = onCard;
     this.onActivity = onActivity || (() => {});
     this.onOpenApp = onOpenApp;
+    this.onOpenMyDay = onOpenMyDay;
+    this.onOpenInbox = onOpenInbox;
+    this.onPlanChange = onPlanChange;
     this.apps = new Map();     // id → { id, manifest, source }
     this.frames = new Map();   // id → { iframe, loaded, inboxReady, sent:Set, queue:Promise }
     this.knowledgeDeliveries = { sent: new Set() };
@@ -144,7 +148,7 @@ export class AppHost {
     f.watching = false;
     f.patches = new Map();
     f.patchId = 0;
-    const boot = { appId: id, session, platform: document.documentElement.dataset.platform || "pc", data: dump.json, blobs: dump.blobs, theme: this.getTheme(), shortcuts: this.getShortcuts(), visible: this.active === id, statisticsScreen: f.statisticsScreen };
+    const boot = { appId: id, session, platform: document.documentElement.dataset.platform || "pc", data: dump.json, blobs: dump.blobs, theme: this.getTheme(), shortcuts: this.getShortcuts(), visible: this.active === id, statisticsScreen: f.statisticsScreen, metricWriter: app.manifest.permissions?.metrics === true };
     const network = (app.manifest.permissions && app.manifest.permissions.network) || [];
     const csp = buildCsp(base, appBase, network, id === "knowledge" && app.source === "builtin");
     const prelude =
@@ -158,6 +162,7 @@ export class AppHost {
       `<script src="${escAttr(base)}_hub/hub-app.js"></script>` +
       `<script src="${escAttr(base)}_hub/hub-ui.js"></script>` +
       (["calendar", "chronos"].includes(id) && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/activity-colors.js"></script>` : "") +
+      (id === "chronos" && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/chronos-time.js"></script>` : "") +
       (id === "statistics" && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/statistics-model.js"></script>` : "");
     const frameHtml = injectPrelude(html, prelude);
     if (ticket) {
@@ -274,12 +279,14 @@ export class AppHost {
   }
 
   statisticsChanged(id, keys) {
+    if (id === "repetition" && this.apps.get(id)?.source === "builtin" && (!keys?.length || keys.includes("localstorage/tb-plan"))) this.onPlanChange?.();
     if (this.apps.get(id)?.source === "builtin" && this.apps.get("repetition")?.source === "builtin" &&
       ((id === "repetition" && affectsStatistics(id, keys)) || id === "statistics")) {
       this.post("repetition", "stats.diary-changed");
     }
-    if ((id === "hub" || this.apps.get(id)?.source === "builtin")
-      && this.apps.get("statistics")?.source === "builtin" && affectsStatistics(id, keys)) {
+    const localSource = (id === "hub" || this.apps.get(id)?.source === "builtin") && affectsStatistics(id, keys);
+    const metricSource = this.apps.get(id)?.manifest.permissions?.metrics === true && (!keys?.length || keys.some(key => key.startsWith(metricPrefix)));
+    if (this.apps.get("statistics")?.source === "builtin" && (localSource || metricSource)) {
       this.post("statistics", "stats.report-changed");
     }
   }
@@ -669,8 +676,18 @@ export class AppHost {
           active();
           if (id !== "statistics" || this.apps.get(id)?.source !== "builtin") throw new Error("Отчёт доступен встроенной Статистике");
           const report = await statisticsReport(p.first, p.after, app => this.apps.get(app)?.source === "builtin", this.state);
+          report.metrics = await readMetrics(this.list().filter(app => app.manifest.permissions?.metrics === true), p.first, p.after);
           current();
           reply(report);
+          break;
+        }
+        case "metrics.publish": {
+          permission("metrics");
+          active();
+          const key = await this.enqueue(f, () => { current(); return publishMetric(id, p); });
+          current();
+          this.statisticsChanged(id, [key]);
+          reply(true);
           break;
         }
         case "stats.diary": {
@@ -690,11 +707,20 @@ export class AppHost {
           if (this.apps.get(id)?.source !== "builtin" || this.apps.get("statistics")?.source !== "builtin") {
             throw new Error("Экран доступен встроенным приложениям");
           }
-          const screens = id === "statistics" ? ["overview", "categories", "planner", "review", "diary-settings"] :
-            id === "repetition" ? ["overview", "planner", "categories"] : [];
+          const screens = id === "statistics" ? ["dashboard", "overview", "categories", "planner", "review", "diary-settings", "my-day", "chronos", "inbox", "lists", "knowledge", "calendar"] :
+            id === "repetition" ? ["overview", "planner", "categories", "my-day"] : id === "chronos" ? ["categories"] : [];
           if (!screens.includes(p.open) || (["planner", "review", "diary-settings"].includes(p.open)
             && this.apps.get("repetition")?.source !== "builtin")) throw new Error("Такой экран недоступен");
-          const date = p.open === "planner" && window.HubCalendar.validDate(p.date) ? p.date : undefined;
+          const date = window.HubCalendar.validDate(p.date) ? p.date : undefined;
+          if (p.open === "my-day") { this.onOpenMyDay?.(date); reply(true); break; }
+          if (p.open === "inbox") { this.onOpenInbox?.(); reply(true); break; }
+          const sources = { chronos: "chronos", lists: "nine-lists", knowledge: "knowledge", calendar: "calendar" };
+          if (Object.hasOwn(sources, p.open)) {
+            const target = sources[p.open];
+            if (this.apps.get(target)?.source !== "builtin") throw new Error("Приложение недоступно");
+            const open = { calendar: "date", chronos: "journal" }[p.open];
+            this.onOpenApp(target, { open, date }, "app.open"); reply(true); break;
+          }
           this.onOpenApp("statistics", { open: p.open, date }, "app.open");
           reply(true);
           break;

@@ -295,3 +295,26 @@ html:not([data-phone-layout])[data-rail="on"][data-rail-side="right"] .hub-shell
 .layout-editor__foot { display: flex; justify-content: flex-end; gap: var(--space-2); padding: var(--space-3) var(--space-5); border-top: 1px solid var(--line-soft); }
 
 html[data-device-entry] button[data-go="lock"] { display: none; }
+
+/* Мой день */
+.my-day-dialog { inline-size: min(calc(100% - var(--space-6)), calc(var(--space-16) * 13)); max-inline-size: 100%; max-block-size: calc(100dvh - var(--space-6)); overflow: auto; }
+.my-day-dialog > * + * { margin-block-start: var(--space-4); }
+.my-day-heading, .my-day-goal { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.my-day-heading .hub-dialog__title, .my-day-goal p { margin: 0; }
+.my-day-goal { padding: var(--space-2) 0; }
+.my-day-goal > span:first-child { overflow-wrap: anywhere; }
+.my-day-goal .hub-input { inline-size: auto; max-inline-size: 55%; }
+.my-day-review { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 3fr); gap: var(--space-4); }
+.my-day-review section > * + * { margin-block-start: var(--space-3); }
+.my-day-steps, .my-day-editor { display: grid; align-content: start; gap: var(--space-3); }
+.my-day-steps .hub-btn { justify-content: flex-start; text-align: start; }
+.my-day-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(calc(var(--space-16) * 2), 1fr)); gap: var(--space-4); }
+.my-day-summary dd { margin: var(--space-1) 0; font-size: var(--text-lg); }
+#my-day-return { position: fixed; z-index: 20; inset-inline-end: var(--space-4); inset-block-end: var(--space-4); }
+[data-phone-layout] #my-day-return { inset-block-end: calc(var(--space-16) + var(--space-4) + env(safe-area-inset-bottom)); }
+@media (max-width: 600px) {
+  .my-day-review { grid-template-columns: minmax(0, 1fr); }
+  .my-day-steps { grid-template-columns: repeat(auto-fit, minmax(calc(var(--space-16) * 2), 1fr)); }
+  .my-day-review .hub-btn { min-block-size: var(--space-12); }
+  .my-day-goal { flex-wrap: wrap; }
+}

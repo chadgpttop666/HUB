@@ -256,6 +256,11 @@ document.addEventListener("contextmenu", event => event.preventDefault());
       diary: function (first, after) { return call("stats.diary", { first: first, after: after }); },
       screen: function (open, date) { return call("stats.screen", { open: open, date: date }); }
     },
+    metrics: boot.metricWriter ? {
+      publish: function (id, value, options) {
+        return call("metrics.publish", { id: id, value: value, title: options && options.title, unit: options && options.unit, date: options && options.date });
+      }
+    } : undefined,
     chronos: appId === "chronos" && boot.platform === "phone" ? {
       widget: function (timer) { return call("chronos.widget", { timer: timer }); }
     } : undefined,

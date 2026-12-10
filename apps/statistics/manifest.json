@@ -4,5 +4,6 @@
   "version": "1.0.0",
   "description": "Отчёты и распределение времени по занятиям",
   "icon": "chart-column",
-  "entry": "index.html"
+  "entry": "index.html",
+  "permissions": { "files": true }
 }

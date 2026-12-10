@@ -77,10 +77,12 @@ async function importNote(id, item, files, { createdAt, capturedAt, trashedAt, a
     await core.set(ns, markerKey, { id, vaultId: place.vaultId, title: String(item.text || "").slice(0, 160), trashedAt });
     changed.push(markerKey);
   }
-  const raw = String(item.text || "").trim();
-  const heading = raw.split(/\r?\n/, 1)[0] || files[0]?.name || "";
-  const title = heading.slice(0, 160);
-  const body = [heading.length > 160 ? raw : raw.slice(heading.length).trim(), ...(item.tags || [])
+  const raw = String(item.text || "");
+  const meaningful = raw.split(/\r?\n/).map(line => line.trim().replace(/^#{1,6}\s+|\s+#+$/g, "")).filter(Boolean);
+  const heading = meaningful[0] || files[0]?.name || "Заметка";
+  const letters = [...heading];
+  const title = letters.length > 60 ? letters.slice(0, 59).join("").trimEnd() + "…" : heading;
+  const body = [raw, ...(item.tags || [])
     .filter(tag => typeof tag === "string" && tag && !raw.includes(`#${tag}`)).map(tag => `#${tag}`)].filter(Boolean);
   for (const [index, file] of files.entries()) {
     const name = file.name.slice(0, 240);

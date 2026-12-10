@@ -172,11 +172,16 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 function previewImport(text, events, allowedUpdates) {
   const trimmed = text.trim();
-  if (trimmed.length > 1024 * 1024) throw Error("Максимальный размер ответа — 1 МБ");
-  const fence = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  if (new TextEncoder().encode(trimmed).length > 1024 * 1024) throw Error("Максимальный размер ответа — 1 МБ");
   let payload;
-  try { payload = JSON.parse(fence ? fence[1] : trimmed); }
-  catch { throw Error("Вставьте весь JSON из ответа нейросети"); }
+  try { payload = JSON.parse(trimmed); }
+  catch {
+    const blocks = [...trimmed.matchAll(/^ {0,3}(`{3,}|~{3,})[\t ]*([\w-]*)[\t ]*\r?\n([\s\S]*?)^ {0,3}\1[\t ]*(?:\r?$)/gm)];
+    const json = blocks.filter(block => block[2].toLowerCase() === "json" || !block[2]);
+    if (json.length !== 1) throw Error(json.length ? "Вставьте один блок JSON" : "Вставьте JSON целиком или один блок JSON из ответа");
+    try { payload = JSON.parse(json[0][3].trim()); }
+    catch { throw Error("JSON в блоке повреждён. Проверьте скобки и запятые"); }
+  }
   if (!payload || payload.version !== 1 || !Array.isArray(payload.events) || payload.events.length > 500) throw Error("Нужен ответ для Хаба формата 1, до 500 событий");
   if (payload.timeZone !== zone) throw Error(`В ответе нужен часовой пояс ${zone}. Скопируйте запрос снова`);
   const signatures = new Map([...events.values()].map(e => [signature(e), e.id]));
@@ -191,8 +196,9 @@ function previewImport(text, events, allowedUpdates) {
       const before = id ? events.get(id) : null;
       const event = normalize({ color: before?.color, repeat: before?.repeat, ...raw });
       if (!event.date) throw Error("Уточните дату перед добавлением");
+      if (!event.time) throw Error("Уточните время начала перед добавлением");
       const sig = signature(event);
-      if (signatures.has(sig) && signatures.get(sig) !== id) return { title, event, error: "Такое событие уже есть" };
+      if (signatures.has(sig) && signatures.get(sig) !== id) return { title, event, duplicate: true, error: "Такое событие уже есть" };
       const time = interval(event);
       const overlaps = time && [...available.values()].some(other => {
         const overlap = interval(other);

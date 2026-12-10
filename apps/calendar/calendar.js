@@ -388,12 +388,13 @@ function showPreview() {
         ${p.before ? `<span class="hub-hint">Было — ${escape(p.before.title + " · " + (p.before.date ? dateLabel(p.before.date) : "Без даты") + " · " + eventTimes(p.before))}</span>` : ""}
         <span class="hub-hint${p.error ? " hub-hint--error" : p.warning ? " hub-hint--warning" : ""}">${escape(badge)}</span></span></label>`;
     }).join("");
-    $("import-status").textContent = preview.length ? "" : "В ответе нет событий.";
+    $("import-status").textContent = invalidImport() ? "Исправьте ошибки в ответе и обновите предпросмотр." : preview.length ? "" : "В ответе нет событий.";
     updateImportApply();
   } catch (err) { $("import-status").textContent = err.message; }
 }
 const picked = () => [...$("import-results").querySelectorAll("input:checked:not(:disabled)")].map(el => preview[Number(el.dataset.importIndex)]);
-function updateImportApply() { $("import-apply").disabled = importing || !picked().length; }
+const invalidImport = () => preview.some(row => row.error && !row.duplicate);
+function updateImportApply() { $("import-apply").disabled = importing || invalidImport() || !picked().length; }
 function importBusy(busy) {
   importing = busy;
   for (const id of ["import-preview", "import-undo", "import-file", "import-pick", "copy-prompt"]) $(id).disabled = busy;
@@ -421,9 +422,12 @@ async function loadImportFile(file) {
   if (!file) return;
   try {
     if (file.size > 1024 * 1024) throw Error("Файл больше 1 МБ");
-    $("import-text").value = await file.text();
+    $("import-text").value = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
     showPreview();
-  } catch (err) { $("import-status").textContent = String(err.message || err); }
+  } catch (err) {
+    invalidatePreview();
+    $("import-status").textContent = err instanceof TypeError ? "Сохраните файл в UTF-8" : String(err.message || err);
+  }
 };
 $("import-file").onchange = async e => { await loadImportFile(e.target.files[0]); e.target.value = ""; };
 // Окно импорта уже является модальным в песочнице. Диалог Хаба даёт выбрать
@@ -437,20 +441,35 @@ $("import-pick").onclick = async () => {
 };
 $("import-apply").onclick = async () => {
   const selectedRows = picked();
-  if (!selectedRows.length || importing) return;
+  if (!selectedRows.length || importing || invalidImport()) return;
   importBusy(true);
   const changes = [];
   let problem = "";
   try {
-    for (const p of selectedRows) {
+    const batch = selectedRows.map(p => {
       if (p.before && !same(events.get(p.before.id), p.before)) throw Error("Исходное событие изменилось. Повторите предпросмотр.");
-      if ([...events.values()].some(e => e.id !== p.before?.id && signature(e) === signature(p.event))) continue;
+      if ([...events.values()].some(e => e.id !== p.before?.id && signature(e) === signature(p.event))) throw Error("Появился дубликат. Повторите предпросмотр.");
       const event = { ...p.before, ...p.event, id: p.before?.id || uid(), created: p.before?.created || Date.now(), revised: uid() };
       for (const field of ["reminder", "color", "repeat"]) if (!p.event[field]) delete event[field];
+      return { event, before: p.before };
+    });
+    for (const { event, before } of batch) {
       await save(event);
-      changes.push({ id: event.id, before: p.before, revised: event.revised });
+      changes.push({ id: event.id, before, revised: event.revised });
     }
-  } catch (err) { problem = String(err.message || err); }
+  } catch (err) {
+    problem = String(err.message || err);
+    for (const change of changes.slice().reverse()) {
+      try {
+        const current = events.get(change.id);
+        if (current?.revised !== change.revised) continue;
+        if (change.before) await save(change.before); else await remove(current);
+        changes.splice(changes.indexOf(change), 1);
+      } catch {
+        problem = "Не удалось полностью отменить импорт. Оставшиеся записи доступны через «Отменить импорт». " + problem;
+      }
+    }
+  }
   if (changes.length) {
     lastImport = changes;
     try { await hub.data.set("device/calendar-import", changes); }
@@ -516,6 +535,7 @@ hub.data.watch?.("events/", async (changes, { source }) => {
 });
 hub.apps?.onOpen(async action => {
   await ready;
+  if (action.open === "date" && validDate(action.date)) { choose(action.date); return; }
   const event = action.open === "event" && events.get(action.id);
   if (event) { choose(event.date || selected); if (!$("event-dialog").open) edit(event); }
 });

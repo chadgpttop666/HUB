@@ -51,6 +51,7 @@ pub struct Desktop {
     prefs: Mutex<Prefs>,
     shortcut_change: Mutex<()>,
     quick_windows: Mutex<()>,
+    quick_toggle: Mutex<()>,
     mini_picking: AtomicBool,
 }
 
@@ -58,7 +59,7 @@ impl Desktop {
     pub fn new(base: PathBuf) -> Self {
         let file = base.join("prefs.json");
         let prefs = fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Desktop { file, prefs: Mutex::new(prefs), shortcut_change: Mutex::new(()), quick_windows: Mutex::new(()), mini_picking: AtomicBool::new(false) }
+        Desktop { file, prefs: Mutex::new(prefs), shortcut_change: Mutex::new(()), quick_windows: Mutex::new(()), quick_toggle: Mutex::new(()), mini_picking: AtomicBool::new(false) }
     }
     fn get(&self) -> Prefs {
         self.prefs.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -82,21 +83,6 @@ pub fn bring_to_front(app: &AppHandle) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
-    }
-}
-
-fn main_in_front(app: &AppHandle) -> bool {
-    app.get_webview_window("main")
-        .map(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
-        .unwrap_or(false)
-}
-
-/// Хаб впереди — курсор в его строку ввода; иначе — мини-окно поверх других программ.
-fn capture_hotkey(app: &AppHandle) {
-    if app.state::<Store>().is_open() && main_in_front(app) {
-        let _ = app.emit_to("main", "hub://capture", ());
-    } else {
-        open_mini_in_background(app);
     }
 }
 
@@ -133,13 +119,32 @@ impl DesktopShortcut {
 }
 
 fn register_hotkey(app: &AppHandle, key: Shortcut, action: DesktopShortcut) -> Result<(), String> {
+    let pressed = AtomicBool::new(false);
     app.global_shortcut().on_shortcut(key, move |app, _, event| {
-        if event.state() != ShortcutState::Pressed { return; }
-        match action {
-            DesktopShortcut::Capture => capture_hotkey(app),
-            DesktopShortcut::Chronos => open_chronos_in_background(app),
-        }
+        let is_pressed = event.state() == ShortcutState::Pressed;
+        if pressed.swap(is_pressed, Ordering::AcqRel) || !is_pressed { return; }
+        toggle_quick_window(app, action);
     }).map_err(|e| format!("Система не приняла сочетание. Оно может быть занято другой программой. {e}"))
+}
+
+fn toggle_quick_window(app: &AppHandle, action: DesktopShortcut) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let desktop = app.state::<Desktop>();
+        let _toggle = desktop.quick_toggle.lock().unwrap_or_else(|e| e.into_inner());
+        let label = match action { DesktopShortcut::Capture => MINI, DesktopShortcut::Chronos => CHRONOS_POPUP };
+        if let Some(window) = app.get_webview_window(label) {
+            if window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false) {
+                if label == MINI { hide_mini(&app); } else { let _ = window.hide(); }
+                return;
+            }
+        }
+        let result = match action {
+            DesktopShortcut::Capture => show_mini(&app),
+            DesktopShortcut::Chronos => show_chronos_popup(&app),
+        };
+        if let Err(error) = result { eprintln!("[хаб] мини-окно не открылось: {error}"); }
+    });
 }
 
 pub fn register_saved_shortcuts(app: &AppHandle) {
@@ -172,18 +177,21 @@ fn ensure_mini(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
 fn open_mini_in_background(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let w = match ensure_mini(&app) {
-            Ok(window) => window,
-            Err(error) => {
-                eprintln!("[хаб] мини-окно не открылось: {error}");
-                return bring_to_front(&app);
-            }
-        };
-        position_popup(&app, &w, MINI_W, MINI_H);
-        let _ = w.show();
-        let _ = w.set_focus();
-        let _ = app.emit_to(MINI, "mini://shown", ());
+        if let Err(error) = show_mini(&app) {
+            eprintln!("[хаб] мини-окно не открылось: {error}");
+            bring_to_front(&app);
+        }
     });
+}
+
+fn show_mini(app: &AppHandle) -> Result<(), String> {
+    let window = ensure_mini(app).map_err(|error| error.to_string())?;
+    position_popup(app, &window, MINI_W, MINI_H);
+    let _ = window.unminimize();
+    window.show().map_err(|error| error.to_string())?;
+    let _ = window.set_focus();
+    let _ = app.emit_to(MINI, "mini://shown", ());
+    Ok(())
 }
 
 fn position_popup(app: &AppHandle, window: &tauri::WebviewWindow, width: f64, height: f64) {

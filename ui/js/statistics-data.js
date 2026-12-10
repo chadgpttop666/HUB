@@ -1,29 +1,23 @@
 import { core } from "./core.js";
 import { inboxMetricPrefix } from "./state.js";
+import { dayModel, dayPrefix, legacyGoals, legacyPlanKey as planKey, shiftDay, timeOnDay } from "./my-day-data.js";
 
 const dayMs = 86400000;
-const planKey = "localstorage/tb-plan";
 const repetitionKeys = [planKey, "localstorage/tb-log", "localstorage/tb-meta"];
-const defaultActs = [
-  { id: "balcony", name: "Прогулка", type: "check" },
-  { id: "cards", name: "Карточки", type: "minutes", auto: "cards" },
-  { id: "blocks", name: "Учебные блоки", type: "blocks" },
-  { id: "sport", name: "Спорт", type: "choice", rest: "O" },
-];
 
 export function affectsStatistics(app, keys) {
-  if (app === "hub") return !keys?.length || keys.some(key => ["inbox/", "deliveries/", inboxMetricPrefix].some(prefix => key.startsWith(prefix)));
+  if (app === "hub") return !keys?.length || keys.some(key => [dayPrefix, "inbox/", "deliveries/", inboxMetricPrefix].some(prefix => key.startsWith(prefix)));
   if (app === "calendar") return !keys?.length || keys.some(key => key.startsWith("events/"));
   if (app === "nine-lists") return !keys?.length || keys.some(key => key === "organization" || key.startsWith("records/"));
   if (app === "knowledge") return !keys?.length || keys.some(key => key.startsWith("notes/"));
   return app === "repetition" && (!keys?.length || keys.some(key => repetitionKeys.includes(key)));
 }
 
-function reportDates(first, after) {
+function reportDates(first, after, cap = 366) {
   const { validDate } = window.HubCalendar;
   if (!validDate(first) || !validDate(after)) throw new Error("Проверьте даты отчёта");
   const start = Date.parse(first), days = (Date.parse(after) - start) / dayMs;
-  if (days < 1 || days > 31) throw new Error("Выберите период до 31 дня");
+  if (days < 1 || days > cap) throw new Error(`Выберите период до ${cap} дней`);
   return Array.from({ length: days }, (_, i) => new Date(start + i * dayMs).toISOString().slice(0, 10));
 }
 
@@ -42,18 +36,19 @@ export async function readChronosActivity(builtIn) {
       || (endedAt !== null && (!Number.isSafeInteger(endedAt) || endedAt <= startedAt))) continue;
     const color = window.HubActivityColors.get(name, key => json[key]) ||
       (window.HubCalendar.validColor(record.color) ? record.color : undefined);
-    entries.push({ id, name, startedAt, endedAt, color });
+    entries.push({ id, name, startedAt, endedAt, color, timer: record.timer === true });
   }
-  return entries;
+  return window.HubChronosTime.timeline(entries);
 }
 
 export async function statisticsReport(first, after, builtIn, state) {
   const { validDate, occursOn, interval } = window.HubCalendar;
   const dates = reportDates(first, after), start = Date.parse(first);
   const read = (app, keys) => readData(builtIn, app, keys);
-  const [{ json: calendar }, { json: repetition }, { json: lists }, { json: knowledge }] = await Promise.all([
+  const [{ json: calendar }, { json: repetition }, { json: lists }, { json: knowledge }, { json: day }] = await Promise.all([
     read("calendar"), read("repetition", repetitionKeys), read("nine-lists"),
     builtIn("knowledge") ? core.dump("knowledge", "notes") : { json: {} },
+    core.dump("hub", "day"),
   ]);
 
   const plans = [];
@@ -89,12 +84,79 @@ export async function statisticsReport(first, after, builtIn, state) {
     day.seconds = positive(plan?.timed?.[day.date]);
   }
   const inbox = inboxReport(dates, state, lists, knowledge);
+  const myDay = dayModel(day, plan);
   return { plans, reviews, ...diaryEntries(dates, plan), inbox,
+    goals: dates.map(date => myDay.summary(date)),
+    tasks: taskReport(dates, lists),
+    available: { lists: builtIn("nine-lists"), knowledge: builtIn("knowledge") },
     creations: creationReport(inbox.days, lists, knowledge, state.inboxMetrics) };
 }
 
+function listRecords(lists) {
+  const placements = lists.organization?.placements;
+  return Object.entries(lists).flatMap(([key, record]) => {
+    if (!record?.id || key !== `records/${record.id}` || record.trashedAt) return [];
+    const placement = placements?.[record.id];
+    return [placement && (placement.recordRevision ?? null) === (record.placementRevision ?? null) ? { ...record, ...placement } : record];
+  });
+}
+
+function taskReport(dates, lists) {
+  const days = new Map(dates.map(date => [date, { date, created: 0, completed: 0, steps: 0, leadTimes: [] }]));
+  const lookup = value => {
+    const d = new Date(value ?? NaN);
+    return Number.isFinite(+d) ? days.get(localDate(d)) : null;
+  };
+  for (const record of listRecords(lists)) {
+    const created = lookup(record.created), completed = lookup(record.completedAt);
+    if (created) created.created++;
+    if (completed) {
+      completed.completed++;
+      const daysToComplete = (new Date(record.completedAt) - new Date(record.created)) / dayMs;
+      if (Number.isFinite(daysToComplete) && daysToComplete >= 0) completed.leadTimes.push(daysToComplete);
+    }
+  }
+  for (const [key, record] of Object.entries(lists)) if (key.startsWith("project-steps/")) {
+    const day = lookup(record?.completedAt);
+    if (day) day.steps++;
+  }
+  return [...days.values()];
+}
+
+export async function dayReviewSources(date, builtIn) {
+  const next = shiftDay(date, 1);
+  const [{ json: lists }, { json: calendar }, records] = await Promise.all([
+    readData(builtIn, "nine-lists"), readData(builtIn, "calendar"), readChronosActivity(builtIn),
+  ]);
+  const { occursOn } = window.HubCalendar;
+  const all = listRecords(lists), title = record => record.text || record.title || "Без названия";
+  const tasks = all.filter(record => !["done", "projects"].includes(record.list));
+  const projects = all.filter(record => record.list === "projects");
+  const openSteps = new Set(Object.entries(lists).flatMap(([key, row]) =>
+    key.startsWith("project-steps/") && row?.projectId && !row.completedAt ? [row.projectId] : []));
+  const start = +new Date(date + "T00:00"), end = +new Date(next + "T00:00");
+  const tracked = records.filter(record => record.startedAt < end && (record.endedAt ?? Date.now()) > start);
+  const duration = window.HubStatisticsModel.duration;
+  const sessions = new Map();
+  for (const record of tracked) {
+    const group = sessions.get(record.name) || [];
+    group.push(record);
+    sessions.set(record.name, group);
+  }
+  return {
+    totalTasks: tasks.length,
+    lists: tasks.slice(0, 12).map(record => ({ title: title(record) })),
+    projects: projects.map(record => ({ title: title(record), detail: openSteps.has(record.id) ? "Есть следующий шаг" : "Проверьте следующий шаг" })),
+    chronos: [...sessions].map(([title, entries]) => ({ title, detail: duration(timeOnDay(entries, date)) })),
+    calendar: Object.entries(calendar).filter(([key, event]) => key.startsWith("events/") && event?.date && occursOn(event, next) && event.time)
+      .sort(([, a], [, b]) => a.time.localeCompare(b.time)).map(([, event]) => ({ title: event.title, detail: event.time })),
+    ms: timeOnDay(records, date),
+    completed: taskReport([date], lists)[0].completed,
+  };
+}
+
 function creationReport(inboxDays, lists, knowledge, metrics) {
-  const days = new Map(inboxDays.map(({ date, added }) => [date, { date, thoughts: added, listNotes: 0, knowledgeNotes: 0 }]));
+  const days = new Map(inboxDays.map(({ date, added }) => [date, { date, thoughts: added, listNotes: 0, knowledgeNotes: 0, knowledgeEdited: 0 }]));
   const noteTransfers = new Map();
   for (const metric of metrics.values()) {
     if (metric.appId !== "nine-lists" || metric.type !== "notes" || !metric.movedAt) continue;
@@ -117,14 +179,17 @@ function creationReport(inboxDays, lists, knowledge, metrics) {
     if (created) increment(created, "listNotes");
   }
   for (const [key, note] of Object.entries(knowledge)) {
-    if (typeof note?.id === "string" && key === `notes/${note.id}`) increment(note.createdAt, "knowledgeNotes");
+    if (typeof note?.id === "string" && key === `notes/${note.id}`) {
+      increment(note.createdAt, "knowledgeNotes");
+      if (note.updatedAt > note.createdAt) increment(note.updatedAt, "knowledgeEdited");
+    }
   }
   return [...days.values()];
 }
 
 function diaryEntries(dates, plan) {
   const acts = Array.isArray(plan?.acts) ? plan.acts.filter(a =>
-    typeof a?.name === "string" && typeof a.id === "string" && ["check", "minutes", "blocks", "choice"].includes(a.type)) : defaultActs;
+    typeof a?.name === "string" && typeof a.id === "string" && ["check", "minutes", "blocks", "choice"].includes(a.type)) : legacyGoals;
   const diary = [];
   for (const date of dates) {
     const values = plan?.days?.[date];
@@ -151,7 +216,7 @@ function diaryEntries(dates, plan) {
 }
 
 export async function statisticsDiary(first, after, builtIn) {
-  const dates = reportDates(first, after);
+  const dates = reportDates(first, after, 31);
   const [{ json: repetition }, { json: statistics }, records] = await Promise.all([
     readData(builtIn, "repetition", [planKey]),
     readData(builtIn, "statistics"),

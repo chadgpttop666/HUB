@@ -3,6 +3,7 @@
 const $ = id => document.getElementById(id);
 const H = window.HubUI;
 const activityColors = window.HubActivityColors;
+const { canResume, timeline } = window.HubChronosTime;
 const prefix = "records/";
 const pinsKey = "settings/pinned";
 const records = new Map();
@@ -21,22 +22,20 @@ const today = () => dateKey(new Date());
 const newId = () => crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
 const key = id => prefix + "r-" + id;
 const startOfDay = date => new Date(date + "T00:00");
-const recent = () => [...records.values()].sort((a, b) => b.startedAt - a.startedAt || a.id.localeCompare(b.id));
+const projected = () => timeline(records.values());
+const recent = () => projected().sort((a, b) => b.startedAt - a.startedAt || a.id.localeCompare(b.id));
 function active() {
-  let latest;
-  for (const record of records.values()) {
-    if (record.endedAt === null && (!latest || record.startedAt > latest.startedAt || record.startedAt === latest.startedAt && record.id < latest.id)) latest = record;
-  }
-  return latest;
+  return projected().find(record => record.endedAt === null);
 }
 function lastActivity() {
   let latest;
   for (const record of records.values()) {
-    if (record.endedAt !== null && (!latest || record.endedAt > latest.endedAt || record.endedAt === latest.endedAt && record.id < latest.id)) latest = record;
+    if (canResume(record) && (!latest || record.endedAt > latest.endedAt || record.endedAt === latest.endedAt && record.id < latest.id)) latest = record;
   }
   return latest;
 }
 let selected = today(), pinned = [];
+let weekly = false;
 let editing = null, startOnly = false, importBatch = [], busy = false, importBusy = false, loaded = false;
 let displayedTimer, precedingTime = 0;
 const quick = $("quick-dialog");
@@ -53,13 +52,14 @@ function showMessage(id, message) {
 }
 function normalize(raw, now = Date.now()) {
   const name = typeof raw?.name === "string" ? raw.name.trim() : "";
-  const { id, startedAt, endedAt, seriesId, color } = raw || {};
+  const { id, startedAt, endedAt, seriesId, color, timer } = raw || {};
   if (typeof id !== "string" || !idPattern.test(id) || !name || name.length > 180) throw Error("Проверьте название занятия");
   if (!Number.isSafeInteger(startedAt) || startedAt <= 0 || startedAt > now) throw Error("Укажите время начала в прошлом");
   if (endedAt !== null && (!Number.isSafeInteger(endedAt) || endedAt <= startedAt || endedAt > now)) {
     throw Error("Время окончания должно быть позже начала и уже наступить");
   }
   return { id, name, startedAt, endedAt,
+    ...(timer === true ? { timer: true } : {}),
     ...(typeof seriesId === "string" && idPattern.test(seriesId) ? { seriesId } : {}),
     ...(validColor(color) ? { color: color.toLowerCase() } : {}) };
 }
@@ -124,20 +124,37 @@ function renderTimer(current, latest) {
   $("recents").hidden = !names.length;
 }
 function renderJournal() {
-  const start = +startOfDay(selected), end = +startOfDay(shiftDay(selected, 1)), now = Date.now();
+  const first = weekly ? shiftDay(selected, -((startOfDay(selected).getDay() + 6) % 7)) : selected;
+  const dates = Array.from({ length: weekly ? 7 : 1 }, (_, index) => shiftDay(first, index));
+  const now = Date.now(), recordsInOrder = recent();
   $("journal-date").value = selected;
-  $("selected-title").textContent = selected === today() ? "Сегодня" : dateFormat.format(start);
-  const items = recent().filter(r => inRange(r, start, end, now) > 0 || r.endedAt === null && r.startedAt >= start && r.startedAt < end);
-  $("journal-empty").hidden = !!items.length;
-  $("log").innerHTML = items.map(r => {
-    const from = r.startedAt < start ? "00:00" : clock.format(r.startedAt);
-    const until = r.endedAt === null ? (now >= end ? "24:00" : "идёт") : r.endedAt >= end ? "24:00" : clock.format(r.endedAt);
-    return `<li><button class="log-row" type="button" data-record="${esc(r.id)}"><span><strong>${esc(r.name)}</strong><small>${from} — ${until}</small></span><span class="duration">${esc(duration(inRange(r, start, end, now)))}</span></button></li>`;
+  $("selected-title").textContent = weekly ? `${dateFormat.format(startOfDay(first))} — ${dateFormat.format(startOfDay(dates.at(-1)))}`
+    : selected === today() ? "Сегодня" : dateFormat.format(startOfDay(selected));
+  const content = dates.map(date => {
+    const start = +startOfDay(date), end = +startOfDay(shiftDay(date, 1));
+    const items = recordsInOrder.filter(r => inRange(r, start, end, now) > 0 || r.endedAt === null && r.startedAt >= start && r.startedAt < end);
+    if (!items.length) return "";
+    const heading = weekly ? `<li class="hub-muted">${dateFormat.format(start)}</li>` : "";
+    return heading + items.map(r => {
+      const from = r.startedAt < start ? "00:00" : clock.format(r.startedAt);
+      const until = r.endedAt === null ? (now >= end ? "24:00" : "идёт") : r.endedAt >= end ? "24:00" : clock.format(r.endedAt);
+      return `<li><button class="log-row" type="button" data-record="${esc(r.id)}"><span><strong>${esc(r.name)}</strong><small>${from} — ${until}</small></span><span class="duration">${esc(duration(inRange(r, start, end, now)))}</span></button></li>`;
+    }).join("");
   }).join("");
+  $("journal-empty").hidden = Boolean(content);
+  $("journal-empty").textContent = weekly ? "На этой неделе пока нет записей." : "В этот день пока нет записей.";
+  $("log").innerHTML = content;
 }
+$("journal-week").onclick = () => {
+  weekly = !weekly;
+  $("journal-week").setAttribute("aria-pressed", String(weekly));
+  $("previous-day").setAttribute("aria-label", weekly ? "Предыдущая неделя" : "Предыдущий день");
+  $("next-day").setAttribute("aria-label", weekly ? "Следующая неделя" : "Следующий день");
+  renderJournal();
+};
 function card(current) {
   const start = +startOfDay(today()), end = +startOfDay(shiftDay(today(), 1)), now = Date.now();
-  const tracked = [...records.values()].reduce((ms, r) => ms + inRange(r, start, end, now), 0);
+  const tracked = projected().reduce((ms, r) => ms + inRange(r, start, end, now), 0);
   const note = current ? `${current.seriesId ? "Всего" : "Идёт"} ${duration(earlierTime(current) + now - current.startedAt)}` : "";
   void hub.today.set({ main: current?.name || (tracked ? `Сегодня: ${duration(tracked)}` : "Таймер свободен"), note, action: { label: "Открыть", open: "journal" } }).catch(console.error);
 }
@@ -166,11 +183,11 @@ function updatePhoneWidget(current, precedingMs) {
 }
 
 async function finish(record, now = Date.now()) {
-  if (record) await save({ ...record, endedAt: Math.max(now, record.startedAt + 1) });
+  if (record) await save({ ...record, timer: true, endedAt: Math.max(now, record.startedAt + 1) });
 }
 async function begin(name, resume) {
   const now = Date.now(), previous = active();
-  const record = normalize({ id: newId(), name, startedAt: now, endedAt: null, seriesId: resume?.seriesId || resume?.id, color: resume?.color }, now);
+  const record = normalize({ id: newId(), name, startedAt: now, endedAt: null, timer: true, seriesId: resume?.seriesId || resume?.id, color: resume?.color }, now);
   if (previous?.name === record.name) return;
   await finish(previous, now);
   await save(record);
@@ -184,6 +201,7 @@ $("timer-form").onsubmit = event => {
   }, "timer-error");
 };
 $("stop").onclick = () => void run(() => finish(active()), "timer-error");
+$("manage-categories").onclick = () => hub.stats.screen("categories").catch(error => showMessage("timer-error", error.message || String(error)));
 
 function resume(errorId, close = false) {
   void run(async () => {
@@ -327,7 +345,7 @@ $("record-form").onsubmit = event => {
       throw Error("Начало пересекается с предыдущим отрезком занятия");
     }
     const record = normalize({ id: editing?.id ?? newId(), name: f.name.value, startedAt,
-      endedAt: startOnly && !f.endedAt.value ? null : +new Date(f.endedAt.value), seriesId: editing?.seriesId,
+      endedAt: startOnly && !f.endedAt.value ? null : +new Date(f.endedAt.value), seriesId: editing?.seriesId, timer: editing?.timer || editing?.endedAt === null,
       color: startOnly || f.colorScope.value === "name" ? editing?.color : f.customColor.checked ? f.color.value : undefined });
     await save(record);
     if (!startOnly && f.colorScope.value === "name") await activityColors.set(hub.data, record.name, f.customColor.checked ? f.color.value : undefined);
@@ -348,8 +366,8 @@ for (const id of ["adjust-start", "quick-adjust-start"]) {
 }
 $("add").onclick = () => edit();
 $("journal-date").onchange = e => { if (e.target.value) { selected = e.target.value; renderJournal(); } };
-$("previous-day").onclick = () => { selected = shiftDay(selected, -1); renderJournal(); };
-$("next-day").onclick = () => { selected = shiftDay(selected, 1); renderJournal(); };
+$("previous-day").onclick = () => { selected = shiftDay(selected, weekly ? -7 : -1); renderJournal(); };
+$("next-day").onclick = () => { selected = shiftDay(selected, weekly ? 7 : 1); renderJournal(); };
 document.addEventListener("click", e => {
   const button = e.target.closest("button");
   if (!button) return;
@@ -372,7 +390,7 @@ async function prepareImport(file) {
       const startedAt = Number(raw?.startedAt), endedAt = live ? null : Number(raw?.endedAt);
       if (raw?.deletedAt) { skipped++; return; }
       const id = raw?.id || `old-${startedAt}-${endedAt ?? "active"}`;
-      const entry = normalize({ id, name: raw?.name, startedAt, endedAt, seriesId: raw?.seriesId, color: raw?.color });
+      const entry = normalize({ id, name: raw?.name, startedAt, endedAt, seriesId: raw?.seriesId, color: raw?.color, timer: raw?.timer });
       if (records.has(id) || accepted.has(id)) { duplicates++; return; }
       accepted.set(id, entry);
     } catch { skipped++; }
@@ -457,11 +475,18 @@ hub.today.onAction(() => { selected = today(); render(); });
 hub.apps.onOpen(async action => {
   await ready;
   if (action.open === "quick") { openQuick(); return; }
+  if (action.open === "journal" && typeof action.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(action.date) && Number.isFinite(+startOfDay(action.date))) {
+    selected = action.date; render(); return;
+  }
   const record = action.open === "record" && records.get(action.id);
   if (record) { selected = dateKey(new Date(record.startedAt)); render(); edit(record); }
 });
 hub.on("app.visibility", visible => { if (visible && loaded) render(); });
 setInterval(() => {
-  if (hub.visible) tick();
+  if (hub.visible) {
+    tick();
+    const available = !!lastActivity();
+    if (!$("continue-row").hidden && !available || quick.open && !$("quick-continue").hidden && !available) render();
+  }
 }, 1000);
 setInterval(() => { if (loaded) card(active()); }, 60000);

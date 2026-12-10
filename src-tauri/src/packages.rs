@@ -246,6 +246,7 @@ pub fn check(pkg: &Package, store: &Store) -> Preview {
                 ("calendar", "Создание и обновление своих событий в календаре"),
                 ("reminders", "Напоминания и будильники с подтверждением"),
                 ("files", "Выбор файлов по запросу и отправка вложений в корзину"),
+                ("metrics", "Передача числовых показателей приложения в Статистику"),
             ] {
                 match m.get("permissions").and_then(|p| p.get(field)) {
                     Some(Value::Bool(true)) => capabilities.push(label.into()),

@@ -14,6 +14,7 @@
       <button class="hub-btn hub-btn--sm hub-btn--primary" id="quick" type="button" aria-haspopup="dialog"><i data-icon="list-checks"></i>Быстрые занятия</button>
       <button class="hub-btn hub-btn--sm" id="import" type="button"><i data-icon="download"></i>Импорт</button>
       <button class="hub-btn hub-btn--sm" id="export" type="button"><i data-icon="upload"></i>Экспорт</button>
+      <button class="hub-btn hub-btn--sm" id="manage-categories" type="button">Категории</button>
     </div>
   </header>
   <p id="status" class="hub-hint" role="status" hidden></p>
@@ -43,6 +44,7 @@
     <div class="journal-heading">
       <h2 class="hub-section-title" id="selected-title">Сегодня</h2>
       <div class="journal-controls">
+        <button type="button" id="journal-week" class="hub-btn hub-btn--sm hub-btn--quiet" aria-pressed="false">Неделя</button>
         <div class="day-nav">
           <button type="button" id="previous-day" class="hub-btn hub-btn--icon hub-btn--sm" aria-label="Предыдущий день" title="Предыдущий день"><i data-icon="chevron-left"></i></button>
           <input id="journal-date" class="hub-input" type="date" aria-label="Дата журнала">

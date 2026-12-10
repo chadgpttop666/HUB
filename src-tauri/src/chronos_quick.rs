@@ -16,6 +16,7 @@ use crate::sync::Clock;
 const APP: &str = "chronos";
 const PINS: &str = "settings/pinned";
 const PREFIX: &str = "records/r-";
+const RESUME_MS: u64 = 6 * 60 * 60 * 1000;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,10 +25,16 @@ struct Record {
     name: String,
     started_at: u64,
     ended_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    timer: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     series_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     color: Option<String>,
+}
+
+fn can_resume(timer: &Timer, now: u64) -> bool {
+    timer.record.ended_at.and_then(|end| now.checked_sub(end)).is_some_and(|age| age < RESUME_MS)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -129,18 +136,20 @@ fn projection(store: &Store) -> Result<Local, String> {
             earliest_start,
         }
     };
+    let now = now_ms();
     let active = entries
         .iter()
-        .filter(|r| r.ended_at.is_none())
+        .filter(|r| r.started_at <= now && (r.ended_at.is_none() || r.timer && r.ended_at.is_some_and(|end| end <= now)))
         .max_by(|a, b| {
             a.started_at
                 .cmp(&b.started_at)
                 .then_with(|| b.id.cmp(&a.id))
         })
+        .filter(|r| r.ended_at.is_none())
         .map(timer);
     let latest = entries
         .iter()
-        .filter(|r| r.ended_at.is_some())
+        .filter(|r| r.ended_at.is_some_and(|end| end <= now))
         .max_by(|a, b| a.ended_at.cmp(&b.ended_at).then_with(|| b.id.cmp(&a.id)))
         .map(timer);
     let pins = data
@@ -305,6 +314,7 @@ impl Local {
             return false;
         };
         active.record.ended_at = Some(now.max(active.record.started_at + 1));
+        active.record.timer = true;
         self.record(&active.record);
         self.view.latest = Some(active);
         true
@@ -339,6 +349,7 @@ impl Local {
             name: value,
             started_at: now.max(earliest_start),
             ended_at: None,
+            timer: true,
             series_id,
             color,
         };
@@ -357,12 +368,13 @@ impl Local {
                 let value = name(value)?;
                 let resume = self.view.latest.clone().filter(|t| {
                     self.view.active.is_none()
+                        && can_resume(t, now)
                         && t.record.name.to_lowercase() == value.to_lowercase()
                 });
                 Ok(self.begin(value, resume, now))
             }
             Action::Resume => match self.view.latest.clone() {
-                Some(timer) if self.view.active.is_none() => {
+                Some(timer) if self.view.active.is_none() && can_resume(&timer, now) => {
                     Ok(self.begin(timer.record.name.clone(), Some(timer), now))
                 }
                 _ => Ok(false),
@@ -594,3 +606,14 @@ mod tests {
         assert_eq!(store.dump(APP).unwrap().json.len(), 3);
     }
 }
+    #[test]
+    fn resume_uses_end_time_and_rejects_future_or_expired_session() {
+        let timer = Timer {
+            record: serde_json::from_value(json!({"id":"reading","name":"Чтение","startedAt":1,"endedAt":5_000})).unwrap(),
+            preceding_ms: 0,
+            earliest_start: 0,
+        };
+        assert!(can_resume(&timer, 5_000 + RESUME_MS - 1_000));
+        assert!(!can_resume(&timer, 5_000 + RESUME_MS));
+        assert!(!can_resume(&timer, 4_999));
+    }
