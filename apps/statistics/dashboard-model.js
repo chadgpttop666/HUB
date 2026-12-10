@@ -73,7 +73,7 @@
     if (settings.compare === "custom") {
       if (!validDate(settings.compareFrom)) throw Error("Выберите начало периода сравнения");
       const after = shift(settings.compareFrom, days);
-      if (after > shift(localDate(new Date()), 1)) throw Error("Период сравнения выходит за сегодняшний день");
+      if (after > localDate(new Date())) throw Error("Выберите период сравнения из завершённых дней");
       return { first: settings.compareFrom, after, through: shift(after, -1), partial: false };
     }
     return { first: shift(primary.first, -days), after: primary.first, through: shift(primary.first, -1), partial: false };

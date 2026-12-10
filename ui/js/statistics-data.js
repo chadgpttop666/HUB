@@ -36,7 +36,7 @@ export async function readChronosActivity(builtIn) {
       || (endedAt !== null && (!Number.isSafeInteger(endedAt) || endedAt <= startedAt))) continue;
     const color = window.HubActivityColors.get(name, key => json[key]) ||
       (window.HubCalendar.validColor(record.color) ? record.color : undefined);
-    entries.push({ id, name, startedAt, endedAt, color, timer: record.timer === true });
+    entries.push({ id, name, startedAt, endedAt, color, timer: record.timer === true, openedAt: record.openedAt });
   }
   return window.HubChronosTime.timeline(entries);
 }

@@ -52,7 +52,7 @@ function showMessage(id, message) {
 }
 function normalize(raw, now = Date.now()) {
   const name = typeof raw?.name === "string" ? raw.name.trim() : "";
-  const { id, startedAt, endedAt, seriesId, color, timer } = raw || {};
+  const { id, startedAt, endedAt, seriesId, color, timer, openedAt } = raw || {};
   if (typeof id !== "string" || !idPattern.test(id) || !name || name.length > 180) throw Error("Проверьте название занятия");
   if (!Number.isSafeInteger(startedAt) || startedAt <= 0 || startedAt > now) throw Error("Укажите время начала в прошлом");
   if (endedAt !== null && (!Number.isSafeInteger(endedAt) || endedAt <= startedAt || endedAt > now)) {
@@ -60,6 +60,7 @@ function normalize(raw, now = Date.now()) {
   }
   return { id, name, startedAt, endedAt,
     ...(timer === true ? { timer: true } : {}),
+    ...(Number.isSafeInteger(openedAt) && openedAt > 0 ? { openedAt } : {}),
     ...(typeof seriesId === "string" && idPattern.test(seriesId) ? { seriesId } : {}),
     ...(validColor(color) ? { color: color.toLowerCase() } : {}) };
 }
@@ -187,7 +188,7 @@ async function finish(record, now = Date.now()) {
 }
 async function begin(name, resume) {
   const now = Date.now(), previous = active();
-  const record = normalize({ id: newId(), name, startedAt: now, endedAt: null, timer: true, seriesId: resume?.seriesId || resume?.id, color: resume?.color }, now);
+  const record = normalize({ id: newId(), name, startedAt: now, openedAt: now, endedAt: null, timer: true, seriesId: resume?.seriesId || resume?.id, color: resume?.color }, now);
   if (previous?.name === record.name) return;
   await finish(previous, now);
   await save(record);
@@ -346,6 +347,7 @@ $("record-form").onsubmit = event => {
     }
     const record = normalize({ id: editing?.id ?? newId(), name: f.name.value, startedAt,
       endedAt: startOnly && !f.endedAt.value ? null : +new Date(f.endedAt.value), seriesId: editing?.seriesId, timer: editing?.timer || editing?.endedAt === null,
+      openedAt: editing?.openedAt ?? (editing?.timer || editing?.endedAt === null ? editing.startedAt : undefined),
       color: startOnly || f.colorScope.value === "name" ? editing?.color : f.customColor.checked ? f.color.value : undefined });
     await save(record);
     if (!startOnly && f.colorScope.value === "name") await activityColors.set(hub.data, record.name, f.customColor.checked ? f.color.value : undefined);
@@ -390,7 +392,8 @@ async function prepareImport(file) {
       const startedAt = Number(raw?.startedAt), endedAt = live ? null : Number(raw?.endedAt);
       if (raw?.deletedAt) { skipped++; return; }
       const id = raw?.id || `old-${startedAt}-${endedAt ?? "active"}`;
-      const entry = normalize({ id, name: raw?.name, startedAt, endedAt, seriesId: raw?.seriesId, color: raw?.color, timer: raw?.timer });
+      const entry = normalize({ id, name: raw?.name, startedAt, endedAt, seriesId: raw?.seriesId,
+        color: raw?.color, timer: raw?.timer, openedAt: raw?.openedAt });
       if (records.has(id) || accepted.has(id)) { duplicates++; return; }
       accepted.set(id, entry);
     } catch { skipped++; }

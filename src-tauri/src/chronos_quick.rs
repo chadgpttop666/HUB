@@ -27,14 +27,29 @@ struct Record {
     ended_at: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     timer: bool,
+    // Время запуска для выбора активного таймера. Начало учёта можно изменить.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    opened_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     series_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     color: Option<String>,
 }
 
+impl Record {
+    fn opened_at(&self) -> u64 {
+        self.opened_at
+            .filter(|at| *at > 0)
+            .unwrap_or(self.started_at)
+    }
+}
+
 fn can_resume(timer: &Timer, now: u64) -> bool {
-    timer.record.ended_at.and_then(|end| now.checked_sub(end)).is_some_and(|age| age < RESUME_MS)
+    timer
+        .record
+        .ended_at
+        .and_then(|end| now.checked_sub(end))
+        .is_some_and(|age| age < RESUME_MS)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -139,10 +154,14 @@ fn projection(store: &Store) -> Result<Local, String> {
     let now = now_ms();
     let active = entries
         .iter()
-        .filter(|r| r.started_at <= now && (r.ended_at.is_none() || r.timer && r.ended_at.is_some_and(|end| end <= now)))
+        .filter(|r| {
+            r.started_at <= now
+                && r.opened_at() <= now
+                && (r.ended_at.is_none() || r.timer && r.ended_at.is_some_and(|end| end <= now))
+        })
         .max_by(|a, b| {
-            a.started_at
-                .cmp(&b.started_at)
+            a.opened_at()
+                .cmp(&b.opened_at())
                 .then_with(|| b.id.cmp(&a.id))
         })
         .filter(|r| r.ended_at.is_none())
@@ -350,6 +369,7 @@ impl Local {
             started_at: now.max(earliest_start),
             ended_at: None,
             timer: true,
+            opened_at: Some(now),
             series_id,
             color,
         };
@@ -396,6 +416,8 @@ impl Local {
                 if timer.record.started_at == started_at {
                     return Ok(false);
                 }
+                timer.record.opened_at = Some(timer.record.opened_at());
+                timer.record.timer = true;
                 timer.record.started_at = started_at;
                 let record = timer.record.clone();
                 self.record(&record);
@@ -605,11 +627,14 @@ mod tests {
         assert!(quick.view(&store).unwrap().active.is_some());
         assert_eq!(store.dump(APP).unwrap().json.len(), 3);
     }
-}
+
     #[test]
     fn resume_uses_end_time_and_rejects_future_or_expired_session() {
         let timer = Timer {
-            record: serde_json::from_value(json!({"id":"reading","name":"Чтение","startedAt":1,"endedAt":5_000})).unwrap(),
+            record: serde_json::from_value(json!({
+                "id": "reading", "name": "Чтение", "startedAt": 1, "endedAt": 5_000,
+            }))
+            .unwrap(),
             preceding_ms: 0,
             earliest_start: 0,
         };
@@ -617,3 +642,37 @@ mod tests {
         assert!(!can_resume(&timer, 5_000 + RESUME_MS));
         assert!(!can_resume(&timer, 4_999));
     }
+
+    #[test]
+    fn backdated_timer_started_while_locked_remains_active_after_unlock() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("data"));
+        let key = DataKey::random();
+        store.set_key(Some(key.clone()));
+        let quick = ChronosQuick::new(dir.path());
+        let (view, _) = quick
+            .apply(&store, Action::Start { name: "Первая".into() }, 2_000)
+            .unwrap();
+        let first = view.active.unwrap().record;
+        store.set_key(None);
+        let (view, _) = quick
+            .apply(&store, Action::Start { name: "Вторая".into() }, 3_000)
+            .unwrap();
+        let second = view.active.unwrap().record;
+        quick
+            .apply(
+                &store,
+                Action::SetStart { id: second.id.clone(), started_at: 1_000 },
+                4_000,
+            )
+            .unwrap();
+
+        store.set_key(Some(key));
+        let view = quick.view(&store).unwrap();
+        let active = view.active.unwrap().record;
+        assert_eq!(view.latest.unwrap().record.id, first.id);
+        assert_eq!(active.id, second.id);
+        assert_eq!(active.started_at, 1_000);
+        assert_eq!(active.opened_at, Some(3_000));
+    }
+}

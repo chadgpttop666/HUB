@@ -388,13 +388,16 @@ await test("Хронос: шесть часов, обратный сдвиг ч�
     const end = Date.parse("2026-12-01T22:00:00Z");
     const newer = { id: "new", name: "Чтение", timer: true, startedAt: end + 1000, endedAt: end + 2000 };
     const older = { id: "old", name: "Дело", startedAt: end - 7200000, endedAt: null };
+    const backdated = { ...newer, startedAt: older.startedAt - 1000, endedAt: null, openedAt: newer.startedAt };
     return [canResume({ endedAt: end }, end + 21599000), canResume({ endedAt: end }, end + 21600000),
       canResume({ endedAt: end }, end - 1), timeline([older, newer], end + 86400000)[0].endedAt,
-      timeline([older], end + 86400000)[0].endedAt, end + 1000];
+      timeline([older], end + 86400000)[0].endedAt, end + 1000,
+      timeline([{ ...older, timer: true, endedAt: end }, backdated], end + 3000).find(record => record.endedAt === null)?.id];
   });
   eq(values.slice(0, 3), [true, false, false]);
   eq(values[3], values[5], "устаревшая запись ограничена запуском следующего таймера");
   eq(values[4], null, "единственная активная запись живёт после полуночи");
+  eq(values[6], "new", "изменение начала не меняет порядок запусков таймера");
 });
 
 await test("Мой день: история целей, завершение ревью и пользовательская панель", async () => {
@@ -481,6 +484,20 @@ await test("Мой день: история целей, завершение р�
       return [parseFormula("(minutes / minutes) * 100").unit, incompatible];
     });
     eq(formulas, ["number", true]);
+    const comparison = await stats.locator("body").evaluate(() => {
+      const { comparison } = window.HubDashboardModel;
+      const primary = { first: "2026-12-07", after: "2026-12-09" };
+      const valid = comparison({ compare: "custom", compareFrom: "2026-12-07" }, primary);
+      let acceptedPartialDay = false;
+      try {
+        comparison({ compare: "custom", compareFrom: "2026-12-08" }, primary);
+        acceptedPartialDay = true;
+      } catch (error) {
+        if (!error.message.includes("завершённых дней")) throw error;
+      }
+      return [valid.through, acceptedPartialDay];
+    });
+    eq(comparison, ["2026-12-08", false]);
     await dayPage.reload();
     await dayPage.locator("#screen-today:not([hidden])").waitFor();
     await dayPage.evaluate(() => window.__hubShell.openApp("statistics"));
