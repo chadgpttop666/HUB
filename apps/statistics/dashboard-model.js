@@ -36,9 +36,13 @@
     moved: { source: "inbox", title: "Перенесено из Корзины", unit: "count" },
     discarded: { source: "inbox", title: "Удалено из Корзины", unit: "count" },
     obligations: { source: "calendar", title: "Обязательства календаря", unit: "count" },
+    booksRead: { source: "books", title: "Прочитано книг", unit: "count" },
+    readingTime: { source: "books", title: "Время чтения", unit: "time" },
+    bookDifficulty: { source: "books", title: "Сложность прочитанных книг", unit: "number" },
+    bookValue: { source: "books", title: "Ценность прочитанных книг", unit: "number" },
   };
   const sourceNames = { chronos: "Хронос", "my-day": "Мой день", lists: "9 списков и проекты", review: "Повторение",
-    knowledge: "База знаний", inbox: "Корзина", calendar: "Календарь", external: "Другие приложения" };
+    knowledge: "База знаний", inbox: "Корзина", calendar: "Календарь", books: "Книги", external: "Другие приложения" };
   const registerMetrics = metrics => {
     for (const [id, item] of Object.entries(metrics || {})) {
       if (/^ext_[a-f0-9]+_[a-z0-9_]+$/.test(id) && ownUnit(item.unit) && typeof item.title === "string") {
@@ -163,6 +167,10 @@
       case "moved": return flat("inboxDays", row => row.moved);
       case "discarded": return flat("inboxDays", row => row.trashed);
       case "obligations": return report.plans.filter(row => row.time).map(row => ({ date: row.date, value: 1 }));
+      case "booksRead": return flat("books", row => row.read);
+      case "readingTime": return flat("books", row => row.minutes);
+      case "bookDifficulty": return flat("books", row => row.difficulty);
+      case "bookValue": return flat("books", row => row.value);
       default: return [];
     }
   }

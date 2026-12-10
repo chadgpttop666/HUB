@@ -31,7 +31,7 @@ export function build({ quiet = false } = {}) {
   const appsOut = join(dist, "apps");
   mkdirSync(appsOut, { recursive: true });
   // порядок в меню и для Alt+1…9: сначала основные, остальные — по алфавиту
-  const FIRST = ["repetition", "calendar", "chronos", "statistics"];
+  const FIRST = ["repetition", "calendar", "chronos", "statistics", "knowledge", "nine-lists", "books"];
   const order = id => (FIRST.includes(id) ? FIRST.indexOf(id) : FIRST.length);
   for (const id of readdirSync(join(root, "apps")).sort((a, b) => order(a) - order(b) || a.localeCompare(b))) {
     const dir = join(root, "apps", id);

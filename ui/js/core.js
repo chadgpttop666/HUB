@@ -46,6 +46,7 @@ const tauriCore = {
   openDevTools: () => T.core.invoke("open_devtools"),
   calendarPermissions: request => T.core.invoke("calendar_permissions", { request }),
   setSystemBarColor: color => T.core.invoke("set_system_bar_color", { color }),
+  requestMicrophone: () => T.core.invoke("request_microphone"),
   updateCheck: () => T.core.invoke("update_check"),
   updateInstall: () => T.core.invoke("update_install"),
   async openDataDir() { return T.core.invoke("open_data_dir"); },
@@ -108,6 +109,8 @@ const tauriCore = {
       headers: { "hub-filename": encodeURIComponent(name) },
     });
   },
+  shareBookImage: /Android/i.test(navigator.userAgent)
+    ? async blob => T.core.invoke("share_book_image", new Uint8Array(await blob.arrayBuffer())) : null,
   backupExport: password => T.core.invoke("backup_export", { password }),
   backupRestore: password => T.core.invoke("backup_restore", { password }),
   async onBackupProgress(callback) {

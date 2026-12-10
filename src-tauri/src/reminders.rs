@@ -2,9 +2,11 @@
 use crate::store::Store;
 
 const APP_PREFIX: &str = "app-reminders/";
+const OCCASION_PREFIX: &str = "occasions/";
 
 pub fn is_reminder_key(ns: &str, key: &str) -> bool {
-    (ns == "calendar" && key.starts_with("events/")) || (ns == "hub" && key.starts_with(APP_PREFIX))
+    (ns == "calendar" && (key.starts_with("events/") || key.starts_with(OCCASION_PREFIX)))
+        || (ns == "hub" && key.starts_with(APP_PREFIX))
 }
 #[cfg(any(windows, target_os = "android"))]
 use crate::store::now_ms;
@@ -105,6 +107,61 @@ fn occurrences(id: &str, event: &serde_json::Value, reminder: Reminder, now: u64
 }
 
 #[cfg(any(windows, target_os = "android", test))]
+#[derive(Deserialize)]
+struct Occasion {
+    v: u32,
+    day: i8,
+    month: i8,
+    year: Option<i16>,
+    repeat: String,
+    leap: String,
+    time: jiff::civil::Time,
+    offsets: Vec<u16>,
+}
+
+#[cfg(any(windows, target_os = "android", test))]
+fn occasion_reminders(
+    id: &str,
+    occasion: Occasion,
+    now: u64,
+    zone: &jiff::tz::TimeZone,
+) -> Vec<Scheduled> {
+    use jiff::{civil::{Date, DateTime}, Span, Timestamp};
+    if occasion.v != 1 || occasion.offsets.len() > 10 || occasion.offsets.iter().any(|offset| *offset > 366) {
+        return Vec::new();
+    }
+    let Ok(timestamp) = Timestamp::from_millisecond(now as i64) else { return Vec::new(); };
+    let current_year = timestamp.to_zoned(zone.clone()).year();
+    let mut offsets = occasion.offsets;
+    offsets.sort_unstable();
+    offsets.dedup();
+    let mut result = Vec::new();
+    for year in current_year.saturating_sub(1)..=current_year.saturating_add(2) {
+        if match occasion.repeat.as_str() {
+            "once" => occasion.year != Some(year),
+            "yearly" => occasion.year.is_some_and(|origin| origin > year),
+            _ => true,
+        } {
+            continue;
+        }
+        let day = Date::new(year, occasion.month, occasion.day).or_else(|error| {
+            if occasion.repeat != "yearly" || occasion.month != 2 || occasion.day != 29 { return Err(error); }
+            if occasion.leap == "mar1" { Date::new(year, 3, 1) } else { Date::new(year, 2, 28) }
+        });
+        let Ok(day) = day else { continue; };
+        for &offset in &offsets {
+            let Ok(date) = day.checked_sub(Span::new().days(i64::from(offset))) else { continue; };
+            let Ok(instant) = DateTime::from_parts(date, occasion.time).to_zoned(zone.clone()) else { continue; };
+            let at = instant.timestamp().as_millisecond().max(0) as u64;
+            if (now.saturating_sub(3_600_000)..=now.saturating_add(60 * 86_400_000)).contains(&at) {
+                result.push(Scheduled { id: format!("occasion:{id}:{year}:{offset}"), at, kind: Kind::Normal });
+            }
+        }
+    }
+    result
+}
+
+#[cfg(any(windows, target_os = "android", test))]
 fn schedule(store: &Store, now: u64) -> Result<Vec<Scheduled>, String> {
     let calendar = store.dump_prefix("calendar", "events")?.json;
     let apps = store.dump_prefix("hub", APP_PREFIX.trim_end_matches('/'))?.json;
@@ -128,6 +185,14 @@ fn schedule(store: &Store, now: u64) -> Result<Vec<Scheduled>, String> {
         let id = if app { format!("app:{id}") } else { id.to_owned() };
         Some(vec![Scheduled { id, at: reminder.at, kind: reminder.kind }])
     }).flatten().collect::<Vec<_>>();
+    let zone = jiff::tz::TimeZone::system();
+    for (key, value) in store.dump_prefix("calendar", "occasions")?.json {
+        let Some(id) = key.strip_prefix(OCCASION_PREFIX) else { continue; };
+        if id.is_empty() || id.len() > 90 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') { continue; }
+        if let Ok(occasion) = Occasion::deserialize(&value) {
+            entries.extend(occasion_reminders(id, occasion, now, &zone));
+        }
+    }
     entries.sort_by(|a, b| a.at.cmp(&b.at).then(a.id.cmp(&b.id)));
     entries.truncate(MAX_REMINDERS);
     Ok(entries)
@@ -347,6 +412,22 @@ mod tests {
         assert!(!serde_json::to_string(&items).unwrap().contains("Личный"));
         store.remove("hub", "app-reminders/one").unwrap();
         assert_eq!(schedule(&store, 10_000).unwrap(), vec![items[0].clone()]);
+    }
+
+    #[test]
+    fn occasions_use_local_dates_and_one_notification_per_offset() {
+        use jiff::{tz::TimeZone, Timestamp};
+        let zone = TimeZone::get("Europe/Moscow").unwrap();
+        let ms = |value: &str| value.parse::<Timestamp>().unwrap().as_millisecond() as u64;
+        let occasion: Occasion = serde_json::from_value(json!({
+            "v": 1, "day": 29, "month": 2, "year": 2000, "repeat": "yearly", "leap": "mar1",
+            "time": "09:00", "offsets": [0, 1, 1],
+        })).unwrap();
+        let entries = occasion_reminders("birthday", occasion, ms("2027-02-25T00:00:00Z"), &zone);
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|entry| entry.kind == Kind::Normal));
+        assert!(entries.iter().any(|entry| entry.at == ms("2027-03-01T06:00:00Z")));
+        assert!(entries.iter().any(|entry| entry.at == ms("2027-02-28T06:00:00Z")));
     }
 
     #[test]

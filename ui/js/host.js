@@ -8,7 +8,7 @@ import { affectsStatistics, readChronosActivity, statisticsDiary, statisticsRepo
 import { metricPrefix, publishMetric, readMetrics } from "./app-metrics.js";
 import { calendarAction, reminderAction, confirmAppAlarm, checkedFiles, pickFiles } from "./app-api.js";
 import { listKnowledgeTrash, changeKnowledgeTrash } from "./knowledge-trash.js";
-import { knowledgeCard, migrateListNotes, receiveKnowledgeDelivery, undoKnowledgeDelivery } from "./knowledge-import.js";
+import { knowledgeCard, migrateListNotes, publishBookReview, receiveKnowledgeDelivery, undoKnowledgeDelivery } from "./knowledge-import.js";
 
 const SANDBOX = "allow-scripts allow-downloads allow-modals";
 const randomToken = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
@@ -50,7 +50,7 @@ export function injectPrelude(html, prelude) {
 }
 
 export class AppHost {
-  constructor({ state, container, getTheme, getShortcuts, toast, onHotkey, onCard, onActivity, onOpenApp, onOpenMyDay, onOpenInbox, onPlanChange }) {
+  constructor({ state, container, getTheme, getShortcuts, toast, onHotkey, onCard, onActivity, onOpenApp, onOpenMyDay, onOpenInbox, onPlanChange, onCelebrate }) {
     this.state = state;
     this.container = container;
     this.getTheme = getTheme;
@@ -63,6 +63,7 @@ export class AppHost {
     this.onOpenMyDay = onOpenMyDay;
     this.onOpenInbox = onOpenInbox;
     this.onPlanChange = onPlanChange;
+    this.onCelebrate = onCelebrate;
     this.apps = new Map();     // id → { id, manifest, source }
     this.frames = new Map();   // id → { iframe, loaded, inboxReady, sent:Set, queue:Promise }
     this.knowledgeDeliveries = { sent: new Set() };
@@ -104,7 +105,7 @@ export class AppHost {
     iframe.className = "shell-frame";
     iframe.title = app.manifest.name || id;
     iframe.setAttribute("sandbox", SANDBOX);
-    iframe.setAttribute("allow", "clipboard-write; autoplay; fullscreen");
+    iframe.setAttribute("allow", "clipboard-write; autoplay; fullscreen; microphone 'none'; camera 'none'");
     iframe.hidden = true;
     iframe.dataset.app = id;
     this.container.appendChild(iframe);
@@ -163,6 +164,7 @@ export class AppHost {
       `<script src="${escAttr(base)}_hub/hub-ui.js"></script>` +
       (["calendar", "chronos"].includes(id) && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/activity-colors.js"></script>` : "") +
       (id === "chronos" && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/chronos-time.js"></script>` : "") +
+      (id === "books" && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/book-score.js"></script>` : "") +
       (id === "statistics" && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/statistics-model.js"></script>` : "");
     const frameHtml = injectPrelude(html, prelude);
     if (ticket) {
@@ -665,7 +667,21 @@ export class AppHost {
           } finally { f.sent.delete(expected); }
           break;
         }
-        case "today.set": this.state.setCard(id, p.card && typeof p.card === "object" ? sanitizeCard(p.card) : null); if (this.onCard) this.onCard(id); reply(true); break;
+        case "today.set": {
+          const card = p.card && typeof p.card === "object" ? sanitizeCard(p.card) : null;
+          if (card && id === "chronos" && this.apps.get(id)?.source === "builtin" && /^[a-zA-Z0-9._-]{1,90}$/.test(p.card.timer || "")) card.timer = p.card.timer;
+          this.state.setCard(id, card);
+          this.onCard?.(id);
+          reply(true);
+          break;
+        }
+        case "achievements.show": {
+          active();
+          if (id !== "nine-lists" || this.apps.get(id)?.source !== "builtin" || !["task", "project"].includes(p.kind)) throw Error("Действие недоступно");
+          this.onCelebrate?.(p.kind);
+          reply(true);
+          break;
+        }
         case "calendar.permissions": {
           if (id !== "calendar" || this.apps.get(id)?.source !== "builtin") throw new Error("Доступно встроенному календарю");
           const request = this.active === id && ["notifications", "exact"].includes(p.request) ? p.request : "";
@@ -707,14 +723,14 @@ export class AppHost {
           if (this.apps.get(id)?.source !== "builtin" || this.apps.get("statistics")?.source !== "builtin") {
             throw new Error("Экран доступен встроенным приложениям");
           }
-          const screens = id === "statistics" ? ["dashboard", "overview", "categories", "planner", "review", "diary-settings", "my-day", "chronos", "inbox", "lists", "knowledge", "calendar"] :
+          const screens = id === "statistics" ? ["dashboard", "overview", "categories", "planner", "review", "diary-settings", "my-day", "chronos", "inbox", "lists", "knowledge", "calendar", "books"] :
             id === "repetition" ? ["overview", "planner", "categories", "my-day"] : id === "chronos" ? ["categories"] : [];
           if (!screens.includes(p.open) || (["planner", "review", "diary-settings"].includes(p.open)
             && this.apps.get("repetition")?.source !== "builtin")) throw new Error("Такой экран недоступен");
           const date = window.HubCalendar.validDate(p.date) ? p.date : undefined;
           if (p.open === "my-day") { this.onOpenMyDay?.(date); reply(true); break; }
           if (p.open === "inbox") { this.onOpenInbox?.(); reply(true); break; }
-          const sources = { chronos: "chronos", lists: "nine-lists", knowledge: "knowledge", calendar: "calendar" };
+          const sources = { chronos: "chronos", lists: "nine-lists", knowledge: "knowledge", calendar: "calendar", books: "books" };
           if (Object.hasOwn(sources, p.open)) {
             const target = sources[p.open];
             if (this.apps.get(target)?.source !== "builtin") throw new Error("Приложение недоступно");
@@ -787,6 +803,31 @@ export class AppHost {
           }
           break;
         }
+        case "books.knowledge": {
+          active();
+          if (id !== "books" || this.apps.get(id)?.source !== "builtin" || this.apps.get("knowledge")?.source !== "builtin") throw Error("Действие доступно встроенным «Книгам»");
+          const note = await this.enqueue(f, () => publishBookReview(p.id, active));
+          this.knowledgeChanged([`notes/${note}`]);
+          reply({ id: note });
+          break;
+        }
+        case "books.publication": {
+          active();
+          if (id !== "books" || this.apps.get(id)?.source !== "builtin" || !["copy", "share"].includes(p.action)) throw Error("Действие доступно встроенным «Книгам»");
+          if (!(p.blob instanceof Blob) || p.blob.type !== "image/png" || p.blob.size > 16 * 1024 * 1024 || p.blob.size < 8) throw Error("Проверьте размер и формат PNG");
+          const signature = new Uint8Array(await p.blob.slice(0,8).arrayBuffer());
+          if (signature.some((byte, i) => byte !== [137,80,78,71,13,10,26,10][i])) throw Error("Файл повреждён");
+          active();
+          if (p.action === "copy" && navigator.clipboard?.write && window.ClipboardItem) {
+            await navigator.clipboard.write([new ClipboardItem({ "image/png": p.blob })]);
+          } else if (p.action === "share" && core.shareBookImage) {
+            await core.shareBookImage(p.blob);
+          } else if (p.action === "share" && typeof p.name === "string" && navigator.share) {
+            await navigator.share({ files: [new File([p.blob], "Книжная рецензия.png", { type: "image/png" })] });
+          } else throw Error("На этом устройстве можно сохранить PNG в файл");
+          reply(true);
+          break;
+        }
         case "apps.open": {
           active();
           const target = this.apps.get(p.appId);
@@ -799,6 +840,14 @@ export class AppHost {
             if (!Array.isArray(target.manifest.actions) || typeof open !== "string" || !target.manifest.actions.includes(open)
               || (record !== undefined && (typeof record !== "string" || record.length > 128))) throw new Error("Приложение не поддерживает этот экран");
             action = { open, id: record, sourceApp: id };
+            if (open === "book-reading") {
+              if (id !== "books" || this.apps.get(id)?.source !== "builtin" || target.source !== "builtin"
+                || !/^[a-zA-Z0-9._-]{1,90}$/.test(record || "") || [".", ".."].includes(record)) throw Error("Проверьте книгу");
+              const book = await core.get("books", `books/${record}`);
+              active();
+              if (book?.id !== record || typeof book.title !== "string") throw Error("Книга не найдена");
+              action.title = book.title.slice(0, 162);
+            }
           }
           this.onOpenApp(p.appId, action, "app.open");
           reply(true);

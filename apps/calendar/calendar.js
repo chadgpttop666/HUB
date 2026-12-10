@@ -12,7 +12,7 @@ const fullDate = new Intl.DateTimeFormat("ru", { weekday: "long", day: "numeric"
 const shortDate = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short" });
 const narrow = matchMedia("(max-width: 740px)");
 let selected = today(), preference = "", editId = "";
-let layer = "both", activities = [], activityDirty = true, activityLoading = false;
+let layer = "plan", activities = [], activityDirty = true, activityLoading = false;
 let editSnapshot, editOccurrence;
 let lastImport = null, preview = [], importing = false, permission = null, importedReminder = "";
 
@@ -48,7 +48,9 @@ const colorStyle = e => {
 function dayButtons(days, compact) {
   return days.map((d, i) => {
     const date = iso(d);
-    return `<button type="button" data-date="${date}" aria-pressed="${date === selected}" ${date === today() ? 'aria-current="date"' : ""} aria-label="${escape(dateLabel(date))}"><span>${weekdays[i]}</span>${compact ? " " + d.getDate() : `<strong>${d.getDate()}</strong>`}</button>`;
+    const occasions = window.HubOccasions?.onDate(date).length;
+    const label = dateLabel(date) + (occasions ? ` · Памятные даты: ${occasions}` : "");
+    return `<button type="button" data-date="${date}" aria-pressed="${date === selected}" ${date === today() ? 'aria-current="date"' : ""} aria-label="${escape(label)}"><span>${weekdays[i]}</span>${compact ? " " + d.getDate() : `<strong>${d.getDate()}</strong>`}${occasions ? '<span class="occasion-mark" aria-hidden="true"></span>' : ""}</button>`;
   }).join("");
 }
 function eventAttrs(e) {
@@ -67,6 +69,8 @@ function row(e, past = false) {
 function renderDay(days, date) {
   $("day-picker").innerHTML = dayButtons(days, false);
   $("day-title").textContent = dateLabel(selected);
+  $("day-occasions").innerHTML = window.HubOccasions?.badges(selected) || "";
+  $("day-occasions").hidden = !$("day-occasions").childElementCount;
   const list = visibleOn(selected, date), now = hm(date);
   let marker = selected === today() && list.some(e => validTime(e.time));
   const line = `<li class="now"><time>${now}</time><span class="now-line"></span></li>`;
@@ -120,6 +124,10 @@ function render() {
   document.querySelectorAll("[data-layer]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.layer === layer)));
   renderDay(days, now);
   if (mode === "week") renderWeek(days, now);
+  if (mode === "week" && window.HubOccasions?.onDate(selected).length) {
+    const head = $("week-view").querySelector(".week-days");
+    head.insertAdjacentHTML("afterend", `<div class="occasion-badges occasion-week">${window.HubOccasions.badges(selected)}</div>`);
+  }
   const undated = layer === "fact" ? [] : [...events.values()].filter(e => !e.date);
   $("undated").innerHTML = undated.map(e => row(e)).join("");
   $("undated-box").hidden = !undated.length;
@@ -132,11 +140,13 @@ function card() {
   const todays = byDay(t), next = todays.find(e => !e.time || (e.endTime || e.time) >= now);
   const tomorrow = byDay(iso(addDays(new Date(), 1)))[0];
   const later = tomorrow ? `завтра — ${tomorrow.title.toLowerCase()}${tomorrow.time ? ` в ${tomorrow.time}` : ""}` : "завтра ничего";
+  const occasion = window.HubOccasions?.next(t);
+  const occasionNote = occasion ? ` · ${shortDate.format(parseIso(occasion.date))} — ${occasion.row.title}` : "";
   hub.today.set(todays.length ? {
     main: H.plural(todays.length, ["событие сегодня", "события сегодня", "событий сегодня"]),
-    note: next ? `ближайшее: ${next.time ? next.time + " " : ""}${next.title.toLowerCase()}` : `на сегодня всё · ${later}`,
+    note: (next ? `ближайшее: ${next.time ? next.time + " " : ""}${next.title.toLowerCase()}` : `на сегодня всё · ${later}`) + occasionNote,
     action: { label: "Открыть", open: "today" },
-  } : { main: "Сегодня событий нет", note: later, done: true });
+  } : { main: "Сегодня событий нет", note: later + occasionNote, done: true });
 }
 
 function choose(date) { selected = date; render(); }

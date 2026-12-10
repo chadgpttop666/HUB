@@ -19,6 +19,8 @@ import { dayPrefix, shiftDay } from "./my-day-data.js";
 import { dayReviewSources } from "./statistics-data.js";
 import { checkedFiles, clipboardFiles, pickFiles } from "./app-api.js";
 import { isFileDrag, photoType } from "./capture-files.js";
+import { createVoiceCapture, voiceBlob } from "./voice.js";
+import { celebrate } from "./celebration.js";
 import { editShortcut, getShortcut, loadShortcuts, matchesKey, matchShellKey, renderShortcuts,
   shellShortcuts, shortcutKbd, shortcutLabel, shortcutLabels, triageShortcut } from "./shortcuts.js";
 
@@ -38,10 +40,12 @@ let view = { name: "today", app: null };
 let desktopKeys;
 let activeShellKeys = shellShortcuts();
 const builtIn = id => host?.apps.get(id)?.source === "builtin";
+const showAchievement = (kind, parent) => celebrate(kind, { enabled: state.settings.celebrations !== false, parent });
 const myDay = createMyDay({
   builtIn,
   unlocked: () => unlocked,
   inboxCount: () => state.visibleCount(),
+  celebrate: showAchievement,
   changed: () => { if (unlocked && view.name === "today") renderToday(); },
   onData: () => host?.statisticsChanged("hub", [dayPrefix]),
   sources: date => dayReviewSources(date, builtIn),
@@ -54,6 +58,18 @@ const myDay = createMyDay({
   returnButton: visible => { $("#my-day-return").hidden = !visible; },
 });
 const refreshMyDay = () => myDay.load().catch(error => console.warn("Не удалось прочитать «Мой день»", error));
+const voiceCapture = createVoiceCapture({
+  container: document.body,
+  unlocked: () => unlocked && !locking,
+  requestMicrophone: () => inTauri && platform === "phone" ? core.requestMicrophone() : undefined,
+  save: async (text, { durationMs, value }) => {
+    const item = await state.addWithFiles(text, { voiceDurationMs: durationMs }, [value], () => {
+      if (!unlocked || locking) throw Error("Сначала откройте Хаб");
+    });
+    if (item) toast("Голосовая запись в Корзине", { icon: "inbox" });
+  },
+});
+for (const button of document.querySelectorAll("[data-voice-open]")) button.onclick = () => void voiceCapture.open();
 
 /* ───────── даты ───────── */
 const fmtLong = new Intl.DateTimeFormat("ru-RU", { weekday: "long", day: "numeric", month: "long" });
@@ -82,7 +98,7 @@ function toast(text, opts) { return H.toast(text, opts); }
 state.onError = e => toast(`Не сохранилось: ${e.message || e}`, { tone: "danger", icon: "circle-alert", timeout: 8000 });
 
 /* ───────── темы ───────── */
-const THEME_IDS = ["forest", "mist", "solid"];
+const THEME_IDS = ["forest", "mist", "solid", "empire", "marble"];
 async function loadThemes() {
   themes = [];
   for (const id of THEME_IDS) {
@@ -176,7 +192,7 @@ function applyTheme() {
     }
   } catch { /* ничего */ }
 }
-const themeModeLabel = theme => theme.phase === "evening" ? "Сейчас вечернее оформление." : "Сейчас дневное оформление.";
+const themeModeLabel = theme => theme.phase === "evening" ? `Вечернее оформление · ${theme.name}` : `Дневное оформление · ${theme.name}`;
 function refreshScheduledTheme() {
   if (!themes.length) return;
   const active = currentTheme();
@@ -374,6 +390,7 @@ function cardHTML(c) {
     ${list ? `<ul class="hub-card__list">${list.slice(0, 4).map(x =>
       `<li><label class="hub-check${x.done ? " hub-check--done" : ""}"><input type="checkbox" tabindex="-1" ${x.done ? "checked" : ""} onclick="return false"><span>${esc(x.text)}</span></label></li>`).join("")}</ul>
       ${list.length > 4 ? `<p class="hub-card__more">ещё ${list.length - 4}</p>` : ""}` : ""}
+    ${isPhone() && c.key === "chronos" && builtIn("chronos") ? `<button class="hub-btn hub-btn--sm today-timer-action" type="button" data-act="today-chronos" data-timer="${esc(c.timer || "")}">${c.timer ? "Стоп" : "Старт"}</button>` : ""}
     <div class="${action ? "hub-card__action" : ""}"><button class="${action ? "hub-btn hub-btn--sm" : "shell-card__action--hidden"} shell-card__action" type="button" data-card-action="${esc(c.key)}" aria-label="${esc(action ? `${action.label} — ${c.name}` : `Открыть «${c.name}»`)}">${action ? esc(action.label) : ""}</button></div>
   </article>`;
 }
@@ -642,6 +659,7 @@ function originHTML(item) {
 const triagePhotos = new Map();
 let triagePhotoItem = null;
 function clearTriagePhotos() {
+  document.querySelectorAll("#triage audio[data-voice-preview]").forEach(audio => audio.pause());
   for (const url of triagePhotos.values()) URL.revokeObjectURL(url);
   triagePhotos.clear();
   triagePhotoItem = null;
@@ -650,7 +668,22 @@ function triageAttachments(item) {
   if (!item.attachments?.length) return "";
   return `<ul class="hub-list triage-files" aria-label="Вложения">${item.attachments.map((file, index) =>
     `<li>${!item.createdWhileLocked && photoType(file) ? `<img class="triage-photo" data-preview="${index}" alt="${esc(file.name)}" hidden>` : ""}
+      ${!item.createdWhileLocked && item.voice?.v === 1 && item.voice.index === index ? `<div class="triage-voice"><audio data-voice-preview="${index}" controls preload="metadata" hidden></audio><p class="hub-hint" role="status">Проверяем аудиофайл…</p></div>` : ""}
       <span>${iconHTML("paperclip")} ${esc(file.name)}</span></li>`).join("")}</ul>`;
+}
+async function showTriageVoice(audio, item) {
+  const index = Number(audio.dataset.voicePreview);
+  const status = audio.nextElementSibling;
+  try {
+    const file = await voiceBlob(await state.readAttachment(item, index));
+    if (!audio.isConnected || !unlocked) return;
+    const key = `voice:${index}`;
+    if (!triagePhotos.has(key)) triagePhotos.set(key, URL.createObjectURL(file));
+    audio.src = triagePhotos.get(key);
+    audio.onerror = () => { status.hidden = false; status.textContent = "Не удалось воспроизвести аудио"; };
+    audio.hidden = false;
+    status.hidden = true;
+  } catch (error) { if (status.isConnected) status.textContent = error.message; }
 }
 async function showTriagePhoto(img, item) {
   const index = Number(img.dataset.preview);
@@ -732,6 +765,7 @@ function renderTriage() {
     .map(node => ({ id: node.dataset.layoutBlock, node })), settings.inboxBlocks);
   H.icons(el);
   el.querySelectorAll("img[data-preview]").forEach(img => { void showTriagePhoto(img, item); });
+  el.querySelectorAll("[data-voice-preview]").forEach(audio => { void showTriageVoice(audio, item); });
 }
 function currentItem() { const items = state.visibleItems(); return items[Math.min(tri.pos, items.length - 1)] || null; }
 
@@ -988,6 +1022,7 @@ function renderSettings() {
     </section>
     <section class="shell-section"><h2 class="hub-section-title">Расположение интерфейса</h2>
       <button class="hub-btn" type="button" data-act="edit-layout"><i data-icon="sliders-horizontal"></i>Редактировать расположение</button>
+      <label class="hub-check"><input id="settings-celebrations" type="checkbox"${state.settings.celebrations !== false ? " checked" : ""}><span>Анимации достижений</span></label>
     </section>
     <section class="shell-section" id="settings-brand"></section>
     <section class="shell-section" id="settings-themes"><h2 class="hub-section-title">Тема</h2>
@@ -1066,6 +1101,7 @@ function renderSettings() {
     if (button) editShortcut(button.dataset.shortcut, saveShortcut);
   });
   H.icons(el);
+  $("#settings-celebrations").onchange = event => state.setSetting("celebrations", event.target.checked);
   $("#theme-schedule").onsubmit = event => {
     event.preventDefault();
     const { enabled, start, end } = Object.fromEntries(new FormData(event.currentTarget));
@@ -1254,6 +1290,10 @@ document.addEventListener("click", e => {
     else { const c = state.cards[d.cardAction]; openApp(d.cardAction, c?.action); }
   }
   else if (d.act === "my-day-return") myDay.open("review");
+  else if (d.act === "today-chronos" && unlocked && builtIn("chronos")) {
+    if (d.timer) host.post("chronos", "chronos.today-stop", { id: d.timer });
+    else openApp("chronos", { open: "quick" }, "app.open");
+  }
   else if (d.target) moveTo(Number(d.target));
   else if (d.tri === "snooze") { tri.menu ? closeSnoozeMenu() : openSnoozeMenu(); }
   else if (d.tri === "done") moveTo(null, true);
@@ -1432,6 +1472,7 @@ setInterval(() => {
 async function lockNow() {
   if (!unlocked || locking || passwordOptional) return;
   locking = true;
+  voiceCapture.lock();
   await myDay.flushNote();
   unlocked = false;
   myDay.reset();
@@ -1651,6 +1692,7 @@ async function enterHub() {
       onOpenMyDay: date => myDay.open("goals", date),
       onOpenInbox: () => go("triage"),
       onPlanChange: () => { if (unlocked) void refreshMyDay(); },
+      onCelebrate: showAchievement,
       onCard: () => {},
       onActivity: touch,
     });

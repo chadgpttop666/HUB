@@ -118,6 +118,33 @@ export async function receiveKnowledgeDelivery(delivery, files, active) {
   return importNote(id, delivery.item, files, { createdAt: delivery.movedAt, capturedAt: delivery.item.created, active });
 }
 
+export async function publishBookReview(bookId, active) {
+  if (typeof bookId !== "string" || !/^[a-zA-Z0-9._-]{1,90}$/.test(bookId) || bookId === "." || bookId === "..") throw Error("Проверьте книгу");
+  const { json: source } = await core.dumpKeys("books", [`books/${bookId}`, `reviews/${bookId}`]);
+  const book = source[`books/${bookId}`], review = source[`reviews/${bookId}`];
+  if (book?.id !== bookId || typeof book.title !== "string" || !review?.body && !review?.intro) throw Error("Сначала сохраните рецензию");
+  const id = await importId("book-review", bookId), key = `notes/${id}`;
+  const { json, basis } = await core.dumpKeys(ns, [key, `trash/${id}`]);
+  if (json[`trash/${id}`]) throw Error("Сначала восстановите связанную заметку из мусора");
+  const secureText = (value, limit) => String(value || "").slice(0, limit).replaceAll("<!-- hub-review:", "&lt;!-- hub-review:");
+  const fragment = [secureText(review.title, 140), secureText(review.intro, 600), secureText(review.body, 15000)].filter(Boolean).join("\n\n");
+  const block = `<!-- hub-review:start -->\n${fragment}\n<!-- hub-review:end -->`;
+  const previous = json[key];
+  let note;
+  if (previous) {
+    if (previous.sourceBookId !== bookId || typeof previous.sourceBookBlock !== "string" || !previous.body.includes(previous.sourceBookBlock)) {
+      throw Error("В связанном блоке есть ручные правки. Скопируйте их перед обновлением рецензии.");
+    }
+    note = { ...previous, body: previous.body.replace(previous.sourceBookBlock, () => block), updatedAt: Date.now(), sourceBookBlock: block };
+  } else {
+    const place = await destination(), now = Date.now();
+    note = { ...place, id, title: book.title.slice(0, 180), body: block, createdAt: now, updatedAt: now, sourceBookId: bookId, sourceBookBlock: block };
+  }
+  active();
+  await core.set(ns, key, note, basis?.[key] || {});
+  return id;
+}
+
 export async function undoKnowledgeDelivery(delivery, restore, pending) {
   const id = await importId("inbox", delivery.id);
   const key = `notes/${id}`, marker = `trash/${id}`;

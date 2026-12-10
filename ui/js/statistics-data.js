@@ -10,6 +10,7 @@ export function affectsStatistics(app, keys) {
   if (app === "calendar") return !keys?.length || keys.some(key => key.startsWith("events/"));
   if (app === "nine-lists") return !keys?.length || keys.some(key => key === "organization" || key.startsWith("records/"));
   if (app === "knowledge") return !keys?.length || keys.some(key => key.startsWith("notes/"));
+  if (app === "books") return !keys?.length || keys.some(key => /^(books|evaluation|reading)\//.test(key));
   return app === "repetition" && (!keys?.length || keys.some(key => repetitionKeys.includes(key)));
 }
 
@@ -36,7 +37,7 @@ export async function readChronosActivity(builtIn) {
       || (endedAt !== null && (!Number.isSafeInteger(endedAt) || endedAt <= startedAt))) continue;
     const color = window.HubActivityColors.get(name, key => json[key]) ||
       (window.HubCalendar.validColor(record.color) ? record.color : undefined);
-    entries.push({ id, name, startedAt, endedAt, color, timer: record.timer === true, openedAt: record.openedAt });
+    entries.push({ id, name, startedAt, endedAt, color, timer: record.timer === true, openedAt: record.openedAt, bookId: record.bookId });
   }
   return window.HubChronosTime.timeline(entries);
 }
@@ -45,10 +46,11 @@ export async function statisticsReport(first, after, builtIn, state) {
   const { validDate, occursOn, interval } = window.HubCalendar;
   const dates = reportDates(first, after), start = Date.parse(first);
   const read = (app, keys) => readData(builtIn, app, keys);
-  const [{ json: calendar }, { json: repetition }, { json: lists }, { json: knowledge }, { json: day }] = await Promise.all([
+  const [{ json: calendar }, { json: repetition }, { json: lists }, { json: knowledge }, { json: day }, { json: books }, activity] = await Promise.all([
     read("calendar"), read("repetition", repetitionKeys), read("nine-lists"),
     builtIn("knowledge") ? core.dump("knowledge", "notes") : { json: {} },
     core.dump("hub", "day"),
+    read("books"), readChronosActivity(builtIn),
   ]);
 
   const plans = [];
@@ -88,8 +90,46 @@ export async function statisticsReport(first, after, builtIn, state) {
   return { plans, reviews, ...diaryEntries(dates, plan), inbox,
     goals: dates.map(date => myDay.summary(date)),
     tasks: taskReport(dates, lists),
+    books: bookReport(dates, books, activity),
     available: { lists: builtIn("nine-lists"), knowledge: builtIn("knowledge") },
     creations: creationReport(inbox.days, lists, knowledge, state.inboxMetrics) };
+}
+
+function bookReport(dates, store, activity) {
+  const days = new Map(dates.map(date => [date, { date, read: null, minutes: null, difficulty: null, value: null }]));
+  const bookIds = new Set();
+  const add = (day, key, value) => { if (day && Number.isFinite(value)) day[key] = (day[key] ?? 0) + value; };
+  for (const [key, book] of Object.entries(store)) {
+    if (!key.startsWith("books/") || key !== `books/${book?.id}` || book?.v !== 1) continue;
+    bookIds.add(book.id);
+    if (book.status !== "read") continue;
+    const day = days.get(book.finished);
+    if (!day) continue;
+    add(day, "read", 1);
+    const scale = values => Object.fromEntries(Object.entries(values || {}).filter(([, value]) => Number.isInteger(value) && value >= 1 && value <= 5));
+    const score = window.HubBookScore(scale(store[`evaluation/${book.id}`]), book.pages, book.wordsPerPage);
+    add(day, "difficulty", score.difficulty?.index);
+    add(day, "value", score.value?.index);
+  }
+  const tracked = new Set();
+  for (const row of activity) if (bookIds.has(row.bookId) && row.endedAt != null) tracked.add(row.bookId);
+  for (const [key, reading] of Object.entries(store)) if (key.startsWith("reading/")) {
+    const book = key.split("/")[1];
+    if (bookIds.has(book) && !tracked.has(book)) add(days.get(reading?.finished), "minutes", reading?.minutes);
+  }
+  const intervals = activity.filter(row => tracked.has(row.bookId) && row.endedAt != null)
+    .sort((a, b) => a.startedAt - b.startedAt);
+  for (const [date, day] of days) {
+    const begin = +new Date(date + "T00:00"), end = +new Date(shiftDay(date, 1) + "T00:00");
+    let tail = begin;
+    for (const row of intervals) {
+      const start = Math.max(row.startedAt, tail), finish = Math.min(row.endedAt, end);
+      if (finish <= start) continue;
+      add(day, "minutes", (finish - start) / 60000);
+      tail = finish;
+    }
+  }
+  return [...days.values()];
 }
 
 function listRecords(lists) {

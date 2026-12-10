@@ -164,7 +164,9 @@ export function createMyDay(ctx) {
     else content = `${header("Мой день")}${progress()}${goalList()}
       <div class="hub-btn-row">${button("once", "Добавить на этот день")}${button("settings", "Настроить цели")}
       ${button("review", atDate().closed ? "Итоги дня" : "Вечернее ревью", "hub-btn--primary")}</div>`;
+    const animation = dialog.querySelector(":scope > .hub-celebration");
     dialog.innerHTML = content + `<p role="status" class="hub-hint hub-hint--error" id="my-day-error"${error ? "" : " hidden"}>${esc(error)}</p>`;
+    if (animation) dialog.append(animation);
     if (focusQuery) dialog.querySelector(focusQuery)?.focus({ preventScroll: true });
     else if (screen === "edit" || screen === "once") dialog.querySelector('[name="title"]')?.focus();
   }
@@ -211,7 +213,10 @@ export function createMyDay(ctx) {
       if (id) void run(async () => {
         const goal = model.goals(date).find(candidate => candidate.id === id);
         if (!goal || !Object.hasOwn(goalStatuses, target.value)) return;
+        const allDone = goal.status !== "yes" && target.value === "yes"
+          && model.goals(date).every(item => item.id === id || item.status === "yes");
         await put(`goal/${date}/${id}`, { title: goal.title, order: goal.order, status: target.value, once: Boolean(goal.once) });
+        if (allDone) ctx.celebrate?.("goals", dialog);
       });
     });
     dialog.addEventListener("submit", event => {
@@ -337,6 +342,7 @@ export function createMyDay(ctx) {
       } else if (action === "finish" && sequence.every(([id]) => statusOf(id) || id === "notes")) {
         await flushNote();
         await put(`review/${date}/done`, { at: new Date().toISOString() });
+        ctx.celebrate?.("review", dialog);
         screen = "result";
         void loadSources();
       } else if (action === "reopen") {

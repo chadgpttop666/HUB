@@ -38,6 +38,7 @@ let selected = today(), pinned = [];
 let weekly = false;
 let editing = null, startOnly = false, importBatch = [], busy = false, importBusy = false, loaded = false;
 let displayedTimer, precedingTime = 0;
+let bookTarget = null;
 const quick = $("quick-dialog");
 
 function shiftDay(day, offset) {
@@ -52,7 +53,7 @@ function showMessage(id, message) {
 }
 function normalize(raw, now = Date.now()) {
   const name = typeof raw?.name === "string" ? raw.name.trim() : "";
-  const { id, startedAt, endedAt, seriesId, color, timer, openedAt } = raw || {};
+  const { id, startedAt, endedAt, seriesId, color, timer, openedAt, bookId } = raw || {};
   if (typeof id !== "string" || !idPattern.test(id) || !name || name.length > 180) throw Error("Проверьте название занятия");
   if (!Number.isSafeInteger(startedAt) || startedAt <= 0 || startedAt > now) throw Error("Укажите время начала в прошлом");
   if (endedAt !== null && (!Number.isSafeInteger(endedAt) || endedAt <= startedAt || endedAt > now)) {
@@ -61,6 +62,7 @@ function normalize(raw, now = Date.now()) {
   return { id, name, startedAt, endedAt,
     ...(timer === true ? { timer: true } : {}),
     ...(Number.isSafeInteger(openedAt) && openedAt > 0 ? { openedAt } : {}),
+    ...(typeof bookId === "string" && idPattern.test(bookId) ? { bookId } : {}),
     ...(typeof seriesId === "string" && idPattern.test(seriesId) ? { seriesId } : {}),
     ...(validColor(color) ? { color: color.toLowerCase() } : {}) };
 }
@@ -157,7 +159,7 @@ function card(current) {
   const start = +startOfDay(today()), end = +startOfDay(shiftDay(today(), 1)), now = Date.now();
   const tracked = projected().reduce((ms, r) => ms + inRange(r, start, end, now), 0);
   const note = current ? `${current.seriesId ? "Всего" : "Идёт"} ${duration(earlierTime(current) + now - current.startedAt)}` : "";
-  void hub.today.set({ main: current?.name || (tracked ? `Сегодня: ${duration(tracked)}` : "Таймер свободен"), note, action: { label: "Открыть", open: "journal" } }).catch(console.error);
+  void hub.today.set({ main: current?.name || (tracked ? `Сегодня: ${duration(tracked)}` : "Таймер свободен"), note, timer: current?.id, action: { label: "Открыть", open: "journal" } }).catch(console.error);
 }
 function render() {
   const current = active(), latest = lastActivity();
@@ -188,10 +190,12 @@ async function finish(record, now = Date.now()) {
 }
 async function begin(name, resume) {
   const now = Date.now(), previous = active();
-  const record = normalize({ id: newId(), name, startedAt: now, openedAt: now, endedAt: null, timer: true, seriesId: resume?.seriesId || resume?.id, color: resume?.color }, now);
+  const bookId = resume?.bookId ?? (bookTarget?.name === name.trim() ? bookTarget.id : undefined);
+  const record = normalize({ id: newId(), name, startedAt: now, openedAt: now, endedAt: null, timer: true, seriesId: resume?.seriesId || resume?.id, color: resume?.color, bookId }, now);
   if (previous?.name === record.name) return;
   await finish(previous, now);
   await save(record);
+  bookTarget = null;
   selected = today();
 }
 $("timer-form").onsubmit = event => {
@@ -348,6 +352,7 @@ $("record-form").onsubmit = event => {
     const record = normalize({ id: editing?.id ?? newId(), name: f.name.value, startedAt,
       endedAt: startOnly && !f.endedAt.value ? null : +new Date(f.endedAt.value), seriesId: editing?.seriesId, timer: editing?.timer || editing?.endedAt === null,
       openedAt: editing?.openedAt ?? (editing?.timer || editing?.endedAt === null ? editing.startedAt : undefined),
+      bookId: editing?.bookId,
       color: startOnly || f.colorScope.value === "name" ? editing?.color : f.customColor.checked ? f.color.value : undefined });
     await save(record);
     if (!startOnly && f.colorScope.value === "name") await activityColors.set(hub.data, record.name, f.customColor.checked ? f.color.value : undefined);
@@ -393,7 +398,7 @@ async function prepareImport(file) {
       if (raw?.deletedAt) { skipped++; return; }
       const id = raw?.id || `old-${startedAt}-${endedAt ?? "active"}`;
       const entry = normalize({ id, name: raw?.name, startedAt, endedAt, seriesId: raw?.seriesId,
-        color: raw?.color, timer: raw?.timer, openedAt: raw?.openedAt });
+        color: raw?.color, timer: raw?.timer, openedAt: raw?.openedAt, bookId: raw?.bookId });
       if (records.has(id) || accepted.has(id)) { duplicates++; return; }
       accepted.set(id, entry);
     } catch { skipped++; }
@@ -477,12 +482,23 @@ hub.data.watch(pinsKey, async (_, { source }) => {
 hub.today.onAction(() => { selected = today(); render(); });
 hub.apps.onOpen(async action => {
   await ready;
+  if (action.open === "book-reading" && action.sourceApp === "books" && typeof action.title === "string" && idPattern.test(action.id || "")) {
+    bookTarget = { id: action.id, name: "Чтение · " + action.title.trim() };
+    $("activity").value = bookTarget.name;
+    $("activity").focus();
+    return;
+  }
   if (action.open === "quick") { openQuick(); return; }
   if (action.open === "journal" && typeof action.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(action.date) && Number.isFinite(+startOfDay(action.date))) {
     selected = action.date; render(); return;
   }
   const record = action.open === "record" && records.get(action.id);
   if (record) { selected = dateKey(new Date(record.startedAt)); render(); edit(record); }
+});
+hub.on("chronos.today-stop", async ({ id }) => {
+  await ready;
+  const timer = active();
+  if (timer?.id === id) await run(() => finish(timer), "timer-error");
 });
 hub.on("app.visibility", visible => { if (visible && loaded) render(); });
 setInterval(() => {

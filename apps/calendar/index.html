@@ -16,6 +16,11 @@
       <button class="hub-btn hub-btn--primary hub-btn--icon hub-btn--sm" type="button" id="add-btn" aria-label="Добавить событие"><i data-icon="plus"></i></button>
     </div>
   </header>
+  <nav class="hub-segmented" aria-label="Раздел календаря">
+    <button type="button" id="schedule-tab" aria-pressed="true">Расписание</button>
+    <button type="button" id="occasions-tab" aria-pressed="false">Памятные даты</button>
+  </nav>
+  <div id="schedule-panel">
   <div class="calendar-toolbar">
     <div class="week-nav">
       <button class="hub-btn hub-btn--quiet hub-btn--icon hub-btn--sm" type="button" id="prev" aria-label="Предыдущая неделя"><i data-icon="chevron-left"></i></button>
@@ -29,7 +34,7 @@
   </div>
   <div class="calendar-toolbar">
     <div class="hub-segmented" aria-label="Что показать в календаре">
-      <button type="button" data-layer="plan">План</button>
+      <button type="button" data-layer="plan">События</button>
       <button type="button" data-layer="fact">Хронос</button>
       <button type="button" data-layer="both" aria-pressed="true">Вместе</button>
     </div>
@@ -38,6 +43,7 @@
   <section id="day-view" hidden>
     <div id="day-picker" class="day-picker" aria-label="Дни недели"></div>
     <h2 class="day-heading" id="day-title"></h2>
+    <div id="day-occasions" class="occasion-badges" hidden></div>
     <ul id="day-list" class="timeline"></ul>
     <p id="day-empty" class="hub-muted" hidden>Событий нет.</p>
   </section>
@@ -46,7 +52,42 @@
     <h2 class="hub-section-title">Без даты</h2>
     <ul id="undated" class="hub-list timeline"></ul>
   </section>
+  </div>
+  <section id="occasions-panel" hidden>
+    <div class="calendar-toolbar">
+      <input class="hub-input" type="search" id="occasions-search" aria-label="Поиск памятной даты" placeholder="Поиск по названию">
+      <select class="hub-input" id="occasions-kind" aria-label="Тип памятной даты"></select>
+    </div>
+    <div id="occasions-list"></div>
+  </section>
 </div>
+
+<dialog class="hub-dialog calendar-dialog" id="occasion-dialog" aria-labelledby="occasion-heading">
+  <form id="occasion-form">
+    <h2 class="hub-dialog__title" id="occasion-heading">Памятная дата</h2>
+    <label class="hub-field"><span class="hub-label">Название</span><input class="hub-input" name="title" maxlength="180" required></label>
+    <div class="form-fields">
+      <label class="hub-field"><span class="hub-label">Тип</span><select class="hub-input" name="kind" aria-label="Тип"></select></label>
+      <label class="hub-field"><span class="hub-label">Повторение</span><select class="hub-input" name="repeat" aria-label="Повторение"><option value="yearly">Каждый год</option><option value="once">Один раз</option></select></label>
+      <label class="hub-field"><span class="hub-label">День</span><input class="hub-input" name="day" type="number" min="1" max="31" required></label>
+      <label class="hub-field"><span class="hub-label">Месяц</span><select class="hub-input" name="month" aria-label="Месяц"></select></label>
+      <label class="hub-field"><span class="hub-label">Исходный год</span><input class="hub-input" name="year" type="number" min="1" max="9999"></label>
+      <label class="hub-field" id="occasion-leap" hidden><span class="hub-label">В невисокосный год</span><select class="hub-input" name="leap" aria-label="В невисокосный год"><option value="feb28">28 февраля</option><option value="mar1">1 марта</option></select></label>
+    </div>
+    <label class="hub-field"><span class="hub-label">Напомнить за столько дней</span><input class="hub-input" name="offsets" maxlength="80" placeholder="0, 1, 3, 7, 30"></label>
+    <label class="hub-field"><span class="hub-label">Время уведомления</span><input class="hub-input" name="time" type="time" value="09:00" required></label>
+    <button class="hub-btn hub-btn--sm" id="occasion-permission" type="button" hidden>Разрешить уведомления</button>
+    <label class="hub-field"><span class="hub-label">Заметка</span><textarea class="hub-textarea" name="note" maxlength="4000" rows="3"></textarea></label>
+    <label class="hub-field" id="occasion-task-field" hidden><span class="hub-label">Текст задачи для Корзины</span><input class="hub-input" name="task" maxlength="400"></label>
+    <p id="occasion-status" class="hub-hint" role="status"></p>
+    <div class="hub-dialog__actions">
+      <button class="hub-btn hub-btn--danger" type="button" id="occasion-delete" hidden>Удалить</button>
+      <button class="hub-btn" type="button" id="occasion-task" hidden>Создать задачу</button>
+      <button class="hub-btn hub-btn--quiet" type="button" data-close>Закрыть</button>
+      <button class="hub-btn hub-btn--primary" type="submit">Сохранить</button>
+    </div>
+  </form>
+</dialog>
 
 <dialog class="hub-dialog calendar-dialog" id="event-dialog" aria-labelledby="event-title">
   <form id="event-form">
@@ -108,5 +149,6 @@
 </dialog>
 <script src="model.js"></script>
 <script src="calendar.js"></script>
+<script src="occasions.js"></script>
 </body>
 </html>

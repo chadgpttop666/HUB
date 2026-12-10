@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Книги</title><link rel="stylesheet" href="books.css">
+</head><body>
+<main class="books-page">
+  <header class="books-header">
+    <h1 class="hub-page-title">Книги</h1>
+    <div class="hub-btn-row" id="book-header-actions">
+      <button id="book-import" type="button" class="hub-btn hub-btn--sm">Импорт</button>
+      <button id="book-add" type="button" class="hub-btn hub-btn--primary">Добавить книгу</button>
+    </div>
+  </header>
+  <div id="book-library">
+    <div class="books-filters">
+      <input id="book-search" class="hub-input" type="search" aria-label="Поиск книг" placeholder="Поиск по названию, автору и жанру">
+      <select id="book-filter" class="hub-input" aria-label="Статус книг"></select>
+      <select id="book-sort" class="hub-input" aria-label="Сортировка книг"><option value="title">По названию</option><option value="author">По автору</option><option value="finished">По дате прочтения</option></select>
+    </div>
+    <div id="book-list" class="book-list"></div>
+  </div>
+  <section id="book-detail" hidden></section>
+  <p id="books-status" class="hub-hint" role="status"></p>
+</main>
+<dialog id="book-dialog" class="hub-dialog book-dialog" aria-label="Данные книги"></dialog>
+<dialog id="book-share" class="hub-dialog book-dialog book-share" aria-labelledby="book-share-title"></dialog>
+<script src="model.js"></script><script src="publication.js"></script><script src="books.js"></script>
+</body></html>

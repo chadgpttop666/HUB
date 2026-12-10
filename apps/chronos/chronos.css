@@ -17,6 +17,11 @@ body { padding: clamp(14px, 3vw, 36px); }
 .day-nav { display: grid; grid-template-columns: auto minmax(0, 10rem) auto; gap: var(--space-1); align-items: center; min-width: 0; }
 .day-nav .hub-btn { width: var(--control-md); height: var(--control-md); padding: 0; }
 .day-nav .hub-input { min-width: 0; font-variant-numeric: tabular-nums; }
+@media (pointer: coarse), (max-width: 600px) {
+  .chronos :is(button.hub-btn, .hub-input) { min-height: 48px; }
+  .timer-panel { padding: var(--space-3); }
+  .chronos-actions { gap: var(--space-1); }
+}
 .continue-row span { overflow-wrap: anywhere; min-width: 0; }
 .chronos-empty { margin: 0; padding: var(--space-5); text-align: center; border: 1px dashed var(--line); border-radius: var(--radius); }
 .chronos-log, .quick-list { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--space-2); }

@@ -1,20 +1,45 @@
 package local.hub.mobile
 
+import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.Intent
 import android.graphics.Color
+import androidx.core.content.FileProvider
+import app.tauri.PermissionState
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.Permission
+import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.Plugin
+import java.io.File
 
 @InvokeArg
 class BarColorArgs {
     lateinit var color: String
 }
 
-@TauriPlugin
+@InvokeArg
+class BookShareArgs {
+    lateinit var name: String
+}
+
+@TauriPlugin(permissions = [Permission(strings = [Manifest.permission.RECORD_AUDIO], alias = "microphone")])
 class SystemBars(private val activity: Activity) : Plugin(activity) {
+    @Command
+    fun microphone(invoke: Invoke) {
+        if (getPermissionState("microphone") == PermissionState.GRANTED) invoke.resolve()
+        else requestPermissionForAlias("microphone", invoke, "microphoneResult")
+    }
+
+    @PermissionCallback
+    fun microphoneResult(invoke: Invoke) {
+        if (getPermissionState("microphone") == PermissionState.GRANTED) invoke.resolve()
+        else invoke.reject("Доступ к микрофону запрещён")
+    }
+
     @Command
     fun setColor(invoke: Invoke) {
         val color = invoke.parseArgs(BarColorArgs::class.java).color
@@ -25,6 +50,26 @@ class SystemBars(private val activity: Activity) : Plugin(activity) {
         activity.runOnUiThread {
             (activity as HubActivity).setBarColor(Color.parseColor(color))
             invoke.resolve()
+        }
+    }
+
+    @Command
+    fun shareBookImage(invoke: Invoke) {
+        val name = invoke.parseArgs(BookShareArgs::class.java).name
+        if (!Regex("^hub-review-[a-f0-9]{16}\\.png$").matches(name)) {
+            invoke.reject("Недопустимое имя файла")
+            return
+        }
+        val file = File(File(activity.cacheDir, "hub-book-share"), name)
+        activity.runOnUiThread {
+            try {
+                val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.update-files", file)
+                val share = Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, uri)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                share.clipData = ClipData.newUri(activity.contentResolver, "Книжная рецензия", uri)
+                activity.startActivity(Intent.createChooser(share, "Поделиться рецензией"))
+                invoke.resolve()
+            } catch (_: Exception) { invoke.reject("Не удалось открыть меню отправки PNG") }
         }
     }
 }

@@ -6,6 +6,6 @@
   "icon": "timer",
   "entry": "index.html",
   "card": true,
-  "actions": ["record", "quick"],
+  "actions": ["record", "quick", "book-reading"],
   "permissions": { "files": true }
 }

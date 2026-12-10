@@ -12,5 +12,9 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.9.0"
+  },
+  "dependencies": {
+    "fflate": "0.8.4",
+    "pdfjs-dist": "6.5.438"
   }
 }

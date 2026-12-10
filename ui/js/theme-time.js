@@ -28,5 +28,6 @@ export function themeAt(theme = { id: "forest", name: "Лес", base: "dark" }, 
   const inRange = start < end ? localTime >= start && localTime < end : localTime >= start || localTime < end;
   if (!enabled || start === end || !inRange) return { ...theme, phase: "day" };
   const tokens = { ...(theme.base === "dark" ? theme.tokens : {}), ...darkVeil, ...theme.evening?.tokens };
-  return { ...theme, base: "dark", tokens, phase: "evening" };
+  return { ...theme, name: theme.evening?.name || theme.name,
+    photo: theme.evening?.photo || theme.photo, base: "dark", tokens, phase: "evening" };
 }

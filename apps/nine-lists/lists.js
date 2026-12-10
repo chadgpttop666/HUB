@@ -604,6 +604,7 @@ form.onsubmit = event => {
     if (linkedStep && linkedStep.completed !== (next.list === "done")) await projects.complete(linkedStep, next.list === "done");
     if (next.list === "projects") projects.select(next.id);
     await save(next, { changed: !!editing });
+    if (next.list === "done" && entry.list !== "done") void hub.achievements.show(entry.list === "projects" ? "project" : "task").catch(() => {});
     if (!search.value.trim() && next.list !== selected) select(next.list, { section: next.sectionId || "all", returnQuery });
     editor.close();
   });
@@ -748,6 +749,9 @@ async function moveRecords(entries, list, sectionId) {
   stopChoosing();
   render();
   H.toast(entries.length === 1 ? "Запись перемещена" : "Записи перемещены", { icon: "check" });
+  if (list === "done" && entries.some(entry => entry.entry.list !== "done")) {
+    void hub.achievements.show(entries.some(entry => entry.entry.list === "projects") ? "project" : "task").catch(() => {});
+  }
 }
 
 function orderedCollection(list) {
@@ -884,6 +888,7 @@ function complete(id, button) {
       return;
     }
     const saved = await save(classify(entry, "done", null), { changed: true });
+    if (entry.list !== "done") void hub.achievements.show(entry.list === "projects" ? "project" : "task").catch(() => {});
     H.toast("Перенесено в «Сделано»", { icon: "check", action: "Отменить", timeout: 6000, onAction: () => void run(async () => {
       if (!sameData(records.get(id), saved) || currentRecord(saved).list !== "done" || currentRecord(saved).trashedAt) {
         throw new Error("Запись уже изменилась");

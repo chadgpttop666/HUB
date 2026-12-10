@@ -13,7 +13,15 @@ app="$checkout/aquilum-app"
 git -C "$checkout" submodule update --init --depth 1 aquilum-app/vendor/foliate-js
 stage="$(mktemp -d "$app/.hub-knowledge.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
-cp "$root/tools/aquilum/"{index.html,main.js,app.css,graph-gateway.js,note-history.js,aquilum-events.js,vite.config.mjs,attachments.js,folders.js,vaults.js,context-menu.js,reader.js,dataview-gateway.js,image-controls.js} "$stage/"
+cp "$root/tools/aquilum/"{index.html,main.js,app.css,graph-gateway.js,note-history.js,aquilum-events.js,vite.config.mjs,attachments.js,folders.js,vaults.js,context-menu.js,reader.js,dataview-gateway.js,image-controls.js,pdf-reader.js,xlsx.js,excel-view.js} "$stage/"
+mkdir "$stage/node_modules"
+for package in pdfjs-dist fflate; do
+  if [[ ! -d "$root/node_modules/$package" ]]; then
+    printf 'Установите зависимости в корне HUB командой npm ci.\n' >&2
+    exit 1
+  fi
+  ln -s "$root/node_modules/$package" "$stage/node_modules/$package"
+done
 cp -R "$root/tools/aquilum/dataview" "$stage/"
 node "$stage/dataview/prepare.mjs" "$app/core/src/search" "$stage/dataview"
 cargo build --locked --manifest-path "$stage/dataview/Cargo.toml" --release --target wasm32-unknown-unknown

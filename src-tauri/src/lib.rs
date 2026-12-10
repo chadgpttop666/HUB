@@ -758,6 +758,10 @@ pub fn run() {
             #[cfg(target_os = "android")]
             system_bars::set_system_bar_color,
             #[cfg(target_os = "android")]
+            system_bars::request_microphone,
+            #[cfg(target_os = "android")]
+            system_bars::share_book_image,
+            #[cfg(target_os = "android")]
             chronos_widget::chronos_widget_set,
             #[cfg(target_os = "android")]
             chronos_widget::chronos_widget_take_open,

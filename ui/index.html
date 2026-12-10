@@ -13,6 +13,7 @@
 <script src="hub/hub-keys.js"></script>
 <script src="apps/calendar/model.js"></script>
 <script src="hub/chronos-time.js"></script>
+<script src="hub/book-score.js"></script>
 <script src="hub/statistics-model.js"></script>
 <script type="module" src="js/main.js"></script>
 </head>
@@ -52,6 +53,7 @@
         <i data-icon="lightbulb" class="hub-capture__icon"></i>
         <input class="hub-capture__input" placeholder="Мысль в корзину…" aria-label="Мысль в корзину" maxlength="4000">
         <button class="hub-btn hub-btn--quiet hub-btn--icon" type="button" data-capture-files aria-label="Прикрепить файлы" title="Прикрепить файлы"><i data-icon="plus"></i></button>
+        <button class="hub-btn hub-btn--quiet hub-btn--icon" type="button" data-voice-open aria-label="Записать голос" title="Записать голос"><i data-icon="mic"></i></button>
         <button class="hub-capture__send" type="submit" disabled>В корзину</button>
       </div>
       <p class="hub-capture__note" aria-live="polite"></p>
@@ -108,6 +110,7 @@
         <i data-icon="lightbulb" class="hub-capture__icon"></i>
         <input class="hub-capture__input" placeholder="Мысль в корзину…" aria-label="Мысль в корзину" maxlength="4000">
         <button class="hub-btn hub-btn--quiet hub-btn--icon" type="button" data-capture-files aria-label="Прикрепить файлы" title="Прикрепить файлы"><i data-icon="plus"></i></button>
+        <button class="hub-btn hub-btn--quiet hub-btn--icon" type="button" data-voice-open aria-label="Записать голос" title="Записать голос"><i data-icon="mic"></i></button>
         <button class="hub-capture__send" type="submit" disabled>В корзину</button>
       </div>
       <p class="hub-capture__note" aria-live="polite"></p>

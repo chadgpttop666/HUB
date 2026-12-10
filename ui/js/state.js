@@ -205,6 +205,9 @@ export class HubState extends EventTarget {
     if (!item.text && !files.length) return null;
     const written = [];
     if (files.length) item.attachments = files.map(file => ({ name: file.name.slice(0, 200), size: file.size, type: file.type, lastModified: file.lastModified }));
+    if (files.length === 1 && Number.isSafeInteger(options?.voiceDurationMs) && options.voiceDurationMs > 0) {
+      item.voice = { v: 1, index: 0, durationMs: options.voiceDurationMs };
+    }
     try {
       for (const [index, file] of files.entries()) {
         checkActive();

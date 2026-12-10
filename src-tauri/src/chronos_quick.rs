@@ -31,6 +31,8 @@ struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     opened_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    book_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     series_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     color: Option<String>,
@@ -349,7 +351,7 @@ impl Local {
             return false;
         }
         self.finish(now);
-        let (series_id, preceding_ms, earliest_start, color) = match resume {
+        let (series_id, preceding_ms, earliest_start, color, book_id) = match resume {
             Some(timer) => {
                 let end = timer.record.ended_at.unwrap_or(now);
                 (
@@ -359,9 +361,10 @@ impl Local {
                         .saturating_add(end.saturating_sub(timer.record.started_at)),
                     end.max(timer.earliest_start),
                     timer.record.color,
+                    timer.record.book_id,
                 )
             }
-            None => (None, 0, 0, None),
+            None => (None, 0, 0, None, None),
         };
         let record = Record {
             id: new_id(),
@@ -370,6 +373,7 @@ impl Local {
             ended_at: None,
             timer: true,
             opened_at: Some(now),
+            book_id,
             series_id,
             color,
         };

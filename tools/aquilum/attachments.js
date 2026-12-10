@@ -2,6 +2,7 @@ const { hub } = window;
 const root = "attachments/";
 const chunkSize = 4 * 1024 * 1024;
 const fileIdPattern = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+const revisionPattern = new RegExp(`^${fileIdPattern}$`, "i");
 const targetPattern = new RegExp(`^(attachments/[a-z0-9._-]{1,128}/${fileIdPattern})/[^/]+$`, "i");
 const images = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif", avif: "image/avif", bmp: "image/bmp", svg: "image/svg+xml" };
 const imageExtension = new Map(Object.entries(images).reverse().map(([ext, type]) => [type, ext]));
@@ -11,6 +12,11 @@ const extension = name => name.split(".").at(-1).toLowerCase();
 
 export function isImage(file) { return Object.hasOwn(images, extension(file.name)) || imageExtension.has(file.type); }
 export function isBook(file) { return books.has(extension(file.name)); }
+const parts = record => {
+  if (record.chunkRevision == null) return `${record.base}/chunks/`;
+  if (!revisionPattern.test(record.chunkRevision)) throw Error("Недопустимая версия вложения");
+  return `${record.base}/revisions/${record.chunkRevision}/`;
+};
 export function attachmentTarget(file) {
   let name = file.name.replace(/[\\/\[\]#|?\n\r]/g, "_");
   if (!Object.hasOwn(images, extension(name)) && imageExtension.has(file.type)) name += `.${imageExtension.get(file.type)}`;
@@ -54,8 +60,8 @@ export function attachmentByTarget(target) {
 }
 
 export async function deleteAttachment(record) {
-  const keys = await hub.data.keys(`${record.base}/chunks/`);
-  for (const key of keys) await hub.data.remove(key);
+  const keys = await hub.data.keys(`${record.base}/`);
+  for (const key of keys) if (key !== `${record.base}/meta`) await hub.data.remove(key);
   await hub.data.remove(`${record.base}/meta`);
   forgetAttachmentUrls(record.base);
 }
@@ -66,13 +72,39 @@ export async function readAttachment(record) {
     throw new Error("Некорректные данные вложения");
   }
   const pieces = [];
+  const directory = parts(record);
   for (let index = 0; index < record.count; index++) {
-    const part = await hub.data.get(`${record.base}/chunks/${index}`);
+    const part = await hub.data.get(directory + index);
     if (!(part instanceof Blob)) throw new Error("Файл ожидает синхронизации");
     if (part.size !== Math.min(chunkSize, record.size - index * chunkSize)) throw new Error("Файл повреждён");
     pieces.push(part);
   }
   return new File(pieces, record.name, { type: record.type });
+}
+
+export async function replaceAttachment(record, file) {
+  const key = `${record.base}/meta`;
+  const old = hub.data.peek(key);
+  if (!old || old.chunkRevision !== record.chunkRevision) throw Error("Вложение уже изменилось. Откройте его снова.");
+  const next = { ...old, size: file.size, count: Math.ceil(file.size / chunkSize), chunkRevision: crypto.randomUUID() };
+  const directory = parts(next);
+  const written = [];
+  let published = false;
+  try {
+    for (let index = 0; index < next.count; index++) {
+      const path = directory + index;
+      await hub.data.set(path, file.slice(index * chunkSize, (index + 1) * chunkSize));
+      written.push(path);
+    }
+    const latest = hub.data.peek(key);
+    if (!latest || latest.chunkRevision !== record.chunkRevision) throw Error("Вложение уже изменилось. Откройте его снова.");
+    await hub.data.set(key, next);
+    published = true;
+    await Promise.allSettled((await hub.data.keys(parts(old))).map(path => hub.data.remove(path)));
+    return next;
+  } finally {
+    if (!published) await Promise.allSettled(written.map(path => hub.data.remove(path)));
+  }
 }
 
 export function cachedAttachmentUrl(_workspace, target) {

@@ -616,7 +616,7 @@ await test("календарь (написан по APP_SPEC.md): разбор �
 await test("расписание: предпросмотр ответа ИИ, шкала времени, мобильная лента и отмена импорта", async () => {
   await page.evaluate(() => window.__hubShell.openApp("calendar"));
   const cal = page.frameLocator("iframe[data-app=calendar]");
-  await cal.getByRole("button", { name: "План", exact: true }).click();
+  await cal.getByRole("button", { name: "События", exact: true }).click();
   const date = await cal.locator("#day-picker button[aria-pressed=true]").getAttribute("data-date");
   await cal.getByRole("button", { name: "Импорт", exact: true }).click();
   await cal.locator("#import-context summary").click();
@@ -676,7 +676,7 @@ await test("своя тема из фото: основа и вуаль счит
   await page.click('[data-act="theme-new"]');
   await page.setInputFiles("#te-file", join(root, "design-system", "themes", "mist", "photo.jpg"));
   await page.waitForSelector("#te-remove-photo");
-  const hint = await text("dialog .hub-hint");
+  const hint = await text("dialog[open] .hub-hint");
   assert(/основа: светлая/.test(hint), `светлое фото — светлая основа: ${hint}`);
   await page.fill("#te-name", "Мой туман");
   await page.click('[data-accent="sea"]');
@@ -1602,10 +1602,11 @@ await test("Хронос: импорт без дублей, таймер, ста
       openApp("calendar");
     });
     const cal = chronos.frameLocator("iframe[data-app=calendar]");
+    await cal.getByRole("button", { name: "Вместе", exact: true }).click();
     await cal.locator("#day-list").getByText("Вечерний план").waitFor();
     await cal.locator("#day-list").getByText("Пишу доклад").waitFor();
     assert(!(await cal.locator("#day-list").innerText()).includes("Утренний план"), "смешанный вид показывает факт до текущего времени");
-    await cal.getByRole("button", { name: "План", exact: true }).click();
+    await cal.getByRole("button", { name: "События", exact: true }).click();
     await cal.locator("#day-list").getByText("Утренний план").waitFor();
     eq(await cal.locator("#day-list [data-activity]").count(), 0, "факт скрыт в планах");
     await cal.getByRole("button", { name: "Хронос", exact: true }).click();
@@ -1915,7 +1916,7 @@ await test("Календарь: серия по будням, свой цвет,
     await phone.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("calendar"));
     await phone.evaluate(() => window.__hubShell.openApp("calendar"));
     const app = phone.frameLocator('iframe[data-app="calendar"]');
-    await app.getByRole("button", { name: "План", exact: true }).click();
+    await app.getByRole("button", { name: "События", exact: true }).click();
     await app.getByRole("button", { name: "Добавить событие" }).click();
     const dialog = app.locator("#event-dialog");
     await dialog.getByLabel("Название", { exact: true }).fill("Лабораторная");

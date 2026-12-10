@@ -1,0 +1,28 @@
+{
+  "id": "empire",
+  "name": "Империя",
+  "base": "dark",
+  "photo": "stone.webp",
+  "photoPosition": "50% 50%",
+  "greeting": "auto",
+  "photoSource": "Оригинальная декоративная текстура Хаба",
+  "tokens": {
+    "bg": "#1b1213",
+    "surface": "#332325e6",
+    "surface-strong": "#332325",
+    "surface-hover": "#332325",
+    "text": "#f4e7da",
+    "text-muted": "#cdb9ac",
+    "accent": "#efbd83",
+    "accent-hover": "#ffe1b9",
+    "accent-soft": "rgba(244,195,148,.17)",
+    "on-accent": "#231918",
+    "line": "#b58e75",
+    "line-soft": "rgba(211,179,156,.25)",
+    "focus": "#ffd5a5",
+    "scrim-top": "rgba(25,18,19,.40)",
+    "scrim-mid": "rgba(14,11,13,.30)",
+    "scrim-bottom": "rgba(15,11,14,.60)",
+    "scrim-lock": "rgba(15,11,14,.56)"
+  }
+}

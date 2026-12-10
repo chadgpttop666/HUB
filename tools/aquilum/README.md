@@ -6,6 +6,7 @@
 
 ```sh
 git clone --branch v0.2.4 --depth 1 https://github.com/Freaction/Aquilum.git ../aquilum
+npm ci
 npm --prefix ../aquilum/aquilum-app ci
 rustup target add wasm32-unknown-unknown
 bash tools/aquilum/build.sh ../aquilum

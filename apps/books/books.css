@@ -1,0 +1,32 @@
+body { padding: clamp(12px, 3vw, 40px); }
+[hidden] { display: none !important; }
+.books-page { width: min(1120px, 100%); margin-inline: auto; display: grid; gap: var(--space-4); }
+.books-header, .books-filters, .book-title, .book-detail-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.books-filters { justify-content: start; margin-bottom: var(--space-4); }
+.books-filters input { flex: 1 1 16rem; }
+.books-filters select { flex: 0 1 13rem; }
+.books-filters > *, .book-fields > *, .book-detail-copy { min-width: 0; }
+.book-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr)); gap: var(--space-3); }
+.book-list .book-tile { min-height: 132px; text-align: start; display: grid; grid-template-columns: 58px minmax(0, 1fr); align-content: center; gap: var(--space-4); padding: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-lg); color: var(--text); background: var(--surface); font: inherit; cursor: pointer; }
+.book-tile:hover { background-color: var(--surface-hover); }
+.book-meta { color: var(--text-muted); overflow-wrap: anywhere; }
+.book-tile strong, .book-meta { display: block; margin-block: var(--space-1); overflow-wrap: anywhere; }
+.book-cover { aspect-ratio: 3 / 4; width: 100%; height: auto; max-width: 9rem; display: grid; place-items: center; object-fit: cover; color: var(--accent); background: var(--surface-strong); border: 1px solid var(--line); border-radius: var(--radius-md); font-size: 1.5rem; }
+.book-detail-top { justify-content: start; align-items: center; margin: var(--space-4) 0; }
+.book-detail-top .book-cover { width: clamp(64px, 16vw, 132px); }
+.book-detail-copy { flex: 1 1 13rem; overflow-wrap: anywhere; }
+.book-tabs { margin-block: var(--space-4); }
+.book-pane, .book-dialog form { display: grid; gap: var(--space-3); }
+.book-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(12rem,100%),1fr)); gap: var(--space-3); }
+.book-fields :is(input,textarea,select) { width: 100%; }
+.book-dialog { width: min(48rem, calc(100vw - 20px)); max-height: 94dvh; overflow: auto; }
+.book-share canvas { display: block; width: min(100%, 30rem); height: auto; margin: var(--space-3) auto; border: 1px solid var(--line); border-radius: var(--radius-md); }
+.book-share .hub-dialog__actions { flex-wrap: wrap; }
+.book-pane article { overflow-wrap: anywhere; }
+.book-pane blockquote { white-space: pre-wrap; border-inline-start: 2px solid var(--accent); margin: var(--space-2) 0; padding-inline-start: var(--space-3); }
+@media (max-width: 600px) {
+  .books-filters { gap: var(--space-2); }
+  .books-page :is(.hub-btn,.hub-input,.hub-segmented button) { min-height: 44px; }
+  .book-title { align-items: start; }
+  .book-tabs { width: 100%; }
+}

@@ -19,6 +19,8 @@ fn main() {
         "hub_info",
         "set_launcher_icon",
         "set_system_bar_color",
+        "request_microphone",
+        "share_book_image",
         "chronos_widget_set",
         "chronos_widget_take_open",
         "inbox_widget_take_open",

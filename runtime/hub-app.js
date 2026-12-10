@@ -278,6 +278,11 @@ document.addEventListener("contextmenu", event => event.preventDefault());
       onOpen: function (fn) { return on("app.open", fn); }
     },
     get visible() { return visible; },
+    achievements: appId === "nine-lists" ? { show: function (kind) { return call("achievements.show", { kind: kind }); } } : undefined,
+    books: appId === "books" ? {
+      knowledge: function (id) { return call("books.knowledge", { id: id }); },
+      publication: function (action, name, blob) { return call("books.publication", { action: action, name: name, blob: blob }); },
+    } : undefined,
     version: 2,
     data: data,
     inbox: inbox,

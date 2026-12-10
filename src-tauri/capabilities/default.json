@@ -39,6 +39,8 @@
     "allow-hub-info",
     "allow-set-launcher-icon",
     "allow-set-system-bar-color",
+    "allow-request-microphone",
+    "allow-share-book-image",
     "allow-chronos-widget-set",
     "allow-chronos-widget-take-open",
     "allow-update-check",

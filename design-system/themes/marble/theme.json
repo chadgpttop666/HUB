@@ -1,0 +1,53 @@
+{
+  "id": "marble",
+  "name": "Мрамор",
+  "base": "dark",
+  "photo": "stone.webp",
+  "photoPosition": "50% 50%",
+  "greeting": "auto",
+  "photoSource": "Оригинальная декоративная текстура Хаба",
+  "tokens": {
+    "bg": "#302927",
+    "surface": "#463b36e6",
+    "surface-strong": "#463b36",
+    "surface-hover": "#463b36",
+    "text": "#fff3e5",
+    "text-muted": "#e0cdc0",
+    "accent": "#f4c394",
+    "accent-hover": "#ffe1b9",
+    "accent-soft": "rgba(244,195,148,.17)",
+    "on-accent": "#231918",
+    "line": "#b58e75",
+    "line-soft": "rgba(211,179,156,.25)",
+    "focus": "#ffd5a5",
+    "scrim-top": "rgba(25,18,19,.40)",
+    "scrim-mid": "rgba(14,11,13,.30)",
+    "scrim-bottom": "rgba(15,11,14,.60)",
+    "scrim-lock": "rgba(15,11,14,.56)"
+  },
+  "evening": {
+    "name": "Сенат",
+    "start": "20:00",
+    "end": "07:00",
+    "photo": "senate.webp",
+    "tokens": {
+      "bg": "#1d1b20",
+      "surface": "#312b2ee6",
+      "surface-strong": "#312b2e",
+      "surface-hover": "#312b2e",
+      "text": "#f8eee4",
+      "text-muted": "#d0c0b9",
+      "accent": "#edba86",
+      "accent-hover": "#ffe1b9",
+      "accent-soft": "rgba(244,195,148,.17)",
+      "on-accent": "#231918",
+      "line": "#b58e75",
+      "line-soft": "rgba(211,179,156,.25)",
+      "focus": "#ffd5a5",
+      "scrim-top": "rgba(16,12,15,.53)",
+      "scrim-mid": "rgba(14,11,13,.30)",
+      "scrim-bottom": "rgba(15,11,14,.60)",
+      "scrim-lock": "rgba(15,11,14,.56)"
+    }
+  }
+}

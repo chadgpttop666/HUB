@@ -563,3 +563,29 @@ html[data-hub-embedded] {
 @media (max-width: 600px), (max-width: 980px) and (pointer: coarse) {
   .knowledge #mobile-close-files { display: inline-grid; }
 }
+
+.knowledge-document { width: min(64rem, 96vw); max-height: 92dvh; overflow: auto; }
+.knowledge-document[open], .knowledge-excel { display: grid; gap: var(--space-3); min-width: 0; }
+.knowledge-document-full { width: calc(100vw - 16px); max-width: none; max-height: calc(100dvh - 16px); }
+.knowledge-document header, .knowledge-excel header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.knowledge-document header :is(h2, strong) { overflow-wrap: anywhere; }
+.knowledge-document-actions, .knowledge-document-controls, .knowledge-document-controls form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.knowledge-document-controls label { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.knowledge-document-controls .hub-input { width: auto; max-width: min(60vw, 22ch); }
+.knowledge-document-controls input[type="number"] { width: 7ch; }
+.knowledge-document-scroll { overflow: auto; max-height: 64dvh; border: 1px solid var(--line); border-radius: var(--radius-md); }
+.knowledge-document-full .knowledge-document-scroll { max-height: 76dvh; }
+.knowledge-document-scroll canvas { display: block; margin-inline: auto; background-color: white; }
+.knowledge-excel { border: 1px solid var(--line); border-radius: var(--radius-md); background-color: var(--surface); padding: var(--space-3); white-space: normal; }
+.knowledge-excel-table { border-collapse: collapse; min-width: 100%; }
+.knowledge-excel-table :is(th, td) { border: 1px solid var(--line-soft); padding: var(--space-1) var(--space-2); min-width: 4ch; max-width: 24rem; overflow-wrap: anywhere; text-align: start; }
+.knowledge-excel-table thead { position: sticky; top: 0; background-color: var(--surface-strong); }
+.knowledge-excel-table thead button { min-width: max-content; }
+.knowledge-excel-table tbody tr:nth-child(even) { background-color: var(--surface); }
+.knowledge-excel-preview .knowledge-document-scroll, .cm-content .knowledge-document-scroll { max-height: 36dvh; }
+@media (max-width: 600px) {
+  .knowledge-document { padding: var(--space-3); }
+  .knowledge-document :is(.hub-btn, input, select) { min-height: 44px; }
+  .knowledge-document-controls label { flex-wrap: wrap; }
+  .knowledge-excel { margin-inline: 0; }
+}

@@ -21,6 +21,8 @@ import { applyPlaceholders } from "../src/modules/templates/placeholders";
 import { attachmentByTarget, attachmentTarget, attachmentUrl, deleteAttachment, downloadAttachment, forgetAttachmentUrls, isBook, isImage, listAttachments, readAttachment, saveAttachment } from "./attachments.js";
 import { showImagePreview } from "./image-controls.js";
 import { openReader, closeReader } from "./reader.js";
+import { openPdf } from "./pdf-reader.js";
+import { excelBlocks, insertExcelBlock, openExcel } from "./excel-view.js";
 import { createFolder, ensureFolderPath, folderChoices, folderIsHidden, folderPath, folderTrail, initializeFolders, newNoteFolder, openMoveDialog, renderTree, reorderTreeNote, resetFolderSelection, revealFolder } from "./folders.js";
 import { currentVault, initializeVaults, refreshVaults, selectVault, showVaultDialog, vaultAvailable, vaultChoices, vaultName, vaultOf } from "./vaults.js";
 import { closeContextMenu, contextRow, openContextMenu } from "./context-menu.js";
@@ -545,6 +547,7 @@ function openNote(id, { external = false, replace = false } = {}) {
           },
         })),
         bodySetup, editorMarkdownSupport, syntaxHighlighting(markdownStyles), tablesExtension, frontmatterBlock,
+        excelBlocks(file => file?.noteId === id ? file : undefined),
         aquilumEditorTheme, dataviewTheme, imageFocusExtension, imageEmbedTheme, EditorView.lineWrapping,
         livePreviewExtension({
           workspacePath: "knowledge",
@@ -842,6 +845,18 @@ function noteActions(note) {
     }],
     ["Скачать Markdown", "download", () => exportNote(note)],
     ["Вложения заметки", "paperclip", () => showNoteAttachments(note.id)],
+    ["Вставить таблицу Excel", "file-text", async () => {
+      openNote(note.id);
+      if (activeId !== note.id) return;
+      const records = await listAttachments(note.id);
+      insertExcelBlock(records, note.id, saveAttachment, async (file, options) => {
+        const config = { v: 1, id: crypto.randomUUID(), target: attachmentTarget(file), ...options };
+        const fence = "\x60".repeat(3);
+        insertAtEnd(note.id, `${fence}xlsx\n${JSON.stringify(config)}\n${fence}`);
+        await flushNote(note.id);
+        void refreshTreeFiles();
+      });
+    }],
     ["В повторение", "layers", async () => {
       await flushNote(note.id);
       if (isHidden(notes.get(note.id))) throw new Error("Заметка недоступна");
@@ -891,6 +906,10 @@ async function openAttachment(file) {
     showImagePreview(await attachmentUrl("knowledge", attachmentTarget(file)), file.name);
   } else if (isBook(file)) {
     await openReader(file, passage => insertAtEnd(file.noteId, passage.split("\n").map(line => `> ${line}`).join("\n")));
+  } else if (/\.pdf$/i.test(file.name)) {
+    await openPdf(file);
+  } else if (/\.xlsx$/i.test(file.name)) {
+    openExcel(file);
   } else {
     await downloadAttachment(file);
   }
@@ -900,7 +919,7 @@ function attachmentButton(file) {
   const button = document.createElement("button");
   button.type = "button";
   button.textContent = file.name;
-  button.title = isImage(file) ? "Открыть изображение" : isBook(file) ? "Открыть книгу" : "Скачать файл";
+  button.title = isImage(file) ? "Открыть изображение" : isBook(file) ? "Открыть книгу" : /\.(pdf|xlsx)$/i.test(file.name) ? "Открыть документ" : "Скачать файл";
   button.addEventListener("click", () => {
     if (library.open) library.close();
     void openAttachment(file).catch(showError);

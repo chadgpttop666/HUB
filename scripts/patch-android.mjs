@@ -51,6 +51,9 @@ const optional = [
   ["android.permission.MANAGE_EXTERNAL_STORAGE", process.env.HUB_ANDROID_SHARED_FOLDERS === "true"],
   ["android.permission.REQUEST_INSTALL_PACKAGES", Boolean(process.env.HUB_UPDATE_PUBLIC_KEY?.trim())],
 ];
+if (!m.includes("android.permission.RECORD_AUDIO")) {
+  m = m.replace(/<application/, '<uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <application');
+}
 for (const [permission, enabled] of optional) {
   if (!enabled) m = m.replace(new RegExp(`<uses-permission\\b[^>]*android:name="${permission.replaceAll(".", "\\.")}"[^>]*/>\\s*`, "g"), "");
 }
@@ -109,7 +112,7 @@ for (const name of ["CalendarReminders.kt", "ChronosWidget.kt", "HubActivity.kt"
   copyFileSync(join("src-tauri", "android", name), join(kotlin, name));
 }
 cpSync(join("src-tauri", "android", "res"), join(sources, "res"), { recursive: true });
-writeFileSync(join(xml, "hub_update_paths.xml"), '<paths><cache-path name="hub_updates" path="hub-updates/" /></paths>\n');
+writeFileSync(join(xml, "hub_update_paths.xml"), '<paths><cache-path name="hub_updates" path="hub-updates/" /><cache-path name="hub_book_share" path="hub-book-share/" /></paths>\n');
 
 const gradlePath = join(app, "build.gradle.kts");
 let g = readFileSync(gradlePath, "utf8");

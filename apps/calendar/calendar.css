@@ -5,6 +5,17 @@ body { padding: clamp(12px, 2vw, 28px); }
   display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2);
 }
 .calendar-head, .calendar-toolbar { justify-content: space-between; }
+#schedule-panel, #occasions-panel, #occasions-list { display: grid; gap: var(--space-4); min-width: 0; }
+.occasion-group .hub-list { margin-top: var(--space-2); }
+.occasion-row { width: 100%; display: grid; grid-template-columns: minmax(4.5rem, 0.18fr) 1fr; gap: var(--space-2); min-height: 48px; align-items: baseline; text-align: start; color: var(--text); font: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-md); padding: var(--space-3); overflow-wrap: anywhere; cursor: pointer; }
+.occasion-row time { color: var(--accent); }
+.occasion-row .hub-row__meta { display: block; white-space: pre-wrap; }
+.occasion-badges { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-bottom: var(--space-2); }
+.occasion-week { padding-inline: var(--space-2); }
+.occasion-mark { display: inline-block; vertical-align: middle; width: 0.42rem; height: 0.42rem; margin-inline-start: 0.22rem; background: currentColor; border-radius: 50%; }
+@media (pointer: coarse), (max-width: 600px) {
+  .calendar :is(.hub-btn, .hub-segmented button) { min-height: 48px; }
+}
 .calendar-head h1 { font-size: clamp(1.35rem, 4.5vw, 2.15rem); }
 .week-nav { flex-wrap: nowrap; }
 #week-title { min-width: 13ch; text-align: center; font-variant-numeric: tabular-nums; }

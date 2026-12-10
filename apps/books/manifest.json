@@ -1,0 +1,12 @@
+{
+  "id": "books",
+  "name": "Книги",
+  "version": "1.0.0",
+  "description": "Личная библиотека, история чтения и рецензии",
+  "icon": "book-open",
+  "entry": "index.html",
+  "card": true,
+  "actions": ["book"],
+  "accepts": [{ "type": "book-note", "label": "Материал для книги", "files": true }],
+  "permissions": { "network": [], "files": true, "openApps": ["knowledge", "chronos", "repetition"], "metrics": true }
+}
