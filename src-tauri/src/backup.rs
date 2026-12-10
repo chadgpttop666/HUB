@@ -164,7 +164,7 @@ pub(crate) fn write<W: Write + Seek>(
 
 fn entry<R: Read + Seek>(zip: &mut ZipArchive<R>, index: usize, name: &str, limit: u64) -> Result<Vec<u8>, String> {
     let file = zip.by_index(index).map_err(zip_error)?;
-    if file.name() != name || !file.is_file() || file.compression() != zip::CompressionMethod::Stored || file.size() > limit {
+    if file.name().map_err(zip_error)?.as_ref() != name || !file.is_file() || file.compression() != zip::CompressionMethod::Stored || file.size() > limit {
         return Err(format!("Неожиданный файл архива: {name}"));
     }
     bounded_read(file, limit)

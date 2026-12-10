@@ -15,7 +15,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 tauri-plugin-notification = "2"
 argon2 = "0.5"
 chacha20poly1305 = "0.10"
@@ -26,7 +26,7 @@ base64 = "0.22"
 zeroize = "1"
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 crypto_box = { version = "0.9", features = ["seal"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-webpki-roots"] }
 semver = "1"

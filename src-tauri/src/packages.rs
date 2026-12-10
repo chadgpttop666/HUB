@@ -92,8 +92,10 @@ pub fn is_package_zip(path: &Path) -> bool {
     let mut root = None;
     let mut nested_manifest = false;
     let mut single_root = true;
-    for name in archive.file_names().filter(|name| !name.ends_with('/') && !skip(name)) {
-        let Some(name) = safe_rel(name) else { continue };
+    for name in archive.file_names() {
+        let Ok(name) = name else { return false };
+        if name.ends_with('/') || skip(&name) { continue; }
+        let Some(name) = safe_rel(&name) else { continue };
         if matches!(name.as_str(), "manifest.json" | "theme.json") {
             return true;
         }
@@ -155,8 +157,8 @@ pub fn read(path: &Path) -> Result<Package, String> {
             let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
             let entry_kind = entry.unix_mode().unwrap_or_default() & 0o170000;
             if !matches!(entry_kind, 0 | 0o100000 | 0o040000) { return Err("В пакете есть ссылка или специальный файл".into()); }
-            let name = entry.name().trim_end_matches('/');
-            let rel = safe_rel(name).ok_or("Недопустимый путь в ZIP")?;
+            let name = entry.name().map_err(|e| format!("Имя файла в ZIP не читается: {e}"))?;
+            let rel = safe_rel(name.trim_end_matches('/')).ok_or("Недопустимый путь в ZIP")?;
             if !entry.is_dir() && !skip(&rel) { add(rel, entry.size(), &mut entry)?; }
         }
     }
