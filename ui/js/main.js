@@ -1,7 +1,7 @@
 /* main.js — оболочка хаба: «Сегодня», строка ввода, разбор корзины, панель приложений, настройки, клавиши. */
 import { core, inTauri } from "./core.js";
 import { arrange, editLayout } from "./layout-editor.js";
-import { HubState, tagsOf, setDevice, DEVICE } from "./state.js";
+import { HubState, captureNeedsReview, tagsOf, setDevice, DEVICE } from "./state.js";
 import { AppHost } from "./host.js";
 import { runSetup, runLock } from "./lock.js";
 import { renderSyncSettings, setSyncStatus, syncPill, syncPillTarget, syncStatus, setSyncProgress, updateSyncFolderList, updateSyncSettingsStatus } from "./syncui.js";
@@ -13,6 +13,7 @@ import { aiGuide, showAiPrompt } from "./help.js";
 import { renderUpdates } from "./updates.js";
 import { cachedThemeSchedule, canonicalThemeId, themeAt, themeScheduleFor, validThemeTime } from "./theme-time.js";
 import { applyBrand, restoreLauncherBrand, renderBrand } from "./branding.js";
+import { openBackupExport } from "./backup.js";
 import { checkedFiles, clipboardFiles, pickFiles } from "./app-api.js";
 import { isFileDrag, photoType } from "./capture-files.js";
 import { editShortcut, getShortcut, loadShortcuts, matchesKey, matchShellKey, renderShortcuts,
@@ -627,7 +628,7 @@ function clearTriagePhotos() {
 function triageAttachments(item) {
   if (!item.attachments?.length) return "";
   return `<ul class="hub-list triage-files" aria-label="Вложения">${item.attachments.map((file, index) =>
-    `<li>${photoType(file) ? `<img class="triage-photo" data-preview="${index}" alt="${esc(file.name)}" hidden>` : ""}
+    `<li>${!item.createdWhileLocked && photoType(file) ? `<img class="triage-photo" data-preview="${index}" alt="${esc(file.name)}" hidden>` : ""}
       <span>${iconHTML("paperclip")} ${esc(file.name)}</span></li>`).join("")}</ul>`;
 }
 async function showTriagePhoto(img, item) {
@@ -666,6 +667,7 @@ function renderTriage() {
   }
   tri.pos = Math.min(Math.max(tri.pos, 0), items.length - 1);
   const item = items[tri.pos], targets = triageTargets(item);
+  const review = captureNeedsReview(item);
   if (triagePhotoItem !== item.id) { clearTriagePhotos(); triagePhotoItem = item.id; }
   const tile = (t, i) => `<button class="hub-target" type="button" data-target="${i}">
     ${iconHTML(t.icon)}<span class="hub-target__name">${esc(t.name)}</span><span class="hub-target__what">${esc(t.label)}</span>${i < 9 ? `<span class="shell-desktop">${shortcutKbd(getShortcut(`target:${i + 1}`))}</span>` : ""}</button>`;
@@ -690,15 +692,20 @@ function renderTriage() {
       <div class="hub-triage__meta"><span class="shell-row">${originHTML(item)}</span><time datetime="${esc(item.created)}" title="${esc(Number.isFinite(Date.parse(item.created)) ? fmtCreated.format(new Date(item.created)) : "")}">${esc(whenText(item.created))}</time>${(item.tags || []).map(t => `<span class="hub-tag">#${esc(t)}</span>`).join("")}</div>
     </article>
     <div class="hub-triage__actions" data-layout-block="actions">
-      ${arrange(inboxActions, settings.inboxActions).map(({ id }) => actions[id]).join("")}
+      ${review ? `<div><p class="hub-muted">Эта запись была добавлена без авторизации. Вы добавляли её?</p>
+        <div class="hub-btn-row">
+          <button class="hub-btn hub-btn--primary" type="button" data-tri="capture-yes">Да</button>
+          <button class="hub-btn" type="button" data-tri="capture-no">Нет, в мусор</button>
+          <button class="hub-btn hub-btn--quiet" type="button" data-tri="skip">Решить позже</button>
+        </div></div>` : arrange(inboxActions, settings.inboxActions).map(({ id }) => actions[id]).join("")}
     </div>
-    <section data-layout-block="destinations">
+    ${review ? "" : `<section data-layout-block="destinations">
       <div class="hub-triage__label" style="margin-bottom:var(--space-3)">Куда перенести</div>
       ${primary.length ? `<div class="hub-targets">${primary.map(tile).join("")}</div>` : ""}
       ${other.length ? `${primary.length ? '<h2 class="triage-other-title hub-triage__label">Другие приложения</h2>' : ""}
         <div class="hub-targets">${other.map((t, i) => tile(t, i + primary.length)).join("")}</div>` : ""}
       ${targets.length ? "" : '<p class="hub-muted">Пока ни одно приложение не принимает элементы корзины.</p>'}
-    </section>
+    </section>`}
     ${platform !== "phone" ? `<p class="hub-hint" style="justify-content:center">${shortcutKbd(getShortcut("previous"))} — предыдущая мысль</p>` : ""}`;
   reorderChildren(el, [...el.querySelectorAll("[data-layout-block]")]
     .map(node => ({ id: node.dataset.layoutBlock, node })), settings.inboxBlocks);
@@ -721,7 +728,7 @@ async function leave(kind, targetEl) {
 async function moveTo(i, completed = false) {
   const item = currentItem(), target = completed ? listAction("done") : triageTargets(item)[i];
   const t = completed && target ? { ...target, name: "Сделано" } : target;
-  if (!t || !item || tri.busy || undoingMove) return;
+  if (!t || !item || captureNeedsReview(item) || tri.busy || undoingMove) return;
   tri.busy = true;
   const tile = $(completed ? '[data-tri="done"]' : `[data-target="${i}"]`);
   if (tile) tile.classList.add("is-chosen");
@@ -760,9 +767,21 @@ async function undoMove(move = lastMove) {
     if (unlocked) toast(`Не удалось отменить перенос. ${error.message || error}`, { tone: "warning", icon: "triangle-alert" });
   } finally { undoingMove = false; }
 }
-async function trashCurrent() {
+async function reviewCapture() {
   const item = currentItem();
-  if (!item || tri.busy) return;
+  if (!captureNeedsReview(item) || tri.busy) return;
+  tri.busy = true;
+  try { await state.confirmCapture(item.id); }
+  catch { /* Хранилище уже показало ошибку. */ }
+  finally {
+    tri.busy = false;
+    if (unlocked && view.name === "triage") renderTriage();
+  }
+}
+
+async function trashCurrent(rejectCapture = false) {
+  const item = currentItem();
+  if (!item || tri.busy || captureNeedsReview(item) !== rejectCapture) return;
   tri.busy = true;
   try {
     await leave("trash");
@@ -779,7 +798,7 @@ async function trashCurrent() {
 }
 async function snoozeCurrent(until) {
   const item = currentItem();
-  if (!item || tri.busy) return;
+  if (!item || tri.busy || captureNeedsReview(item)) return;
   closeSnoozeMenu();
   tri.busy = true;
   await leave("snooze");
@@ -891,7 +910,7 @@ function triageKey(e) {
   const action = triageShortcut(e);
   if (!action) return;
   e.preventDefault();
-  if (e.repeat && action !== "previous" && action !== "next") return;
+  if ((e.repeat || captureNeedsReview(currentItem())) && action !== "previous" && action !== "next") return;
   if (action.startsWith("target:")) moveTo(Number(action.slice(7)) - 1);
   else if (action === "snooze") openSnoozeMenu();
   else if (action === "delete") trashCurrent();
@@ -1004,11 +1023,12 @@ function renderSettings() {
         <dt>Версия хаба</dt><dd data-info="version">—</dd>
       </dl>
       <p class="hub-hint" style="margin-top:var(--space-3)">${mobileData
-        ? "Записи зашифрованы и хранятся во внутреннем хранилище приложения. Для переноса на другое устройство используйте синхронизацию Google Drive."
+        ? "Записи зашифрованы и хранятся во внутреннем хранилище приложения."
         : "Каждая запись — отдельный файл, зашифрованный ключом данных. Ключ открывается паролем или ключом восстановления."}</p>
       ${inTauri ? `<div class="hub-btn-row" style="margin-top:var(--space-4)">${mobileData
         ? '<button class="hub-btn" type="button" data-go="sync"><i data-icon="cloud"></i>К настройкам синхронизации</button>'
-        : '<button class="hub-btn" type="button" data-act="open-data"><i data-icon="folder"></i>Открыть папку</button>'}</div>` : ""}
+        : '<button class="hub-btn" type="button" data-act="open-data"><i data-icon="folder"></i>Открыть папку</button>'}
+        <button class="hub-btn" type="button" data-act="backup-export"><i data-icon="file-archive"></i>Сохранить резервную копию</button></div>` : ""}
     </section>
     <section class="shell-section" id="settings-updates" hidden></section>
     ${inTauri && platform !== "phone" ? `<section class="shell-section" id="settings-devtools">
@@ -1214,12 +1234,15 @@ document.addEventListener("click", e => {
   else if (d.tri === "snooze") { tri.menu ? closeSnoozeMenu() : openSnoozeMenu(); }
   else if (d.tri === "done") moveTo(null, true);
   else if (d.tri === "trash") trashCurrent();
+  else if (d.tri === "capture-yes") reviewCapture();
+  else if (d.tri === "capture-no") trashCurrent(true);
   else if (d.tri === "open-trash") openApp("nine-lists", { open: "trash" }, "app.open");
   else if (d.tri === "skip") step(1);
   else if (d.snooze) chooseSnooze(Number(d.snooze));
   else if (d.themeId) { state.setSetting("theme", d.themeId); }
   else if (d.act === "devtools" && unlocked) core.openDevTools().catch(err => toast(String(err.message || err), { tone: "danger", icon: "circle-alert" }));
   else if (d.act === "open-data") core.openDataDir().catch(err => toast(`Не открылась: ${err.message || err}`, { tone: "danger" }));
+  else if (d.act === "backup-export" && unlocked) openBackupExport(toast);
   else if (d.act === "install-folder") pickAndInstall("folder", installCtx());
   else if (d.act === "install-zip") pickAndInstall("zip", installCtx());
   else if (d.act === "edit-layout") openLayoutEditor();

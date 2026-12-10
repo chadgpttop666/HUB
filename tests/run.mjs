@@ -114,6 +114,88 @@ await test("корзина этапа 1 перенесена по ключам",
   await page.evaluate(() => { const s = window.__hubShell.state; s.take("old1"); });
 });
 
+await test("копия на Android: несогласованный пароль, прогресс, ошибка и восстановление", async () => {
+  const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  try {
+    await phone.addInitScript(() => {
+      const callbacks = new Map(), calls = [];
+      window.__backupCalls = calls;
+      window.__TAURI__ = {
+        event: { listen: async (name, callback) => {
+          callbacks.set(name, callback);
+          return () => callbacks.delete(name);
+        } },
+        core: {
+          convertFileSrc: () => location.origin + "/hubapp/",
+          invoke: async (command, args) => {
+            if (command === "hub_status") return { setupDone: false, unlocked: false, platform: "phone" };
+            if (command === "sync_status") return { state: "off", configured: false, folders: [] };
+            if (command === "apps_list") return [];
+            if (command === "data_dump") return { json: {}, blobs: {} };
+            if (command === "backup_restore" || command === "backup_export") {
+              calls.push(command);
+              callbacks.get("hub://backup-progress")?.({ payload: { phase: command.slice(7), count: 32 } });
+              await new Promise(resolve => setTimeout(resolve, 400));
+              if (args.password === "неверный пароль") throw new Error("Неверный пароль");
+              return command === "backup_restore" ? "TEST-TEST-TEST-TEST-TEST-TEST-TEST-TEST" : true;
+            }
+          },
+        },
+      };
+    });
+    await phone.goto(URL0);
+    await phone.getByRole("button", { name: /Восстановить из копии/ }).click();
+    const importPassword = phone.getByLabel("Пароль архива", { exact: true });
+    const restore = phone.getByRole("button", { name: /Выбрать файл и восстановить/ });
+    await importPassword.fill("неверный пароль");
+    await restore.click();
+    await phone.getByText("Неверный пароль", { exact: true }).waitFor();
+    await importPassword.fill("пароль архива");
+    await restore.click();
+    await phone.getByText("Проверяем и восстанавливаем записи · 32", { exact: true }).waitFor();
+    await phone.getByLabel("Я записал ключ и убрал бумагу").check();
+    await phone.getByRole("button", { name: "Дальше" }).click();
+    await phone.locator('#navbar [data-go="settings"]').click();
+    await phone.getByRole("button", { name: "Сохранить резервную копию", exact: true }).click();
+    const dialog = phone.getByRole("dialog", { name: "Резервная копия Хаба" });
+    await dialog.getByLabel("Пароль для архива").fill("пароль архива");
+    await dialog.getByLabel("Повторите пароль").fill("другой пароль");
+    await dialog.getByRole("button", { name: "Сохранить копию" }).click();
+    await dialog.getByText("Пароли не совпадают").waitFor();
+    await dialog.getByLabel("Повторите пароль").fill("пароль архива");
+    await dialog.getByRole("button", { name: "Сохранить копию" }).click();
+    await phone.getByText("Резервная копия сохранена", { exact: true }).waitFor();
+    eq(await phone.evaluate(() => window.__backupCalls), ["backup_restore", "backup_restore", "backup_export"]);
+  } finally { await phone.close(); }
+});
+
+await test("корзина требует решения для записи из заблокированного Хаба", async () => {
+  const box = await browser.newPage();
+  try {
+    await box.goto(URL0);
+    await box.getByRole("button", { name: /Начать без пароля/ }).click();
+    await box.getByRole("button", { name: "Открыть Хаб", exact: true }).click();
+    await box.locator("#screen-today:not([hidden])").waitFor();
+    await box.evaluate(async () => {
+      const { state, core, go } = window.__hubShell;
+      await core.set("hub", "inbox/review", {
+        id: "review", text: "<b>Текст записи</b>", created: new Date().toISOString(), tags: [],
+        createdWhileLocked: true, attachments: [{ name: "Фото.png", size: 3, type: "image/png" }],
+      });
+      await state.load();
+      go("triage");
+    });
+    await box.getByText("Эта запись была добавлена без авторизации. Вы добавляли её?").waitFor();
+    eq(await box.locator("#triage [data-target], #triage img[data-preview]").count(), 0);
+    await box.keyboard.press("2");
+    eq(await box.evaluate(() => window.__hubShell.state.deliveries.length), 0);
+    await box.getByRole("button", { name: "Да", exact: true }).click();
+    await box.getByText("Куда перенести").waitFor();
+    assert(await box.evaluate(async () => (await window.__hubShell.core.get("hub", "inbox/review")).captureReviewed));
+    eq(await box.locator("#triage img[data-preview]").count(), 0);
+  } finally { await box.close(); }
+});
+
 await test("«Сегодня» открывается, курсор в строке ввода", async () => {
   await page.waitForSelector("#screen-today:not([hidden])");
   await waitFor(() => page.evaluate(() => document.activeElement && document.activeElement.matches("#capture-main .hub-capture__input")), 3000, "фокус в строке ввода");
@@ -558,7 +640,12 @@ await test("мини-окно: мысль при запертом хабе по�
   const item = await page.evaluate(() => window.__hubShell.state.items.find(i => i.text.startsWith("позвонить в деканат")));
   eq(item.tags, ["учёба"], "метка сохранилась");
   eq(item.attachments[0].name, "деканат.txt");
-  eq(await page.evaluate(async item => (await window.__hubShell.state.readAttachments(item))[0].text(), item), "123");
+  assert(item.createdWhileLocked, "помечено ядром");
+  eq(await page.evaluate(async id => {
+    const { state } = window.__hubShell;
+    await state.confirmCapture(id);
+    return (await state.readAttachments(state.items.find(entry => entry.id === id)))[0].text();
+  }, item.id), "123");
 });
 
 await test("на «Сегодня» открывается вся карточка, а неизменившаяся карточка сохраняется", async () => {
@@ -814,11 +901,14 @@ await test("настройки Android видны при скрытых пане
     const state = native.locator("#sync-state");
     assert((await state.innerText()).includes("Доступ к Google Drive отозван"), "показана причина из ядра");
     await native.evaluate(() => window.__syncTest.status({
-      state: "running", phase: "send", pending: 2, lastReceived: { at: Date.now(), count: 1 },
+      state: "running", phase: "send", pending: 2, lastDownloaded: { at: Date.now(), count: 3 },
+      lastReceived: { at: Date.now(), count: 1 }, peers: { "pc-test": { receivedSeq: 4, appliedSeq: 3, sentAt: Date.now() } },
     }));
     assert((await state.innerText()).includes("Отправка местных изменений"), "виден текущий этап");
     eq(await native.locator("#sync-pending").innerText(), "2 изменения", "видна очередь");
-    assert((await native.locator("#sync-received").innerText()).includes("1 изменение"), "видна последняя загрузка");
+    assert((await native.locator("#sync-received").innerText()).includes("3 изменения"), "видна последняя загрузка");
+    assert((await native.locator("#sync-applied").innerText()).includes("1 изменение"), "видно последнее применение");
+    await native.locator("#sync-peers").getByText(/получен журнал №4.*применён №3/).waitFor();
     await native.evaluate(() => window.__syncTest.status({
       state: "error", phase: "send", pending: 2, problem: { code: "timeout", message: "Drive не ответил вовремя" }, retryAt: Date.now() + 60000,
     }));
@@ -1886,9 +1976,9 @@ await test("Корзина: перетаскивание, фото и Ctrl+Z д�
     const app = box.frameLocator('iframe[data-app="nine-lists"]');
     const projects = app.getByRole("button", { name: "Проекты", exact: true });
     await projects.click();
-    await app.getByText("Из теста #проект", { exact: true }).waitFor();
-    await app.getByRole("button", { name: "Управление списком" }).click();
     const record = app.locator(".lists-record").filter({ hasText: "Из теста #проект" });
+    await app.getByLabel("Выбрать проект").getByText("Из теста #проект", { exact: true }).waitFor();
+    await app.getByRole("button", { name: "Управление списком" }).click();
     await record.getByRole("button", { name: "Фото.png" }).click();
     const preview = app.getByRole("dialog", { name: "Фото.png" });
     await preview.getByRole("img", { name: "Фото.png" }).waitFor();
@@ -1906,7 +1996,7 @@ await test("Корзина: перетаскивание, фото и Ctrl+Z д�
     await details.waitFor({ state: "hidden" });
     await projects.press("Control+z");
     await box.getByText("Карточка вернулась в Корзину", { exact: true }).waitFor();
-    await app.getByText("Из теста #проект", { exact: true }).waitFor({ state: "hidden" });
+    await record.waitFor({ state: "hidden" });
     eq(await box.evaluate(() => window.__hubShell.state.items[0]), item, "сохранены id, метки и метаданные вложений");
     await projects.focus();
     await box.keyboard.press("Escape");

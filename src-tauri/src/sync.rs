@@ -54,6 +54,10 @@ pub struct State {
     pub key_upload_pending: bool,
     #[serde(default)]
     pub last_received: Option<Transfer>,
+    #[serde(default)]
+    pub last_downloaded: Option<Transfer>,
+    #[serde(default)]
+    pub peers: BTreeMap<String, PeerProgress>,
     /// архив или помеченная папка → день последнего успешного копирования
     pub snapshot_days: BTreeMap<String, String>,
 }
@@ -62,6 +66,14 @@ pub struct State {
 pub struct Transfer {
     pub at: u64,
     pub count: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerProgress {
+    received_seq: u64,
+    applied_seq: u64,
+    sent_at: Option<u64>,
 }
 
 pub fn load_sealed<T: for<'de> Deserialize<'de> + Default>(path: &Path, key: &DataKey) -> Result<T, String> {
@@ -216,12 +228,15 @@ pub struct Segment {
     pub dev: String,
     pub seq: u64,
     pub ops: Vec<Op>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sent_at: Option<u64>,
 }
 
 #[derive(Default, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
     pub pushed: usize,
+    pub received: usize,
     pub applied: usize,
     pub conflicts: usize,
     /// пространства, которые поменялись из-за чужих правок — их надо перечитать
@@ -348,6 +363,7 @@ pub fn exchange(
     } else { None };
     progress(ExchangeStep::Receiving, st)?;
     let received = pull(store, r, st, report);
+    if report.received > 0 { st.last_downloaded = Some(Transfer { at: now_ms(), count: report.received }); }
     if report.applied > 0 { st.last_received = Some(Transfer { at: now_ms(), count: report.applied }); }
     received?;
     if let Some(error) = send_error {
@@ -402,6 +418,10 @@ impl PendingSegment<'_> {
 
     fn matches(&self, segment: &Segment) -> bool {
         segment.v == 1 && segment.dev == self.dev && segment.seq == self.seq
+            && segment.ops.iter().all(|op| {
+                op.dev == segment.dev && op.ts != 0
+                    && usize::from(op.del) + usize::from(op.json.is_some()) + usize::from(op.blob.is_some()) == 1
+            })
     }
 
     fn read(&self, r: &Rclone) -> Result<Segment, SyncError> {
@@ -476,6 +496,12 @@ fn pull(store: &Store, r: &Rclone, st: &mut State, rep: &mut Report) -> Result<(
                     continue;
                 }
             };
+            rep.received += seg.ops.len();
+            let peer = st.peers.entry(dev.into()).or_default();
+            if seq > peer.received_seq {
+                peer.received_seq = seq;
+                peer.sent_at = seg.sent_at;
+            }
             let mut complete = true;
             for op in seg.ops {
                 match apply(store, r, st, op, rep) {
@@ -488,7 +514,10 @@ fn pull(store: &Store, r: &Rclone, st: &mut State, rep: &mut Report) -> Result<(
                 }
             }
             // Перечитаем неполный сегмент. Уже применённые версии распознаются по ревизии.
-            if complete { st.seen.insert(dev.into(), seq); }
+            if complete {
+                st.seen.insert(dev.into(), seq);
+                st.peers.entry(dev.into()).or_default().applied_seq = seq;
+            }
             else { deferred.insert(dev); }
         }
     }
@@ -659,7 +688,7 @@ fn push(
     st.seq += 1;
     reserve_sequence(st)?;
     let seq = st.seq;
-    let seg = Segment { v: 1, dev: st.device.clone(), seq, ops };
+    let seg = Segment { v: 1, dev: st.device.clone(), seq, ops, sent_at: Some(now_ms()) };
     let bytes = serde_json::to_vec(&seg).map_err(|e| SyncError::msg(e.to_string()))?;
     let o = r.run(&["rcat", &crypt(&format!("hub/changes-{}/{seq:08}.json", st.device))], Some(&bytes));
     if !o.ok {
@@ -1002,6 +1031,10 @@ mod tests {
         }).unwrap_err();
         assert_eq!(error.message, "отправка недоступна");
         assert_eq!(report.applied, 1);
+        assert_eq!(report.received, 2);
+        assert_eq!(phone.st.last_downloaded.unwrap().count, 2);
+        assert_eq!(phone.st.peers["pc"].received_seq, 1);
+        assert_eq!(phone.st.peers["pc"].applied_seq, 0);
         assert_eq!(phone.st.last_received.as_ref().unwrap().count, 1);
         assert!(phone.st.dirty.contains_key(&id_of("nine-lists", "records/edit")));
         assert!(!phone.st.seen.contains_key("pc"));
@@ -1012,6 +1045,7 @@ mod tests {
         assert_eq!(retry.pushed, 1);
         assert_eq!(retry.conflicts, 1);
         assert_eq!(phone.st.seen["pc"], pc.st.seq);
+        assert_eq!(phone.st.peers["pc"].applied_seq, pc.st.seq);
         assert!(phone.st.dirty.is_empty());
     }
 
@@ -1031,6 +1065,25 @@ mod tests {
         assert!(!phone.st.seen.contains_key("bad"));
         assert_eq!(phone.st.seen["pc"], 1);
         assert_eq!(phone.store.get_json("hub", "inbox/new").unwrap(), Some(json!("мысль с ПК")));
+    }
+
+    #[test]
+    fn incomplete_operation_is_not_acknowledged_as_applied() {
+        let drive = tempfile::tempdir().unwrap();
+        let key = DataKey::random();
+        let Some(r) = rc(drive.path(), &key) else { return };
+        let path = crypt("hub/changes-pc/00000001.json");
+        let bad = br#"{"v":1,"dev":"pc","seq":1,"ops":[{"ns":"hub","key":"inbox/new","ts":1,"dev":"pc"}]}"#;
+        assert!(r.run(&["rcat", &path], Some(bad)).ok);
+        let mut phone = dev("phone", &key);
+        assert!(sync_hub(&phone.store, &r, &mut phone.st).is_err());
+        assert!(!phone.st.seen.contains_key("pc"));
+        assert!(phone.st.last_received.is_none());
+        let corrected = br#"{"v":1,"dev":"pc","seq":1,"ops":[{"ns":"hub","key":"inbox/new","ts":1,"dev":"pc","json":null}]}"#;
+        assert!(r.run(&["rcat", &path], Some(corrected)).ok);
+        assert_eq!(sync_hub(&phone.store, &r, &mut phone.st).unwrap().applied, 1);
+        assert_eq!(phone.st.seen["pc"], 1);
+        assert_eq!(phone.store.get_json("hub", "inbox/new").unwrap(), Some(Value::Null));
     }
 
     #[test]

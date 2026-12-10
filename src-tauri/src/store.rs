@@ -506,6 +506,31 @@ impl Store {
         self.dump_dir(ns, None, None)
     }
 
+    /// A snapshot holds the mutation guard across all namespaces, including blob reads.
+    pub(crate) fn backup_snapshot(&self, write: impl FnOnce(Vec<String>) -> Result<(), String>) -> Result<(), String> {
+        let _mutation = self.mutation_guard();
+        self.data_key()?;
+        let mut namespaces = Vec::new();
+        for entry in fs::read_dir(&self.root).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str().filter(|name| valid_ns(name)) else { continue };
+            if !entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+                return Err(format!("Недопустимый каталог данных: {name}"));
+            }
+            namespaces.push(name.to_owned());
+        }
+        namespaces.sort();
+        write(namespaces)
+    }
+
+    pub(crate) fn backup_inventory(&self, ns: &str) -> Result<Dump, String> {
+        let mut out = Dump::default();
+        let _files = self.guard();
+        walk(&self.ns_dir(ns)?, ns, &mut Vec::new(), &mut out, &self.data_key()?, None)?;
+        Ok(out)
+    }
+
     /// Ключи под конкретным префиксом. Планировщик не читает всю корзину и настройки.
     pub fn dump_prefix(&self, ns: &str, prefix: &str) -> Result<Dump, String> {
         self.dump_dir(ns, Some(prefix), None)
@@ -668,15 +693,13 @@ fn blob_meta(base: &Path, ns: &str, key: &str, dkey: &DataKey) -> Result<Option<
 }
 
 fn walk(dir: &Path, ns: &str, prefix: &mut Vec<String>, out: &mut Dump, dkey: &DataKey, fields: Option<&[&str]>) -> Result<(), String> {
-    let mut entries: Vec<_> = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?.flatten().collect();
+    let mut entries = fs::read_dir(dir).and_then(|entries| entries.collect::<Result<Vec<_>, _>>())
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         let name = entry.file_name().to_string_lossy().to_string();
         let path = entry.path();
-        let ft = match entry.file_type() {
-            Ok(t) => t,
-            Err(_) => continue,
-        };
+        let ft = entry.file_type().map_err(|e| e.to_string())?;
         if ft.is_dir() {
             if let Some(seg) = decode_segment(&name) {
                 prefix.push(seg);
@@ -694,7 +717,7 @@ fn walk(dir: &Path, ns: &str, prefix: &mut Vec<String>, out: &mut Dump, dkey: &D
         };
         let Some(seg) = decode_segment(stem) else { continue };
         let key = if prefix.is_empty() { seg } else { format!("{}/{}", prefix.join("/"), seg) };
-        if !ft.is_file() { continue; }
+        if !ft.is_file() { return Err(format!("Недопустимый файл данных: {ns}/{key}")); }
         if kind == "json" {
             let bytes = fs::read(&path).map_err(|e| e.to_string())?;
             let plain = crypto::open_record(dkey, &record_context(ns, &key, "json"), &bytes)?;

@@ -22,6 +22,7 @@ export function setDevice(d) { DEVICE = d || "pc"; }
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 export const tagsOf = text => [...new Set((String(text).match(/(^|\s)#([\p{L}\p{N}_-]+)/gu) || []).map(t => t.trim().slice(1).toLowerCase()))];
 export const isCardConflict = c => c.ns === "hub" && c.key.startsWith("cards/");
+export const captureNeedsReview = item => item?.createdWhileLocked === true && item.captureReviewed !== true;
 const attachmentKey = (id, index) => `inbox-files/${id}/${index}`;
 export const inboxMetricPrefix = "inbox-metrics/";
 const singleTheme = key => /^themes\/[^/]+$/.test(key);
@@ -230,7 +231,17 @@ export class HubState extends EventTarget {
     return new File([blob], meta.name, { type: meta.type, lastModified: meta.lastModified });
   }
   async readAttachments(item) {
+    if (captureNeedsReview(item)) throw new Error("Сначала подтвердите происхождение записи");
     return Promise.all((item.attachments || []).map((_, index) => this.readAttachment(item, index)));
+  }
+  async confirmCapture(id) {
+    const item = this.items.find(entry => entry.id === id);
+    if (!captureNeedsReview(item)) return false;
+    const next = { ...item, captureReviewed: true };
+    await this.saveItem(next);
+    this.items = this.items.map(entry => entry === item ? next : entry);
+    this.changed("inbox");
+    return true;
   }
   take(id) {
     const i = this.items.findIndex(x => x.id === id);
@@ -291,7 +302,7 @@ export class HubState extends EventTarget {
   }
   snooze(id, until) {
     const item = this.items.find(x => x.id === id);
-    if (!item) return null;
+    if (!item || captureNeedsReview(item)) return null;
     const before = item.snoozeUntil || null;
     item.snoozeUntil = until.toISOString();
     this.saveItem(item);
@@ -308,6 +319,9 @@ export class HubState extends EventTarget {
 
   /* доставки: элемент ушёл из корзины, но приложение его ещё не забрало */
   async deliver(item, target, delayMs) {
+    if (captureNeedsReview(item) || captureNeedsReview(this.items.find(entry => entry.id === item.id))) {
+      throw new Error("Сначала подтвердите происхождение записи");
+    }
     const d = { id: uid(), appId: target.appId, type: target.type, label: target.label, item,
                 targetName: target.name || target.label, movedAt: new Date().toISOString(),
                 notBefore: new Date(Date.now() + delayMs).toISOString() };

@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "quick-widget",
+  "description": "Сохранение текста из виджета Корзины в Android",
+  "windows": ["main"],
+  "platforms": ["android"],
+  "permissions": [
+    "allow-quick-capture",
+    "allow-inbox-widget-take-open",
+    "allow-inbox-widget-show-keyboard"
+  ]
+}

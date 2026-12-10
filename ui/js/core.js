@@ -108,6 +108,11 @@ const tauriCore = {
       headers: { "hub-filename": encodeURIComponent(name) },
     });
   },
+  backupExport: password => T.core.invoke("backup_export", { password }),
+  backupRestore: password => T.core.invoke("backup_restore", { password }),
+  async onBackupProgress(callback) {
+    return T.event.listen("hub://backup-progress", event => callback(event.payload));
+  },
   async openUrl(url) { return T.core.invoke("plugin:opener|open_url", { url }); },
   onDragDrop({ enter, over, leave, drop }) {
     T.event.listen("tauri://drag-enter", e => enter(e.payload));
@@ -149,7 +154,9 @@ function devGuard() { if (!devOpen) throw new Error("Хаб заперт"); }
 function devDrain() {
   let list = [];
   try { list = JSON.parse(localStorage.getItem("hubdev-pending") || "[]"); } catch { /* пусто */ }
-  for (const { item, files = [] } of list.map(entry => entry.item ? entry : { item: entry })) devSaveCapture(item, files);
+  for (const { item, files = [] } of list.map(entry => entry.item ? entry : { item: entry })) {
+    devSaveCapture({ ...item, createdWhileLocked: true }, files);
+  }
   localStorage.removeItem("hubdev-pending");
 }
 function devSaveCapture(item, files) {

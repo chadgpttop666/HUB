@@ -1,6 +1,7 @@
 //! Ядро хаба: зашифрованные файлы данных, пароль и замок, синхронизация через rclone,
 //! список приложений, протокол hubapp:// для песочниц, уведомления, Ctrl+Alt+Пробел.
 
+mod backup;
 mod branding;
 #[cfg(desktop)]
 mod chronos_quick;
@@ -128,7 +129,6 @@ async fn blob_put(store: State<'_, Store>, request: Request<'_>) -> Result<Optio
 
 #[tauri::command]
 async fn save_export(window: WebviewWindow, request: Request<'_>) -> Result<bool, String> {
-    use tauri_plugin_dialog::DialogExt;
     trusted_shell(&window)?;
     let session = window.state::<Store>().session();
     let name = request.headers().get("hub-filename").and_then(|value| value.to_str().ok())
@@ -138,25 +138,104 @@ async fn save_export(window: WebviewWindow, request: Request<'_>) -> Result<bool
         return Err("Недопустимое имя файла".into());
     }
     let InvokeBody::Raw(bytes) = request.body() else { return Err("Ожидались данные файла".into()) };
-    let app = window.app_handle().clone();
-    let picker = app.clone();
-    let path = tauri::async_runtime::spawn_blocking(move || {
-        picker.dialog().file().set_title("Сохранить файл").set_file_name(name).blocking_save_file()
-    }).await.map_err(|error| error.to_string())?;
+    let path = pick_export(&window, name, false).await?;
     let Some(path) = path else { return Ok(false) };
     trusted_shell(&window)?;
     if window.state::<Store>().session() != session { return Err("Сеанс сохранения завершён".into()); }
+    write_export(window.app_handle(), path, &mut std::io::Cursor::new(bytes))?;
+    Ok(true)
+}
+
+async fn pick_export(window: &WebviewWindow, name: String, backup: bool) -> Result<Option<tauri_plugin_dialog::FilePath>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dialog = app.dialog().file().set_title("Сохранить файл").set_file_name(name);
+        if backup { dialog.add_filter("Резервная копия Хаба", &["zip"]).blocking_save_file() }
+        else { dialog.blocking_save_file() }
+    }).await.map_err(|error| error.to_string())
+}
+
+fn write_export(
+    _app: &AppHandle, path: tauri_plugin_dialog::FilePath, source: &mut impl std::io::Read,
+) -> Result<(), String> {
     #[cfg(target_os = "android")]
-    let file = {
+    {
         use tauri_plugin_fs::{FsExt, OpenOptions};
         let mut options = OpenOptions::new();
-        options.write(true).truncate(true).create(true);
-        app.fs().open(path, options)
-    };
+        options.read(false).write(true).truncate(true).create(true);
+        let mut file = _app.fs().open(path, options).map_err(|e| format!("Не удалось открыть выбранный файл: {e}"))?;
+        std::io::copy(source, &mut file).and_then(|_| file.flush()).map_err(|e| format!("Не удалось записать файл: {e}"))?;
+    }
     #[cfg(not(target_os = "android"))]
-    let file = fs::File::create(path.into_path().map_err(|error| error.to_string())?);
-    file.and_then(|mut file| file.write_all(bytes)).map_err(|error| error.to_string())?;
-    Ok(true)
+    {
+        let path = path.into_path().map_err(|e| e.to_string())?;
+        let dir = path.parent().ok_or("Не указана папка для сохранения")?;
+        let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| format!("Не удалось открыть выбранную папку: {e}"))?;
+        std::io::copy(source, &mut file).and_then(|_| file.as_file().sync_all())
+            .map_err(|e| format!("Не удалось записать файл: {e}"))?;
+        file.persist(path).map_err(|e| format!("Не удалось сохранить файл: {e}"))?;
+    }
+    Ok(())
+}
+
+fn backup_progress(window: &WebviewWindow, phase: &str, count: Option<usize>) {
+    use tauri::Emitter;
+    let _ = window.emit("hub://backup-progress", serde_json::json!({ "phase": phase, "count": count }));
+}
+
+#[derive(Serialize)]
+struct CaptureResult {
+    status: &'static str,
+}
+
+#[tauri::command]
+async fn quick_capture(
+    window: WebviewWindow, hub: State<'_, hubsvc::Hub>, store: State<'_, Store>, text: String, files: Option<Vec<quick::CaptureFile>>,
+) -> Result<CaptureResult, String> {
+    use tauri::Emitter;
+    let files = files.unwrap_or_default();
+    #[cfg(desktop)]
+    if window.label() != desktop::MINI { return Err("Доступно из окна записи мысли".into()); }
+    #[cfg(target_os = "android")]
+    if window.label() != "main" || !files.is_empty() {
+        return Err("Из виджета можно сохранить только текст".into());
+    }
+    let captured = hub.quick().capture(&store, &text, &hub.device(), files)?;
+    if let Some((item, revision)) = captured.saved {
+        let _ = window.app_handle().emit_to("main", "hub://inbox-captured", serde_json::json!({ "item": item, "revision": revision }));
+        hub.poke();
+    }
+    Ok(CaptureResult { status: captured.status })
+}
+
+#[tauri::command]
+async fn backup_export(window: WebviewWindow, password: String) -> Result<bool, String> {
+    trusted_shell(&window)?;
+    hubsvc::check_password(&password)?;
+    let password = zeroize::Zeroizing::new(password);
+    let session = window.state::<Store>().session();
+    let worker = window.clone();
+    let mut archive = tauri::async_runtime::spawn_blocking(move || {
+        backup_progress(&worker, "export", None);
+        let dir = worker.app_handle().path().app_cache_dir().map_err(|e| e.to_string())?;
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let file = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+        backup::write(file, &worker.state::<Store>(), &password, |n| backup_progress(&worker, "export", Some(n)))
+    }).await.map_err(|e| e.to_string())??;
+    if window.state::<Store>().session() != session { return Err("Сеанс сохранения завершён".into()); }
+    let day = quick::iso(store::now_ms());
+    backup_progress(&window, "choose", None);
+    let Some(path) = pick_export(&window, format!("Хаб-копия-{}.zip", &day[..10]), true).await? else { return Ok(false); };
+    trusted_shell(&window)?;
+    if window.state::<Store>().session() != session { return Err("Сеанс сохранения завершён".into()); }
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::Seek;
+        backup_progress(&window, "write", None);
+        archive.rewind().map_err(|e| e.to_string())?;
+        write_export(window.app_handle(), path, &mut archive)?;
+        Ok(true)
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -573,10 +652,7 @@ async fn read_dropped_file(window: WebviewWindow, store: State<'_, Store>, files
     }
     tauri::async_runtime::spawn_blocking(move || {
         use std::io::Read;
-        if !path.is_file() {
-            return Err("Для импорта в приложение нужен файл".into());
-        }
-        let file = fs::File::open(path).map_err(|e| format!("Не удалось открыть файл: {e}"))?;
+        let file = safe_files::open(&path, false).map_err(|e| format!("Не удалось открыть файл: {e}"))?;
         let mut bytes = Vec::new();
         file.take(quick::ATTACHMENT_LIMIT + 1).read_to_end(&mut bytes).map_err(|e| format!("Не удалось прочитать файл: {e}"))?;
         if bytes.len() as u64 > quick::ATTACHMENT_LIMIT {
@@ -674,6 +750,8 @@ pub fn run() {
             blob_get,
             blob_put,
             save_export,
+            backup_export,
+            hubsvc::backup_restore,
             apps_list,
             hub_info,
             branding::set_launcher_icon,
@@ -729,8 +807,7 @@ pub fn run() {
             hubsvc::folder_sync,
             hubsvc::folder_resolve,
             hubsvc::folder_forget,
-            #[cfg(desktop)]
-            desktop::quick_capture,
+            quick_capture,
             #[cfg(desktop)]
             desktop::mini_hide,
             #[cfg(desktop)]

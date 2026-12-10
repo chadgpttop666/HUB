@@ -4,6 +4,7 @@ import { core, inTauri } from "./core.js";
 import { applyBrand } from "./branding.js";
 import { greetingText } from "./themes.js";
 import { driveGuide } from "./help.js";
+import { watchBackup } from "./backup.js";
 
 const H = window.HubUI;
 const $ = s => document.querySelector(s);
@@ -59,8 +60,17 @@ export function runSetup(status) {
             <button class="hub-target" type="button" data-choose="local"><i data-icon="house"></i><span class="hub-target__name">Начать без пароля</span><span class="hub-target__what">На этом устройстве</span></button>
             <button class="hub-target" type="button" data-choose="new"><i data-icon="key-round"></i><span class="hub-target__name">Новый хаб с паролем</span><span class="hub-target__what">Пароль и ключ восстановления</span></button>
             <button class="hub-target" type="button" data-choose="join"${status.hasOldData ? " disabled" : ""}><i data-icon="monitor-smartphone"></i><span class="hub-target__name">Подключить к существующему</span><span class="hub-target__what">${status.hasOldData ? "здесь уже есть данные" : "ключи придут с Google Drive"}</span></button>
+            ${inTauri && !status.hasOldData ? '<button class="hub-target" type="button" data-choose="restore"><i data-icon="file-archive"></i><span class="hub-target__name">Восстановить из копии</span><span class="hub-target__what">Файл и пароль архива</span></button>' : ""}
           </div>`);
       } else if (s.mode === "join") drawJoin();
+      else if (s.mode === "restore" && s.step === 0) {
+        el.innerHTML = card(`<form><h1 class="t-display" style="margin:0">Восстановить из копии</h1>
+          <p class="hub-muted" style="margin:var(--space-2) 0 var(--space-5)">Архив развернётся в этом профиле. Его пароль станет паролем Хаба. Для профиля будет создан новый ключ восстановления.</p>
+          <label class="hub-field"><span class="hub-label">Пароль архива</span>
+            <input class="hub-input hub-input--secret" type="password" id="su-archive-password" autocomplete="current-password" minlength="8" required></label>
+          <p class="hub-hint" id="su-archive-status" role="status"></p>
+          ${bar(true, "Выбрать файл и восстановить")}</form>`);
+      }
       else if (s.step === 0) {
         el.innerHTML = card(`<form>${s.mode === "local" ? "" : stepper(0)}<div class="shell-setup__body">
           <h1 class="t-display" style="margin:0">Как к вам обращаться?</h1>
@@ -181,6 +191,31 @@ export function runSetup(status) {
         }
         return;
       }
+      if (s.mode === "restore" && s.step === 0 && what === "next") {
+        const form = el.querySelector("form");
+        const status = $("#su-archive-status");
+        const controls = [...form.elements];
+        const password = $("#su-archive-password").value;
+        if (form.getAttribute("aria-busy") === "true") return;
+        form.setAttribute("aria-busy", "true");
+        for (const control of controls) control.disabled = true;
+        status.textContent = "Выберите архив Хаба";
+        let unlisten;
+        try {
+          unlisten = await watchBackup(status);
+          const recovery = await core.backupRestore(password);
+          if (recovery) { s.recovery = recovery; s.step = 2; draw(); }
+          else status.textContent = "Выбор файла отменён";
+        } catch (error) {
+          status.textContent = String(error.message || error);
+        } finally {
+          unlisten?.();
+          form.reset();
+          form.removeAttribute("aria-busy");
+          for (const control of controls) control.disabled = false;
+        }
+        return;
+      }
       if (s.step === 0 && what === "next") {
         s.name = $("#su-name").value.trim();
         try { localStorage.setItem("hub:name", s.name); } catch { /* ничего */ }
@@ -209,7 +244,13 @@ export function runSetup(status) {
         catch (e) { next.removeAttribute("aria-busy"); $("#su-hint").className = "hub-hint hub-hint--error"; $("#su-hint").innerHTML = `${H.icon("circle-alert")}${esc(e.message || e)}`; }
         return;
       }
-      if (s.step === 2 && what === "next") { if (!$("#su-saved").checked) return; s.recovery = ""; s.step = 3; return draw(); }
+      if (s.step === 2 && what === "next") {
+        if (!$("#su-saved").checked) return;
+        s.recovery = "";
+        if (s.mode === "restore") { close(); return resolve({ restored: true }); }
+        s.step = 3;
+        return draw();
+      }
       if (s.step === 3) {
         if (what === "skip") { close(); return resolve({ name: s.name }); }
         if (what === "drive") {

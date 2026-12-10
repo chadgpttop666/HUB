@@ -357,23 +357,6 @@ fn quit(app: &AppHandle) {
 
 /* ───────── команды ───────── */
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CaptureResult {
-    /// saved — в корзине; sealed — заперто до входа
-    status: &'static str,
-}
-
-#[tauri::command]
-pub async fn quick_capture(app: AppHandle, hub: State<'_, Hub>, store: State<'_, Store>, text: String, files: Option<Vec<crate::quick::CaptureFile>>) -> Result<CaptureResult, String> {
-    let captured = hub.quick().capture(&store, &text, &hub.device(), files.unwrap_or_default())?;
-    if let Some((item, revision)) = captured.saved {
-        let _ = app.emit_to("main", "hub://inbox-captured", json!({ "item": item, "revision": revision }));
-        hub.poke();
-    }
-    Ok(CaptureResult { status: captured.status })
-}
-
 #[tauri::command]
 pub fn mini_picking(window: tauri::WebviewWindow, desktop: State<'_, Desktop>, active: bool) -> Result<(), String> {
     if window.label() != MINI { return Err("Доступно из окна записи мысли".into()); }

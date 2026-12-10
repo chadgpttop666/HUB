@@ -68,6 +68,7 @@ struct Runtime {
 
 pub struct Hub {
     base: PathBuf,
+    setup: Mutex<()>,
     rt: Mutex<Runtime>,
     wake: (Mutex<Wake>, Condvar),
     foreground: AtomicBool,
@@ -94,9 +95,11 @@ pub struct SyncProgress {
     last_sync: Option<u64>,
     last_sent: Option<sync::Transfer>,
     last_received: Option<sync::Transfer>,
+    last_downloaded: Option<sync::Transfer>,
     last_attempt: Option<u64>,
     retry_at: Option<u64>,
     pending: usize,
+    peers: BTreeMap<String, sync::PeerProgress>,
 }
 
 impl SyncProgress {
@@ -104,7 +107,9 @@ impl SyncProgress {
         self.last_sync = st.last_sync;
         self.last_sent = st.last_sent;
         self.last_received = st.last_received;
+        self.last_downloaded = st.last_downloaded;
         self.pending = sync::pending_info(store, st).0;
+        self.peers.clone_from(&st.peers);
     }
 }
 
@@ -141,10 +146,12 @@ pub struct SyncStatus {
 
 impl Hub {
     pub fn new(base: PathBuf) -> Self {
-        Hub { base, rt: Mutex::new(Runtime::default()), wake: (Mutex::default(), Condvar::new()), foreground: AtomicBool::new(true), busy: AtomicBool::new(false) }
+        Hub { base, setup: Mutex::default(), rt: Mutex::new(Runtime::default()), wake: (Mutex::default(), Condvar::new()), foreground: AtomicBool::new(true), busy: AtomicBool::new(false) }
     }
     fn keys_path(&self) -> PathBuf {
-        self.base.join("keys.json")
+        let standard = self.base.join("keys.json");
+        let restored = self.base.join("data/.restore-keys");
+        if !standard.exists() && restored.is_file() { restored } else { standard }
     }
     fn device_entry_path(&self) -> PathBuf {
         self.base.join("device-entry")
@@ -390,15 +397,16 @@ impl Hub {
                 sync::ExchangeStep::ReserveSequence => self.checkpoint(&store, generation, st),
             });
             // Фиксируем получение и отправку до резервного копирования, даже если успела только одна стадия.
-            self.checkpoint(&store, generation, &st)?;
-            if report.changed_keys.iter().any(|(ns, keys)| keys.iter().any(|key| crate::reminders::is_reminder_key(ns, key))) {
-                app.state::<crate::reminders::Reminders>().changed();
-            }
-            if !report.changed.is_empty() {
+            let checkpoint = self.checkpoint(&store, generation, &st);
+            if !report.changed.is_empty() && self.rt().generation == generation {
+                if report.changed_keys.iter().any(|(ns, keys)| keys.iter().any(|key| crate::reminders::is_reminder_key(ns, key))) {
+                    app.state::<crate::reminders::Reminders>().changed();
+                }
                 #[cfg(desktop)]
                 if report.changed.contains("chronos") { app.state::<crate::chronos_quick::ChronosQuick>().changed(); }
                 let _ = app.emit("hub://data-changed", json!({ "namespaces": report.changed, "keys": report.changed_keys }));
             }
+            checkpoint?;
             exchange?;
 
             let (key_target, keys_pending, recovery) = {
@@ -570,7 +578,7 @@ pub fn hub_status(hub: State<'_, Hub>, store: State<'_, Store>) -> HubStatus {
         password_optional: keys.as_ref().and_then(|keys| hub.device_password(keys)).is_some(), platform: PLATFORM }
 }
 
-fn check_password(p: &str) -> Result<(), String> {
+pub(crate) fn check_password(p: &str) -> Result<(), String> {
     if p.chars().count() < 8 {
         return Err("Пароль — не короче 8 знаков".into());
     }
@@ -579,6 +587,7 @@ fn check_password(p: &str) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn setup_create(app: AppHandle, hub: State<'_, Hub>, store: State<'_, Store>, password: Option<String>) -> Result<String, String> {
+    let _setup = hub.setup.lock().unwrap_or_else(|e| e.into_inner());
     if hub.read_keys().is_some() {
         return Err("Хаб уже настроен".into());
     }
@@ -598,6 +607,86 @@ pub async fn setup_create(app: AppHandle, hub: State<'_, Hub>, store: State<'_, 
     hub.open_runtime(&store, &c.key)?;
     hub.opened(&app, &store);
     Ok(if device_only { String::new() } else { c.recovery })
+}
+
+fn require_empty_directory(path: &std::path::Path) -> Result<(), String> {
+    match fs::read_dir(path) {
+        Ok(mut entries) => match entries.next() {
+            None => Ok(()),
+            Some(Ok(_)) => Err("Восстановление доступно только в чистом профиле Хаба".into()),
+            Some(Err(e)) => Err(format!("Не удалось проверить профиль: {e}")),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Не удалось проверить профиль: {e}")),
+    }
+}
+
+#[tauri::command]
+pub async fn backup_restore(window: tauri::WebviewWindow, password: String) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    if window.label() != "main" { return Err("Откройте главное окно Хаба".into()); }
+    check_password(&password)?;
+    let password = zeroize::Zeroizing::new(password);
+    let picker = window.app_handle().clone();
+    let path = tauri::async_runtime::spawn_blocking(move || {
+        picker.dialog().file().set_title("Выбрать резервную копию").add_filter("Резервная копия Хаба", &["zip"]).blocking_pick_file()
+    }).await.map_err(|e| e.to_string())?;
+    let Some(path) = path else { return Ok(None); };
+
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::{Read, Seek};
+        let app = window.app_handle();
+        let hub = app.state::<Hub>();
+        let store = app.state::<Store>();
+        let _setup = hub.setup.lock().unwrap_or_else(|e| e.into_inner());
+        if hub.keys_path().exists() || store.is_open() { return Err("Хаб уже настроен".into()); }
+        require_empty_directory(store.root())?;
+        require_empty_directory(&hub.sync_dir())?;
+        require_empty_directory(&hub.base.join("pending"))?;
+
+        crate::backup_progress(&window, "read", None);
+        #[cfg(not(target_os = "android"))]
+        let input = fs::File::open(path.into_path().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        #[cfg(target_os = "android")]
+        let input = {
+            use tauri_plugin_fs::{FsExt, OpenOptions};
+            let mut options = OpenOptions::new();
+            options.read(true);
+            app.fs().open(path, options).map_err(|e| format!("Не удалось открыть выбранный файл: {e}"))?
+        };
+        let temp = tempfile::tempdir_in(&hub.base).map_err(|e| e.to_string())?;
+        let mut archive = tempfile::tempfile_in(temp.path()).map_err(|e| e.to_string())?;
+        let copied = std::io::copy(&mut input.take(crate::backup::MAX_ARCHIVE + 1), &mut archive).map_err(|e| e.to_string())?;
+        if copied > crate::backup::MAX_ARCHIVE { return Err("Архив больше 32 ГиБ".into()); }
+        archive.rewind().map_err(|e| e.to_string())?;
+        crate::backup_progress(&window, "restore", None);
+        let staging = Store::new(temp.path().join("data"));
+        let (keys, recovery) = crate::backup::restore(archive, &staging, &password, |n| {
+            crate::backup_progress(&window, "restore", Some(n));
+        })?;
+        let key = staging.data_key()?;
+        // Публикуем записи и ключ одним переименованием. При прерывании до этого
+        // момента профиль остаётся пустым, после него открывается обычным паролем.
+        crate::store::write_atomic(&staging.root().join(".restore-keys"), &serde_json::to_vec(&keys).map_err(|e| e.to_string())?)?;
+        match fs::remove_dir(store.root()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Не удалось подготовить чистый профиль: {e}")),
+        }
+        if let Err(e) = fs::rename(staging.root(), store.root()) {
+            let _ = fs::create_dir(store.root());
+            return Err(format!("Не удалось восстановить профиль: {e}"));
+        }
+        store.set_key(Some(key.clone()));
+        if let Err(error) = hub.open_runtime(&store, &key) {
+            store.set_key(None);
+            fs::rename(store.root(), staging.root()).map_err(|e| format!("Ошибка запуска: {error}. Не удалось откатить восстановление: {e}"))?;
+            fs::create_dir(store.root()).map_err(|e| format!("Не удалось создать пустой профиль: {e}"))?;
+            return Err(error);
+        }
+        hub.opened(app, &store);
+        Ok(Some(recovery))
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -840,6 +929,7 @@ pub async fn sync_connect(hub: State<'_, Hub>, store: State<'_, Store>, target: 
 /// Новое устройство: ключи берутся с Drive, пароль — тот же, что на первом устройстве.
 #[tauri::command]
 pub async fn setup_join(app: AppHandle, hub: State<'_, Hub>, store: State<'_, Store>, target: Target, password: String) -> Result<(), String> {
+    let _setup = hub.setup.lock().unwrap_or_else(|e| e.into_inner());
     if hub.read_keys().is_some() {
         return Err("Хаб на этом устройстве уже настроен".into());
     }

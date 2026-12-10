@@ -17,11 +17,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use crate::store::{now_ms, write_atomic, Store};
 use crate::sync::Clock;
 
 const SECRET_KEY: &str = "device/inbox-secret";
+const LOCKED_PENDING_LIMIT: usize = 32;
+const LOCKED_BYTES_LIMIT: u64 = 192 * 1024 * 1024;
+static LAST_LOCKED_CAPTURE: Mutex<Option<Instant>> = Mutex::new(None);
 
 pub struct Quick {
     pending: PathBuf,
@@ -90,7 +95,9 @@ impl Quick {
         let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().map(|x| x == "bin").unwrap_or(false)).collect();
         files.sort();
         for f in files {
-            let opened = fs::read(&f).ok().and_then(|b| secret.unseal(&b).ok()).and_then(|plain| {
+            let opened = crate::safe_files::open(&f, false).ok()
+                .and_then(|file| crate::safe_files::bounded_read(file, LOCKED_BYTES_LIMIT).ok())
+                .and_then(|b| secret.unseal(&b).ok()).and_then(|plain| {
                 serde_json::from_slice::<Pending>(&plain).ok().or_else(|| {
                     let item: Value = serde_json::from_slice(&plain).ok()?;
                     item["id"].as_str()?;
@@ -98,7 +105,10 @@ impl Quick {
                 })
             });
             match opened {
-                Some(pending) => {
+                Some(mut pending) => {
+                    let Some(item) = pending.item.as_object_mut() else { continue; };
+                    item.retain(|field, _| matches!(field.as_str(), "id" | "text" | "created" | "device" | "tags" | "attachments"));
+                    item.insert("createdWhileLocked".into(), json!(true));
                     pending.save(store)?;
                     n += 1;
                     let _ = fs::remove_file(&f);
@@ -115,6 +125,7 @@ impl Quick {
         if text.is_empty() && files.is_empty() {
             return Err("Напишите мысль или добавьте файл".into());
         }
+        if text.chars().count() > 4000 { return Err("Текст не должен превышать 4000 знаков".into()); }
         const LIMIT: usize = ATTACHMENT_LIMIT as usize;
         if files.len() > 8 || files.iter().map(|file| file.data.len()).sum::<usize>() > LIMIT / 3 * 4 + 8 * 4 {
             return Err("До 8 файлов общим размером до 128 МиБ".into());
@@ -125,8 +136,15 @@ impl Quick {
             let mut attachments = Vec::new();
             for file in &mut files {
                 let bytes = B64.decode(&file.data).map_err(|_| "Вложение повреждено")?;
+                if file.name.trim().is_empty() || file.name == "." || file.name == ".."
+                    || file.name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':')) {
+                    return Err("Недопустимое имя вложения".into());
+                }
                 file.name = file.name.chars().take(200).collect();
-                file.mime = file.mime.chars().take(120).collect();
+                let mime_part = |part: &str| !part.is_empty() && part.bytes().all(|c| c.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&c));
+                if file.mime.len() > 120 || !file.mime.split_once('/').is_some_and(|(family, subtype)| mime_part(family) && mime_part(subtype)) {
+                    file.mime = "application/octet-stream".into();
+                }
                 size += bytes.len();
                 attachments.push(json!({"name": file.name, "type": file.mime, "lastModified": file.last_modified, "size": bytes.len()}));
             }
@@ -143,11 +161,35 @@ impl Quick {
         }
         let public = fs::read_to_string(&self.public).map_err(|_| "Хаб ещё не настроен — войдите в него хотя бы раз".to_string())?;
         let bytes: [u8; 32] = B64.decode(public.trim()).map_err(|e| e.to_string())?.try_into().map_err(|_| "ключ корзины повреждён")?;
+        let mut last = LAST_LOCKED_CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|time| time.elapsed() < Duration::from_secs(1)) {
+            return Err("Подождите секунду перед следующей записью".into());
+        }
+        let mut pending_count = 0;
+        let mut pending_bytes = 0u64;
+        match fs::read_dir(&self.pending) {
+            Ok(entries) => for entry in entries {
+                let entry = entry.map_err(|e| e.to_string())?;
+                if entry.path().extension().is_some_and(|ext| ext == "bin") {
+                    pending_count += 1;
+                    pending_bytes = pending_bytes.saturating_add(entry.metadata().map_err(|e| e.to_string())?.len());
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("Очередь корзины: {error}")),
+        }
+        if pending_count >= LOCKED_PENDING_LIMIT || pending_bytes >= LOCKED_BYTES_LIMIT {
+            return Err("Очередь корзины заполнена. Войдите в Хаб, чтобы её разобрать".into());
+        }
         let sealed = PublicKey::from(bytes)
             .seal(&mut rand::rngs::OsRng, &serde_json::to_vec(&pending).map_err(|e| e.to_string())?)
             .map_err(|_| "мысль не запечаталась")?;
+        if pending_bytes + sealed.len() as u64 > LOCKED_BYTES_LIMIT {
+            return Err("Очередь корзины заполнена. Войдите в Хаб, чтобы её разобрать".into());
+        }
         let name = format!("{}-{}.bin", now_ms(), &pending.item["id"].as_str().unwrap_or("x"));
         write_atomic(&self.pending.join(name), &sealed)?;
+        *last = Some(Instant::now());
         Ok(Captured { status: "sealed", saved: None })
     }
 
@@ -228,7 +270,11 @@ mod tests {
         assert_eq!(q.capture(&store, "открыто #Учёба", "pc", vec![]).unwrap().status, "saved");
         store.set_key(None);
         let file = CaptureFile { name: "заметка.txt".into(), mime: "text/plain".into(), last_modified: 5, data: B64.encode(b"saved bytes") };
+        let bad_name = CaptureFile { name: "../заметка.txt".into(), mime: "text/plain".into(), last_modified: 5, data: B64.encode(b"x") };
+        assert!(q.capture(&store, "вложение", "pc", vec![bad_name]).is_err());
+        assert!(q.capture(&store, &"а".repeat(4001), "pc", vec![]).is_err());
         assert_eq!(q.capture(&store, "секретная мысль при запертом хабе #идея", "pc", vec![file]).unwrap().status, "sealed");
+        assert!(q.capture(&store, "слишком быстро", "pc", vec![]).is_err());
         assert_eq!(q.pending_count(), 1);
         let raw = fs::read_dir(d.path().join("pending")).unwrap().flatten().next().unwrap().path();
         assert!(!String::from_utf8_lossy(&fs::read(&raw).unwrap()).contains("секрет"), "на диске не читается");
@@ -239,6 +285,8 @@ mod tests {
         assert_eq!(inbox.len(), 2);
         let sealed = inbox.iter().find(|i| i["text"].as_str().unwrap().starts_with("секретная")).unwrap();
         assert_eq!(sealed["tags"], json!(["идея"]));
+        assert_eq!(sealed["createdWhileLocked"], true);
+        assert!(sealed.get("captureReviewed").is_none());
         assert_eq!(sealed["attachments"][0]["name"], "заметка.txt");
         assert_eq!(store.get_blob("hub", &format!("inbox-files/{}/0", sealed["id"].as_str().unwrap())).unwrap().unwrap(), b"saved bytes");
         assert!(sealed["created"].as_str().unwrap().ends_with('Z'));

@@ -33,6 +33,8 @@
     "allow-blob-get",
     "allow-blob-put",
     "allow-save-export",
+    "allow-backup-export",
+    "allow-backup-restore",
     "allow-apps-list",
     "allow-hub-info",
     "allow-set-launcher-icon",

@@ -57,7 +57,7 @@ export function syncPill(dataConflicts, style) {
   const conflicts = dataConflicts + folderConflicts(st);
   const attention = folderProblems(st);
   const target = syncPillTarget(dataConflicts);
-  let state = "ok", icon = "cloud-check", text = `Синхронизировано · ${when(st.lastSync)}`, short = "";
+  let state = "ok", icon = "cloud-check", text = `Обмен завершён · ${when(st.lastSync)}`, short = "";
   if (!st.lastSync) { state = "pending"; icon = "clock"; text = "Ожидает первой синхронизации"; }
   if (st.state === "running") { state = "busy"; icon = "refresh-cw"; text = `${phaseText(st)}…`; }
   else if (st.state === "offline") { state = "offline"; icon = "cloud-off"; text = "Нет сети · данные сохранены на устройстве"; short = "Нет сети"; }
@@ -98,11 +98,13 @@ export function renderSyncSettings(el, ctx) {
           <dt>На отправку</dt><dd id="sync-pending"></dd>
           <dt>Последняя отправка</dt><dd id="sync-sent"></dd>
           <dt>Последнее получение</dt><dd id="sync-received"></dd>
+          <dt>Последнее применение</dt><dd id="sync-applied"></dd>
           <dt>Последний обмен</dt><dd id="sync-last"></dd>
           <dt>Последняя попытка</dt><dd id="sync-attempt"></dd>
           <dt>Хранилище</dt><dd>${st.kind === "local" ? "папка (проверка)" : "Google Drive, папка «Hub»"}</dd>
           <dt>Это устройство</dt><dd>${esc(st.device)}</dd>
         </dl>
+        <div id="sync-peers"></div>
         <p class="hub-hint hub-hint--warning" id="sync-maintenance" hidden></p>
         <div class="hub-btn-row" style="margin-top:var(--space-4)">
           <button class="hub-btn" type="button" data-sync="now"><i data-icon="refresh-cw"></i>Синхронизировать</button>
@@ -112,7 +114,7 @@ export function renderSyncSettings(el, ctx) {
         </div>
         <details class="shell-guide">
           <summary>Когда приходят изменения и что может задержать обмен</summary>
-          <p>Хаб отправляет местные правки после короткой паузы. Открытый Хаб проверяет Drive примерно раз в 30 секунд и при возвращении в окно. «Последняя отправка» показывает, когда изменения принял Drive. На втором устройстве «Последнее получение» показывает, когда Хаб применил правки.</p>
+          <p>Хаб отправляет местные правки после короткой паузы. Открытый Хаб проверяет Drive примерно раз в 30 секунд и при возвращении в окно. Время отправки на других устройствах взято из полученных журналов. Более свежие правки могут ещё оставаться на этих устройствах.</p>
           <p>Когда Android приостанавливает Хаб, очередь сохраняется на телефоне. При следующем открытии отправка продолжится. Для проверки можно нажать «Синхронизировать» сначала на телефоне, а после отправки — на ПК.</p>
           <p>Сеть и таймаут требуют устойчивого соединения. Ошибка входа может означать истёкшее разрешение Google. Ошибка доступа или квоты указывает на аккаунт либо настройки Google Drive API. Для помеченных папок проверьте также доступ к файлам и сообщения стоп-крана под папкой.</p>
         </details>
@@ -161,7 +163,7 @@ export function updateSyncSettingsStatus(el) {
   const st = syncStatus;
   const error = problemText(st);
   const label = {
-    idle: st.pending ? "Ждём отправки" : st.lastSync ? "Синхронизировано" : "Ожидает первой синхронизации",
+    idle: st.pending ? "Ждём отправки" : st.lastSync ? "Обмен завершён" : "Ожидает первой синхронизации",
     running: `${phaseText(st)}…`,
     offline: "Потеряна связь с хранилищем",
     error: "Синхронизация не прошла",
@@ -172,9 +174,16 @@ export function updateSyncSettingsStatus(el) {
   status.textContent = failed && reason ? `${label}${st.phase ? ` · ${phaseText(st)}` : ""}. ${reason}${retry}` : label;
   el.querySelector("#sync-pending").textContent = st.pending ? pendingText(st.pending) : "Очередь пуста";
   el.querySelector("#sync-sent").textContent = transferText(st.lastSent);
-  el.querySelector("#sync-received").textContent = transferText(st.lastReceived);
+  el.querySelector("#sync-received").textContent = transferText(st.lastDownloaded);
+  el.querySelector("#sync-applied").textContent = transferText(st.lastReceived);
   el.querySelector("#sync-last").textContent = when(st.lastSync, true) || "ещё не было";
   el.querySelector("#sync-attempt").textContent = when(st.lastAttempt, true) || "—";
+  const peers = Object.entries(st.peers || {});
+  el.querySelector("#sync-peers").innerHTML = peers.length ? `
+    <h3 class="hub-label">Другие устройства</h3>
+    <dl class="shell-kv">${peers.map(([id, peer]) => `<dt>${esc(id)}</dt>
+      <dd>${esc(peer.sentAt ? when(peer.sentAt, true) : "Время отправки неизвестно")} · получен журнал №${esc(peer.receivedSeq)}
+      ${peer.appliedSeq ? `· применён №${esc(peer.appliedSeq)}` : ""}</dd>`).join("")}</dl>` : "";
   const maintenance = el.querySelector("#sync-maintenance");
   maintenance.hidden = !st.maintenanceProblem;
   maintenance.textContent = st.maintenanceProblem ? `Снимок не создан. ${st.maintenanceProblem.message}` : "";
