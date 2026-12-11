@@ -13,10 +13,30 @@
     { id: "learning", title: "Учёба", metric: "studyDiary", chart: "number" },
     { id: "goals", title: "Цели дня", metric: "goalRate", chart: "number" },
     { id: "tasks", title: "Задачи", metric: "completed", chart: "number" },
-    { id: "time-series", title: "Динамика времени", metric: "minutes", chart: "stacked", size: "eight", group: "day" },
+    { id: "time-series", title: "Динамика времени", metric: "minutes", chart: "bars", size: "eight", group: "day" },
     { id: "time-share", title: "Доли по категориям", metric: "minutes", chart: "ring", size: "four", group: "category" },
   ];
   const defaultPanel = { id: "main", title: "Общая", period: "recent", recent: 14, compare: "off", v: 1 };
+  const reportPanels = {
+    "time-report": { title: "Время и календарь", cards: [
+      ["sessions", "number"], ["activeDays", "number"], ["activeAverage", "number"], ["obligations", "number"],
+      ["minutes", "bars"], ["plannedTime", "bars"], ["priorityMinutes", "bars"], ["minutes", "rank", "activity", null, "Рейтинг занятий"],
+      ["minutes", "ring", "category", null, "Время по категориям"], ["minutes", "rank", "day", null, "Самые насыщенные дни"],
+    ] },
+    "inbox-report": { title: "Корзина и записи", cards: [
+      ["captured", "bars"], ["moved", "bars"], ["discarded", "bars"], ["inboxDestination", "bars", "activity"],
+      ["notesCreated", "bars"], ["editedNotes", "bars"], ["built", "bars"], ["completed", "bars"],
+    ] },
+    "study-report": { title: "Учёба и дневник", cards: [
+      ["diaryDays", "number"], ["graded", "number"], ["remembered", "number"], ["reviewSessions", "number"],
+      ["answers", "bars"], ["study", "bars"], ["studyDiary", "bars"], ["studyAverage", "bars", "weekday", "avg", "Среднее время учёбы по дням недели"],
+      ["diaryMinutes", "table", "activity"], ["diaryMarks", "table", "activity"],
+    ] },
+  };
+  const reportCards = id => (reportPanels[id]?.cards || []).map(([metric, chart, group = "day", op, title], order) => ({
+    id: `report-${order}`, metric, chart, group, title: title || M.measures[metric].title,
+    size: chart === "number" ? "small" : "wide", ...(op ? { op } : {}), order,
+  }));
   const legacyDefaults = [defaults[0], defaults[2],
     { ...defaults[4], chart: "bars", size: "wide", trend: "avg7" }, { ...defaults[3], chart: "bars" }];
   const periods = { day: "День", week: "Неделя", recent: "14 дней", month: "Месяц", quarter: "Квартал", year: "Год", custom: "Диапазон" };
@@ -61,6 +81,9 @@
       return row?.v === 1 && validId(id) && typeof row.title === "string" ? { ...row, id } : null;
     }).filter(Boolean).slice(0, 20);
     if (!panels.some(row => row.id === "main")) panels.unshift(defaultPanel);
+    for (const [id, { title }] of Object.entries(reportPanels)) {
+      if (!panels.some(row => row.id === id)) panels.push({ ...defaultPanel, id, title });
+    }
     panels.sort((a, b) => a.id === "main" ? -1 : b.id === "main" ? 1 : a.title.localeCompare(b.title, "ru"));
     if (!panels.some(row => row.id === panelId)) panelId = "main";
     const dir = cardPrefix + panelId + "/";
@@ -68,11 +91,15 @@
     const entries = new Map();
     newDefaults = panelId === "main" && (!data.length || panel().layout === 2);
     if (panelId === "main") for (const [order, card] of (newDefaults ? defaults : legacyDefaults).entries()) entries.set(card.id, baseCard({ ...card, order }));
+    for (const card of reportCards(panelId)) entries.set(card.id, baseCard(card));
     for (const path of data) {
       const row = hub.data.peek(path), id = path.slice(dir.length);
       if (row?.v !== 1 || !validId(id)) continue;
       if (row.deleted) entries.delete(id);
-      else if (own(M.measures, row.metric) || row.metric === "formula" || /^ext_[a-f0-9]+_[a-z0-9_]+$/.test(row.metric)) entries.set(id, baseCard({ ...row, id }));
+      else if (own(M.measures, row.metric) || row.metric === "formula" || /^ext_[a-f0-9]+_[a-z0-9_]+$/.test(row.metric)) {
+        const chart = panelId === "main" && id === "time-series" && row.title === "Динамика времени" && row.chart === "stacked" ? "bars" : row.chart;
+        entries.set(id, baseCard({ ...row, id, chart }));
+      }
     }
     cards = [...entries.values()].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id)).slice(0, 30);
   }
@@ -110,7 +137,8 @@
       const themed = paint.getPropertyValue(C.colors[index % C.colors.length]).trim();
       return [[name, /^#[\da-f]{6}$/i.test(color || "") ? color : themed || paint.color]];
     }));
-    return { report, records, categories, categoryColors, categoryFor: name => categoryFor(activityName(name)) };
+    const priorityCategories = new Set([...categories.keys()].filter(id => hub.data.peek(`category-display/${id}`)?.priority === true));
+    return { report, records, categories, categoryColors, priorityCategories, categoryFor: name => categoryFor(activityName(name)) };
   }
 
   async function runCard(card, config = panel()) {
@@ -321,7 +349,7 @@
       `<form class="dashboard-editor">${field("title", "Название панели", original?.title, "text", 'maxlength="80" required')}
       ${timeRange(current)}${select("compare", "Сравнение", { off: "Выключено", previous: "Предыдущий равный период", custom: "Свой диапазон" }, current.compare)}
       <div data-custom-compare>${field("compareFrom", "Начало периода сравнения", current.compareFrom, "date")}</div>
-      ${errorOutput}<div class="hub-btn-row">${save}${dismiss}${original && original.id !== "main" ? button("delete-panel", "Удалить панель", "hub-btn--quiet") : ""}</div></form>`);
+      ${errorOutput}<div class="hub-btn-row">${save}${dismiss}${original && original.id !== "main" && !own(reportPanels, original.id) ? button("delete-panel", "Удалить панель", "hub-btn--quiet") : ""}</div></form>`);
     const form = el.querySelector("form");
     updatePeriodFields(form);
     form.onchange = () => updatePeriodFields(form);
@@ -398,20 +426,16 @@
       !["heat", "histogram", "box", "stacked", "percent", "ring", "rank"].includes(id)
       || time && ["ring", "rank", "heat", "stacked", "percent"].includes(id) || chronos && ["histogram", "box"].includes(id)));
     const timeCharts = { day: "По дням", week: "По неделям", month: "По месяцам", weekday: "По дням недели" };
-    const labels = chronos ? { category: "По категориям", activity: "По занятиям" }
+    const labels = chronos && !["activeDays", "activeAverage"].includes(card.metric) ? { category: "По категориям", activity: "По занятиям" }
       : ["inboxDestination", "diaryMinutes", "diaryMarks"].includes(card.metric) ? { activity: "По названию" } : {};
     const automatic = ["heat", "histogram", "box", "stacked", "percent", "calendar"].includes(card.chart);
-    const groups = automatic ? { day: "По дням" } : ["ring", "rank"].includes(card.chart) ? labels : { ...timeCharts, ...labels };
+    const groups = automatic ? { day: "По дням" } : card.chart === "ring" ? labels : { ...timeCharts, ...labels };
     return { chartOptions, chronos, formula, op: automatic || metric?.ratio || formula ? { sum: "По показателю" } : M.operations, groups };
   }
 
   function openLibrary() {
-    const presets = [defaults[4], defaults[5], { title: "Время по занятиям", metric: "minutes", chart: "rank", group: "activity" },
-      { title: "Среднее время учёбы по дням недели", metric: "studyDiary", chart: "bars", group: "weekday", op: "avg" },
-      { title: "Учёба по дням", metric: "studyDiary", chart: "bars", group: "day" },
-      { title: M.measures.inboxDestination.title, metric: "inboxDestination", chart: "bars", group: "activity" },
-      ...["notesCreated", "captured", "moved", "discarded", "completed", "answers", "diaryMinutes", "diaryMarks", "goalRate"].map(metric =>
-        ({ metric, title: M.measures[metric].title, chart: "bars" }))];
+    const presets = [defaults[4], defaults[5], ...Object.keys(reportPanels).flatMap(reportCards),
+      { metric: "goalRate", title: M.measures.goalRate.title, chart: "bars" }];
     const el = dialog("Библиотека карточек", `<ul class="dashboard-library hub-list">${presets.map((card, i) =>
       `<li><button type="button" class="hub-btn" data-preset="${i}">${esc(card.title)}</button></li>`).join("")}</ul>
       <div class="hub-btn-row">${button("history", "История учёта", "hub-btn--quiet")}${dismiss}</div>`);
@@ -468,7 +492,7 @@
       const available = optionsFor(draft);
       if (!own(available.chartOptions, draft.chart) || !own(available.groups, draft.group)) throw Error("Выберите совместимые параметры карточки");
       if (!available.chronos) { draft.category = ""; draft.activity = ""; draft.utc = false; }
-      if ((draft.chart === "ring" || draft.chart === "rank") && !["category", "activity", "genre"].includes(draft.group)) draft.group = "category";
+      if (draft.chart === "ring" && !["category", "activity", "genre"].includes(draft.group)) draft.group = "category";
       if (draft.trend !== "off" && (draft.group !== "day" || !["line", "bars"].includes(draft.chart))) draft.trend = "off";
       if (available.formula) M.parseFormula(draft.formula);
       return draft;

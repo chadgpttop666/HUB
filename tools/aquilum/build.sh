@@ -13,7 +13,7 @@ app="$checkout/aquilum-app"
 git -C "$checkout" submodule update --init --depth 1 aquilum-app/vendor/foliate-js
 stage="$(mktemp -d "$app/.hub-knowledge.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
-cp "$root/tools/aquilum/"{index.html,main.js,app.css,graph-gateway.js,note-history.js,aquilum-events.js,vite.config.mjs,attachments.js,folders.js,vaults.js,context-menu.js,reader.js,dataview-gateway.js,image-controls.js,pdf-reader.js,xlsx.js,excel-view.js} "$stage/"
+cp "$root/tools/aquilum/"{index.html,main.js,app.css,graph-gateway.js,note-history.js,aquilum-events.js,vite.config.mjs,attachments.js,folders.js,vaults.js,context-menu.js,reader.js,dataview-gateway.js,image-controls.js,pdf-reader.js,xlsx.js,excel-view.js,markdown-tools.js,books-reader.js,document-reader.css} "$stage/"
 mkdir "$stage/node_modules"
 for package in pdfjs-dist fflate; do
   if [[ ! -d "$root/node_modules/$package" ]]; then
@@ -32,8 +32,14 @@ const binary = readFileSync(stage + "/dataview/target/wasm32-unknown-unknown/rel
 writeFileSync(stage + "/dataview-binary.js", `export default ${JSON.stringify(binary.toString("base64"))};\n`);
 JS
 "$app/node_modules/.bin/vite" build --config "$stage/vite.config.mjs"
+"$app/node_modules/.bin/vite" build --config "$stage/vite.config.mjs" --mode books-reader
 target="$root/apps/knowledge"
 rm -rf "$target/assets"
 cp -R "$stage/dist/." "$target/"
 cp "$checkout/LICENSE" "$target/LICENSE.md"
 cp "$app/vendor/foliate-js/LICENSE" "$target/FOLIATE-LICENSE.txt"
+book_reader="$root/apps/books/reader"
+rm -rf "$book_reader"
+mkdir -p "$book_reader"
+cp -R "$stage/reader-dist/." "$book_reader/"
+cp "$app/vendor/foliate-js/LICENSE" "$book_reader/FOLIATE-LICENSE.txt"

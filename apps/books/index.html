@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ru"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Книги</title><link rel="stylesheet" href="books.css">
+<title>Книги</title><link rel="stylesheet" href="books.css"><link rel="stylesheet" href="reader/reader.css">
 </head><body>
 <main class="books-page">
   <header class="books-header">
@@ -23,6 +23,23 @@
   <p id="books-status" class="hub-hint" role="status"></p>
 </main>
 <dialog id="book-dialog" class="hub-dialog book-dialog" aria-label="Данные книги"></dialog>
+<dialog id="book-pdf" class="hub-dialog" aria-labelledby="book-pdf-title">
+  <header><h2 class="hub-section-title" id="book-pdf-title"></h2>
+    <form method="dialog"><button class="hub-btn hub-btn--sm hub-btn--quiet">Закрыть книгу</button></form></header>
+  <div data-book-pdf></div>
+</dialog>
+<dialog id="book-reader" class="hub-dialog" aria-labelledby="reader-title">
+  <header><h2 class="hub-section-title" id="reader-title">Читалка</h2>
+    <button class="hub-btn hub-btn--sm hub-btn--quiet" id="reader-close" type="button">Закрыть книгу</button></header>
+  <article id="reader-text" tabindex="0" aria-label="Текст книги"></article>
+  <footer class="reader-controls">
+    <button id="reader-prev" class="hub-btn hub-btn--sm" type="button" aria-label="Предыдущий раздел"><i data-icon="arrow-left"></i></button>
+    <output id="reader-location" aria-live="polite"></output>
+    <button id="reader-next" class="hub-btn hub-btn--sm" type="button" aria-label="Следующий раздел"><i data-icon="arrow-right"></i></button>
+    <label>Размер текста <input id="reader-font" type="range" min="14" max="30" value="18"></label>
+    <button id="reader-quote" class="hub-btn hub-btn--sm" type="button">Сохранить цитату</button>
+  </footer>
+</dialog>
 <dialog id="book-share" class="hub-dialog book-dialog book-share" aria-labelledby="book-share-title"></dialog>
 <script src="model.js"></script><script src="publication.js"></script><script src="books.js"></script>
 </body></html>

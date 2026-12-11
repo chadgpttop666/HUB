@@ -14,6 +14,7 @@ const trashList = { title: "Мусор", description: "Здесь можно в�
 const sectionIcons = { folder: "Папка", clock: "Часы", leaf: "Лист", lightbulb: "Идея", "book-open": "Книга", tag: "Метка" };
 const sectionColors = { neutral: "Обычный", accent: "Янтарный", warning: "Жёлтый", info: "Голубой", danger: "Коралловый" };
 const sortOptions = { default: "По умолчанию", manual: "Вручную", recent: "Сначала новые", oldest: "Сначала старые", alphabet: "По алфавиту" };
+const sortIcons = { default: "list-todo", manual: "ellipsis-vertical", recent: "arrow-down", oldest: "arrow-up", alphabet: "type" };
 const records = new Map(), orders = new Map(), imports = new Map(), checked = new Set();
 const prefix = "records/", orderPrefix = "orders/", organizationKey = "organization", preferenceKey = "view-preferences";
 const date = new Intl.DateTimeFormat("ru", { dateStyle: "medium", timeStyle: "short" });
@@ -312,7 +313,7 @@ function overviewHTML(sections, groups, words) {
     const preview = [...matching].sort((a, b) => before(a.created, b.created)).slice(0, 3);
     const unassigned = section.id === "unassigned", name = sectionName(section.id);
     const more = matching.length - preview.length;
-    return `<article class="lists-overview-card" data-card-section="${esc(section.id)}">
+    return `<article class="lists-overview-card" data-card-section="${esc(section.id)}" data-drop-section="${esc(section.id)}"${unassigned ? "" : ' data-drag-section title="Перетащите подраздел"'}>
       <button class="lists-card-link" type="button" data-section="${esc(section.id)}" aria-label="Открыть подраздел «${esc(name)}»">
         <span class="lists-card-title">${sectionIcon(section)}<strong>${esc(name)}</strong><span class="lists-section-count">${all.length}</span></span>
         ${words.length ? `<span class="hub-muted lists-count">Найдено ${matching.length} из ${all.length}</span>` : ""}
@@ -383,6 +384,7 @@ function render() {
   $("add").hidden = !canAdd;
   $("first-section").hidden = !canAdd || !!sections.length;
   $("list-menu").hidden = !loaded || searching || isTrash();
+  $("import-list").hidden = $("list-menu").hidden;
   $("modes").hidden = !loaded || searching || !sections.length;
   for (const button of $("modes").children) button.setAttribute("aria-pressed", String(button.dataset.mode === mode()));
   $("local-search-box").hidden = searching || isTrash() || !localSearchOpen;
@@ -401,6 +403,8 @@ function render() {
   $("section-nav").innerHTML = $("sidebar").hidden ? "" : sectionNav(sections, groups, listEntries.length, localMatches, localWords);
 
   $("content-header").hidden = !loaded || searching;
+  $("manual-order").hidden = isTrash() || choosing || byMonth;
+  $("manual-order").setAttribute("aria-pressed", String(sortingFor(selected) === "manual"));
   $("content-title").textContent = sections.length ? `${sectionName(section)} · ${localWords.length ? `найдено ${rows.length} из ${unfiltered.length}` : unfiltered.length}`
     : localWords.length ? `Найдено ${rows.length} из ${unfiltered.length}` : "";
   $("content-title").hidden = !$("content-title").textContent;
@@ -1023,20 +1027,17 @@ function openMenu(button) {
       actions.push(["Выбрать записи", startChoosing, "list-checks"]);
     }
     const list = selected, section = mode() === "overview" ? "all" : selection(), scope = section === "all" ? "список" : "подраздел";
-    actions.push([`Выгрузить ${scope}`, () => confirmAction(`Выгрузить ${scope} в текстовый файл?`,
-      "Текст записей и имена вложений будут сохранены без шифрования.", "Выгрузить", () => exportListText(list, section)), "download"]);
+    actions.push([`Выгрузить ${scope} в TXT`, () => void run(() => exportListText(list, section)), "file-text"]);
     actions.push(["Сохранить копию с вложениями", () => confirmAction(section === "all" ? "Сохранить копию списка?" : "Сохранить копию подраздела?",
       "Записи и вложения будут сохранены без шифрования. Копию можно загрузить обратно в Хаб.",
       "Сохранить", () => exportListArchive(list, section)), "archive"]);
-    actions.push(["Загрузить из файла", () => $("list-archive").click(), "upload"]);
+    actions.push(["Импортировать TXT, Markdown или копию", () => $("list-archive").click(), "upload"]);
   }
   if (type === "sort") {
-    const options = isTrash() ? Object.entries(sortOptions).filter(([id]) => id !== "manual") : Object.entries(sortOptions);
-    for (const [id, label] of options) actions.push([label, () => {
-      remember({ sort: id });
-      limit = pageSize;
-      render();
-    }, id === sortingFor(selected) ? "check" : "", id === sortingFor(selected)]);
+    for (const [id, label] of Object.entries(sortOptions)) {
+      if (id === "manual" && isTrash()) continue;
+      actions.push([label, () => { remember({ sort: id }); resetRows(); render(); }, sortIcons[id], id === sortingFor(selected)]);
+    }
   }
   if (type === "section") {
     const section = findSection(selected, button.closest("[data-drop-section]")?.dataset.dropSection ||
@@ -1070,25 +1071,6 @@ function openMenu(button) {
   showMenu(button, actions);
 }
 
-function exportRecordText(entry) {
-  const project = entry.list === "projects" || entry.completedFrom?.list === "projects";
-  const lines = [`• ${titleOf(entry) || "Запись"}`];
-  const fields = [
-    ["От кого ждём", entry.who], ["Результат", entry.outcome], ["Первый шаг", project ? "" : entry.nextStep],
-    ["Декомпозиция", entry.decomposition], ["Критерий завершения", entry.completionCriteria],
-    ["С кем обсудить", entry.discussionNotes], ["Метки", entry.tags?.join(", ")],
-    ["Создано", localTime(entry.created)], ["Завершено", localTime(entry.completedAt)],
-  ];
-  for (const [label, value] of fields) if (value) lines.push(`  ${label}: ${value}`);
-  if (project) {
-    for (const step of projects.stepsOf(entry)) {
-      if (step.text.trim()) lines.push(`  [${step.completed ? "x" : " "}] ${step.text}`);
-    }
-  }
-  for (const file of entry.attachments || []) lines.push(`  Вложение: ${file.name}`);
-  return lines.join("\n");
-}
-
 function exportScope(list, sectionId) {
   const sections = sectionsFor(list);
   const entries = orderedCollection(list);
@@ -1106,25 +1088,10 @@ function exportScope(list, sectionId) {
 const exportName = (title, extension) => `Хаб-${title.replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, "-").slice(0, 170)}.${extension}`;
 
 async function exportListText(list, sectionId) {
-  const { title, entries, sections: scoped } = exportScope(list, sectionId);
-  const sections = sectionId === "all" ? scoped : [];
-  const groups = new Map(sections.map(section => [section.id, []]));
-  const unassigned = [];
-  for (const entry of entries) {
-    (groups.get(entry.sectionId) ?? unassigned).push(exportRecordText(entry));
-  }
-  const blocks = [title];
-  for (const section of sections) {
-    blocks.push(`${section.name}\n\n${groups.get(section.id).join("\n\n") || "Нет записей"}`);
-  }
-  if (unassigned.length) {
-    if (sections.length) blocks.push("Без подраздела");
-    blocks.push(...unassigned);
-  }
-  if (blocks.length === 1) blocks.push("Нет записей");
-  // The BOM lets editors that default to a Windows code page recognize UTF-8.
-  const text = `\uFEFF${blocks.join("\n\n")}\n`.replace(/\r\n?|\n/g, "\r\n");
-  await hub.files.save(exportName(title, "txt"), new Blob([text], { type: "text/plain;charset=utf-8" }));
+  const { title, entries } = exportScope(list, sectionId);
+  const text = entries.map(titleOf).filter(Boolean).join("\n\n").replace(/\r\n?|\n/g, "\r\n");
+  if (!text) throw Error("Нет записей для выгрузки");
+  await hub.files.save(exportName(title, "txt"), new Blob([`\uFEFF${text}\r\n`], { type: "text/plain;charset=utf-8" }));
 }
 
 async function exportListArchive(list, sectionId) {
@@ -1166,6 +1133,27 @@ function importRecord(entry, list) {
 }
 
 async function importList(file) {
+  if (/\.(txt|md|markdown)$/i.test(file.name)) {
+    if (isTrash()) throw Error("Откройте список, в который хотите добавить записи");
+    const list = selected, sectionId = mode() === "overview" ? null : validSection(list, selection());
+    const rows = await HubListArchive.readText(file);
+    if (!rows.length) throw Error("В файле нет записей");
+    if (rows.length > 5000) throw Error("Импортируйте до 5000 записей за раз");
+    let count = 0;
+    const stamp = Date.now(), oldestFirst = sortingFor(list) === "oldest";
+    try {
+      for (const text of rows) {
+        const created = new Date(stamp - (oldestFirst ? rows.length - 1 - count : count)).toISOString();
+        const record = { id: newId(), list, sectionId, text, tags: [], created,
+          ...(list === "done" ? { completedAt: created } : {}) };
+        await hub.data.set(prefix + record.id, record);
+        records.set(record.id, record);
+        count++;
+      }
+    } finally { render(); }
+    H.toast(`Загружено ${recordCount(count)}`, { icon: "check" });
+    return;
+  }
   const archive = await HubListArchive.read(file);
   const { list } = archive;
   const invalid = () => new Error("Повреждён файл списка Хаба");
@@ -1302,6 +1290,19 @@ const actions = {
   "close-local-search": () => { localSearch.value = ""; localSearchOpen = false; render(); $("list-menu").focus(); },
   "select-records": startChoosing,
   "cancel-selection": () => { stopChoosing(); render(); $("list-menu").focus(); },
+  "import-list": () => $("list-archive").click(),
+  "manual-order": () => void run(async () => {
+    const manual = sortingFor(selected) === "manual";
+    if (!manual) {
+      const list = selected, order = orderedCollection(list).map(entry => entry.id);
+      await hub.data.set(orderPrefix + list, order);
+      orders.set(list, order);
+    }
+    remember({ sort: manual ? "default" : "manual" });
+    resetRows();
+    render();
+    if (!manual) H.toast("Перетащите записи за ручку слева", { icon: "ellipsis-vertical" });
+  }, $("manual-order")),
   "move-selected": () => openMove([...checked]),
   retry: () => { if (isTrash()) void refreshTrash(); else void load(); },
   more: () => {

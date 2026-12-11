@@ -2,7 +2,7 @@ import { defineConfig } from "vite";
 import preact from "@preact/preset-vite";
 import { fileURLToPath } from "node:url";
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   root: fileURLToPath(new URL(".", import.meta.url)),
   base: "./",
   publicDir: false,
@@ -37,5 +37,15 @@ export default defineConfig({
       },
     },
   ],
-  build: { modulePreload: false },
-});
+  build: { modulePreload: false, ...(mode === "books-reader" ? {
+    outDir: "reader-dist",
+    rollupOptions: {
+      input: fileURLToPath(new URL("./books-reader.js", import.meta.url)),
+      preserveEntrySignatures: "strict",
+      output: {
+        entryFileNames: "reader.js",
+        assetFileNames: asset => asset.names.some(name => name.endsWith(".css")) ? "reader.css" : "assets/[name]-[hash][extname]",
+      },
+    },
+  } : {}) },
+}));

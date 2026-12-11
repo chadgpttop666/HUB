@@ -363,8 +363,8 @@ function reorderChildren(container, elements, order) {
 function moveApp(id, d) {
   const ids = appsInOrder().map(a => a.id);
   const i = ids.indexOf(id), j = i + d;
-  if (i < 0 || j < 0 || j >= ids.length) return;
-  [ids[i], ids[j]] = [ids[j], ids[i]];
+  if (i < 0 || j < 0 || j >= ids.length || i === j) return;
+  ids.splice(j, 0, ids.splice(i, 1)[0]);
   state.setSetting("appOrder", ids);
   renderRail();
   if (view.name === "settings") renderSettings();
@@ -1080,8 +1080,9 @@ function renderSettings() {
     <div id="settings-sync"></div>
     <section class="shell-section"><h2 class="hub-section-title">Приложения</h2>
       ${aiGuide("app")}
-      <ul class="hub-list hub-list--divided hub-glass" style="padding:var(--space-1) var(--space-2)">${apps.map((a, i) => `
-        <li><div class="hub-row">
+      <ul class="hub-list hub-list--divided hub-glass" id="settings-app-order" style="padding:var(--space-1) var(--space-2)">${apps.map((a, i) => `
+        <li data-settings-app="${esc(a.id)}"><div class="hub-row">
+          ${platform !== "phone" ? `<span class="shell-app-grip" draggable="true" aria-hidden="true" title="Перетащите приложение">${iconHTML("ellipsis-vertical")}</span>` : ""}
           <span class="hub-row__lead">${iconHTML(a.manifest.icon)}</span>
           <button class="hub-row__body shell-row-open" type="button" data-open="${esc(a.id)}"><span class="hub-row__title">${esc(a.manifest.name || a.id)}</span>
             <span class="hub-row__meta">${esc([a.manifest.version ? `версия ${a.manifest.version}` : "", { user: "из папки приложений", installed: "установлено" }[a.source] || "встроено",
@@ -1127,6 +1128,36 @@ function renderSettings() {
     if (button) editShortcut(button.dataset.shortcut, saveShortcut);
   });
   H.icons(el);
+  const appOrder = $("#settings-app-order");
+  let draggedApp, dropApp;
+  const clearDrop = () => { dropApp?.removeAttribute("data-app-drop"); dropApp = null; };
+  appOrder.ondragstart = event => {
+    if (!event.target.closest(".shell-app-grip")) return;
+    draggedApp = event.target.closest("[data-settings-app]").dataset.settingsApp;
+    event.dataTransfer.setData("text/plain", draggedApp);
+    event.dataTransfer.effectAllowed = "move";
+  };
+  appOrder.ondragover = event => {
+    if (!draggedApp) return;
+    const row = event.target.closest("[data-settings-app]");
+    if (row && row === dropApp) { event.preventDefault(); event.dataTransfer.dropEffect = "move"; return; }
+    clearDrop();
+    if (!row || row.dataset.settingsApp === draggedApp) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    dropApp = row;
+    row.setAttribute("data-app-drop", "");
+  };
+  appOrder.ondrop = event => {
+    if (!draggedApp || !dropApp) return;
+    event.preventDefault();
+    const ids = appsInOrder().map(app => app.id);
+    const offset = ids.indexOf(dropApp.dataset.settingsApp) - ids.indexOf(draggedApp);
+    clearDrop();
+    moveApp(draggedApp, offset);
+    draggedApp = null;
+  };
+  appOrder.ondragend = () => { draggedApp = null; clearDrop(); };
   $("#settings-celebrations").onchange = event => state.setSetting("celebrations", event.target.checked);
   $("#theme-schedule").onsubmit = event => {
     event.preventDefault();

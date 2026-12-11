@@ -31,8 +31,10 @@ import { dataviewTheme } from "../src/components/Editor/extensions/dataview";
 import { findDataviewBlocks } from "../src/components/Editor/extensions/dataview/constructs";
 import { evaluateDataviewQuery } from "../src/components/Editor/extensions/dataview/run";
 import { dataviewDataReady } from "../src/components/Editor/extensions/dataview/prefetch";
+import { markdownEditing, wireMarkdownHelp } from "./markdown-tools.js";
 import "../src/styles/index.css";
 import "./app.css";
+import "./document-reader.css";
 
 const { hub, HubUI } = window;
 const element = id => document.getElementById(id);
@@ -606,7 +608,7 @@ function openNote(id, { external = false, replace = false } = {}) {
             return true;
           },
         })),
-        bodySetup, editorMarkdownSupport, syntaxHighlighting(markdownStyles), tablesExtension, frontmatterBlock,
+        bodySetup, editorMarkdownSupport, markdownEditing, syntaxHighlighting(markdownStyles), tablesExtension, frontmatterBlock,
         excelBlocks(file => file?.noteId === id ? file : undefined),
         aquilumEditorTheme, dataviewTheme, imageFocusExtension, imageEmbedTheme, EditorView.lineWrapping,
         livePreviewExtension({
@@ -826,15 +828,21 @@ async function importNotes() {
   const imported = await Promise.all(files.map(async file => ({
     id: crypto.randomUUID(),
     title: file.name.replace(/\.(?:md|markdown|txt)$/i, "").slice(0, title.maxLength),
-    body: await file.text(),
+    body: (await file.text()).replace(/^\uFEFF/, ""),
     folderId,
     vaultId,
+    createdAt: Date.now(),
   })));
   for (const note of imported) {
-    drafts.set(note.id, note);
-    scheduleSave(note.id);
+    const saved = { ...note, updatedAt: note.createdAt };
+    await hub.data.set(prefix + saved.id, saved);
+    notes.set(saved.id, saved);
   }
-  if (imported.length && currentVault() === vaultId) openNote(imported[0].id);
+  if (imported.length) {
+    renderNoteIndex();
+    if (currentVault() === vaultId) openNote(imported[0].id);
+    HubUI.toast(`Импортировано ${HubUI.plural(imported.length, ["заметка", "заметки", "заметок"])}`, { icon: "check" });
+  }
 }
 
 async function importDirectory(input) {
@@ -903,7 +911,7 @@ function noteActions(note) {
       openNote(note.id);
       if (activeId === note.id) return showHistory();
     }],
-    ["Скачать Markdown", "download", () => exportNote(note)],
+    ["Выгрузить Markdown (.md)", "download", () => exportNote(note)],
     ["Вложения заметки", "paperclip", () => showNoteAttachments(note.id)],
     ["Вставить таблицу Excel", "file-text", async () => {
       openNote(note.id);
@@ -941,6 +949,7 @@ function openWorkspaceMenu(event, anchor = element("tree-tools")) {
     null,
     ["Импорт Markdown", "upload", importNotes],
     ["Импорт папки Markdown", "folder", () => element("vault-import").click()],
+    ["Справка по Markdown", "keyboard", () => element("markdown-help").showModal()],
     ["Папки для новых заметок", "folder", openLocations],
     ["Переименовать хранилище", "pencil", () => showVaultDialog("rename")],
     ["Удалить хранилище", "trash-2", deleteVault, true],
@@ -1091,23 +1100,28 @@ async function renderLibrary() {
   const list = element("books");
   list.replaceChildren(...books.map(file => {
     const item = document.createElement("li");
-    item.append(attachmentButton(file));
+    const send = document.createElement("button");
+    send.type = "button";
+    send.className = "hub-btn hub-btn--sm hub-btn--quiet";
+    send.textContent = "В Корзину для «Книг»";
+    send.onclick = async () => {
+      send.disabled = true;
+      try {
+        await hub.inbox.add(file.name, { files: [await readAttachment(file)] });
+        HubUI.toast("Файл в Корзине. Выберите «Материал для книги».", { icon: "check" });
+      } catch (issue) { showError(issue); }
+      finally { send.disabled = false; }
+    };
+    item.append(attachmentButton(file), send);
     return item;
   }));
   if (!books.length) list.textContent = "Прикрепи книгу EPUB, FB2, MOBI или AZW3 к заметке.";
 }
 
-function exportNote(note = activeNote()) {
+async function exportNote(note = activeNote()) {
   if (!note) return;
-  const file = new Blob([note.body], { type: "text/markdown;charset=utf-8" });
-  const url = URL.createObjectURL(file);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = (note.title.trim().replace(/[\\/:*?"<>|]+/g, "–") || "Без названия") + ".md";
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const name = (note.title.trim().replace(/[\\/:*?"<>|]+/g, "–") || "Без названия") + ".md";
+  await hub.files.save(name, new Blob([note.body], { type: "text/markdown;charset=utf-8" }));
 }
 
 async function showHistory() {
@@ -1179,6 +1193,15 @@ async function start() {
     if (view === editor) editor.dispatch({ effects: dataviewDataReady.of(null) });
   });
   element("new-note").addEventListener("click", () => makeNote());
+  element("import-markdown").onclick = () => void importNotes().catch(showError);
+  element("export-markdown").onclick = () => void exportNote().catch(showError);
+  const markdownHelp = element("markdown-help");
+  for (const id of ["open-markdown-help", "mobile-markdown-help"]) element(id).onclick = () => markdownHelp.showModal();
+  wireMarkdownHelp(markdownHelp, sample => {
+    if (!view) { makeNote("", sample); return; }
+    view.dispatch(view.state.replaceSelection(sample));
+    view.focus();
+  });
   element("example").addEventListener("click", () => makeNote("Пример справки", demoBody));
   element("template-note").addEventListener("click", () => makeNote("", applyPlaceholders(noteStarterTemplate, new Date())));
   element("tab-new").onclick = () => makeNote();
@@ -1238,6 +1261,7 @@ async function start() {
     library.showModal();
     void renderLibrary().catch(showError);
   });
+  element("open-books-app").onclick = () => void hub.apps.open("books").catch(showError);
   element("history-close").addEventListener("click", () => historyDialog.close());
   element("search").addEventListener("input", renderLists);
   graphButton.addEventListener("click", () => showGraph(graphPanel.hidden));

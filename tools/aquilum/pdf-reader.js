@@ -11,7 +11,7 @@ let engine;
 const control = (name, label, icon) => '<button class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" type="button" data-pdf-command="' +
   name + '" aria-label="' + label + '" title="' + label + '">' + HubUI.icon(icon) + '</button>';
 
-export function openPdf(record, container) {
+export function openPdf(record, container, read = readAttachment) {
   const panel = document.createElement("section");
   panel.className = "knowledge-pdf";
   panel.setAttribute("role", "region");
@@ -37,7 +37,7 @@ export function openPdf(record, container) {
   container.replaceChildren(panel);
 
   const get = selector => panel.querySelector(selector);
-  const positionKey = "device/pdf-position/" + record.base.split("/").at(-1);
+  const positionKey = record.positionKey || "device/pdf-position/" + record.base.split("/").at(-1);
   const view = get(".pdf-scroll"), pages = get(".pdf-pages"), status = get(".pdf-status");
   const toolbar = get(".pdf-toolbar"), scale = get(".pdf-scale"), number = get(".pdf-number input");
   const navigation = get(".pdf-navigation"), search = get(".pdf-search"), counter = search.querySelector("output");
@@ -338,7 +338,7 @@ export function openPdf(record, container) {
   void (async () => {
     try {
       if (record.size > maxBytes) throw Error("Встроенный просмотрщик открывает PDF до 32 МБ");
-      file = await readAttachment(record);
+      file = await read(record);
       if (closed) return;
       if (!(await file.slice(0, 1024).text()).includes("%PDF-")) throw Error("Файл не является PDF");
       engine ||= import("pdfjs-dist/legacy/build/pdf.mjs");

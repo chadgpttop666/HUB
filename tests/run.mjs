@@ -206,6 +206,19 @@ await test("корзина требует решения для записи и�
     await box.getByRole("button", { name: "Нет, в мусор" }).click();
     await box.getByText("Перемещено в мусор", { exact: true }).waitFor();
     assert(await box.evaluate(async () => (await window.__hubShell.core.get("hub", "inbox/review")).trashedAt));
+    await box.evaluate(async () => {
+      const { state, core, go } = window.__hubShell;
+      await core.set("hub", "inbox/pure-text", {
+        id: "pure-text", text: "<b>Просто текст</b>", created: new Date().toISOString(), tags: [],
+        createdWhileLocked: true,
+      });
+      await state.load();
+      go("triage");
+    });
+    await box.getByText("<b>Просто текст</b>", { exact: true }).waitFor();
+    await box.getByText("Куда перенести").waitFor();
+    assert(!(await box.getByText("Эта запись была добавлена без авторизации. Вы добавляли её?").isVisible()));
+
   } finally { await box.close(); }
 });
 
@@ -775,7 +788,7 @@ await test("своя тема из фото: основа и вуаль счит
   await waitFor(() => page.evaluate(() => window.__hubShell.state.themes.length === 0 && window.__hubShell.state.local.theme === "forest"), 4000, "тема удалена");
 });
 
-await test("имя в настройках и порядок приложений: ↑↓ меняют Alt+1…9", async () => {
+await test("имя и порядок приложений: перетаскивание и стрелки меняют Alt+1…9", async () => {
   await page.evaluate(() => window.__hubShell.go("settings"));
   await page.fill("#set-name", "Аня");
   await page.locator("#set-name").dispatchEvent("change");
@@ -784,8 +797,11 @@ await test("имя в настройках и порядок приложени�
   const before = await page.locator("#settings .hub-row__title").allInnerTexts();
   const cal = before.indexOf("Календарь");
   assert(cal > 0, `календарь не первый: ${before}`);
-  for (let i = cal; i > 0; i--) await page.click('[data-app-move="calendar"][data-d="-1"]');
+  const appRows = page.locator("#settings-app-order [data-settings-app]");
+  await appRows.filter({ hasText: "Календарь" }).locator(".shell-app-grip").dragTo(appRows.first());
   eq((await page.locator("#settings .hub-row__title").allInnerTexts())[0], "Календарь", "календарь — первым");
+  await page.click('[data-app-move="calendar"][data-d="1"]');
+  await page.click('[data-app-move="calendar"][data-d="-1"]');
   eq(await page.evaluate(() => [...document.querySelectorAll(".hub-rail__item[data-open]")].map(b => b.dataset.open)[0]), "calendar", "и в боковой панели");
   await page.keyboard.press("Alt+1");
   await waitFor(() => page.evaluate(() => document.querySelector("#appbar-title").textContent === "Календарь"), 4000, "Alt+1 — календарь");
@@ -1923,7 +1939,11 @@ await test("Статистика: дела, Корзина, автоматиче
     await overview.evaluate(() => window.__hubShell.openApp("statistics", { open: "overview" }, "app.open"));
     await stats.getByRole("heading", { name: "Приоритетные категории" }).waitFor();
     eq(await stats.locator("#priority-time").innerText(), "30 мин");
-    eq(await stats.locator("#priority-days .swatch").first().evaluate(swatch => swatch.style.getPropertyValue("--swatch")), "#a439c9");
+    eq(await stats.locator("#priority-days .chart-pair > span.actual").evaluateAll(bars =>
+      new Set(bars.map(bar => getComputedStyle(bar).backgroundColor)).size), 1);
+    await stats.getByRole("button", { name: "По категориям", exact: true }).click();
+    eq(await stats.locator("#category-chart li").filter({ hasText: "Самообучение" }).locator(".swatch")
+      .evaluate(swatch => swatch.style.getPropertyValue("--swatch")), "#a439c9");
     await overview.evaluate(async () => { await window.__hubShell.host.reload("chronos"); });
     await openCategories();
     eq(await categories.getByRole("combobox", { name: "Категория: Учусь" }).inputValue(), "blocks");
@@ -2461,22 +2481,18 @@ await test("9 списков: читаемый текст и восстанов�
     });
     const app = frame(origin);
     await app.getByRole("button", { name: /Когда-нибудь потом/ }).click();
-    await menu(app, "Выгрузить список");
     const [textDownload] = await Promise.all([
-      origin.waitForEvent("download"), app.locator("#confirm-action").click(),
+      origin.waitForEvent("download"), menu(app, "Выгрузить список в TXT"),
     ]);
     eq(textDownload.suggestedFilename(), "Хаб-Когда-нибудь потом.txt");
     const bytes = await readFile(await textDownload.path());
     eq(bytes.subarray(0, 3).toString("hex"), "efbbbf", "метка кодировки UTF-8");
     const exported = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    eq(exported, "Когда-нибудь потом\r\n\r\nСкоро станет актуальным\r\n\r\n" +
-      "• Разобрать идеи\r\nСравнить варианты ёлки 🌲\r\n  Метки: идеи\r\n  Вложение: Черновик.txt\r\n\r\n" +
-      "Без подраздела\r\n\r\n• Запись без подраздела\r\n");
+    eq(exported, "Разобрать идеи\r\nСравнить варианты ёлки 🌲\r\n\r\nЗапись без подраздела\r\n");
 
     await app.locator('[data-section="soon"]:visible').first().click();
-    await menu(app, "Выгрузить подраздел");
     const [sectionDownload] = await Promise.all([
-      origin.waitForEvent("download"), app.locator("#confirm-action").click(),
+      origin.waitForEvent("download"), menu(app, "Выгрузить подраздел в TXT"),
     ]);
     eq(sectionDownload.suggestedFilename(), "Хаб-Когда-нибудь потом — Скоро станет актуальным.txt");
     const sectionText = await readFile(await sectionDownload.path(), "utf8");
@@ -2501,10 +2517,10 @@ await test("9 списков: читаемый текст и восстанов�
     await setup(restored);
     await restored.evaluate(() => window.__hubShell.openApp("nine-lists"));
     const target = frame(restored);
-    await menu(target, "Загрузить из файла");
+    await menu(target, "Импортировать TXT, Markdown или копию");
     await target.locator("#list-archive").setInputFiles(backup);
     await target.locator('[data-month="2026-12"]').waitFor();
-    await menu(target, "Загрузить из файла");
+    await menu(target, "Импортировать TXT, Markdown или копию");
     await target.locator("#list-archive").setInputFiles(backup);
     await target.getByText("Записи из файла уже есть в Хабе", { exact: true }).waitFor();
     eq(await restored.evaluate(async () => Object.keys((await window.__hubShell.core.dump("nine-lists", "records")).json).length), 2);
@@ -2515,6 +2531,14 @@ await test("9 списков: читаемый текст и восстанов�
     });
     eq(attachment, "archive test");
     await target.locator('[data-month="2026-11"]').waitFor();
+    await target.getByRole("button", { name: /Когда-нибудь потом/ }).click();
+    await menu(target, "Импортировать TXT, Markdown или копию");
+    await target.locator("#list-archive").setInputFiles({ name: textDownload.suggestedFilename(), mimeType: "text/plain", buffer: bytes });
+    await target.getByRole("button", { name: "Запись без подраздела", exact: true }).waitFor();
+    await target.getByRole("button", { name: /Разобрать идеи/ }).waitFor();
+    await target.getByRole("button", { name: "Ручной порядок" }).click();
+    eq(await target.getByRole("button", { name: "Ручной порядок" }).getAttribute("aria-pressed"), "true");
+
   } finally { await Promise.all([origin.close(), restored.close()]); }
 });
 

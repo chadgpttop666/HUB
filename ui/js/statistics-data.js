@@ -103,8 +103,11 @@ export async function statisticsReport(first, after, builtIn, state) {
   const myDay = dayModel(day, plan, activity, statistics);
   const diary = buildDiary(dates, plan, statistics, activity);
   return { plans, reviews, ...diaryEntries(dates, plan), inbox,
-    studyDays: diary.days.map(row => ({ date: row.date, minutes: row.cells.some((cell, index) => diary.columns[index].type === "blocks" && cell.text !== "—")
-      ? row.study / 60000 : null })),
+    studyDays: diary.days.map(row => ({
+      date: row.date, minutes: row.cells.some((cell, index) => diary.columns[index].type === "blocks" && cell.text !== "—")
+        ? row.study / 60000 : null,
+      filled: row.cells.some(cell => cell.text !== "—"),
+    })),
     goals: dates.map(date => myDay.summary(date)),
     tasks: taskReport(dates, lists),
     books: bookReport(dates, books, activity),

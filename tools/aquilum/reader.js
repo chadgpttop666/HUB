@@ -97,7 +97,7 @@ async function showSection(current, index, ratio = 0) {
   }
 }
 
-export async function openReader(record, onQuote) {
+export async function openReader(record, onQuote, read = readAttachment) {
   if (panel.open) return;
   const current = { record, onQuote, render: 0, index: 0, ready: false };
   session = current;
@@ -107,7 +107,7 @@ export async function openReader(record, onQuote) {
   previous.disabled = next.disabled = quote.disabled = true;
   panel.showModal();
   try {
-    current.book = await openFile(await readAttachment(record));
+    current.book = await openFile(await read(record));
     if (session !== current) { current.book.destroy?.(); return; }
     const bookTitle = current.book.metadata?.title;
     if (typeof bookTitle === "string" && bookTitle.trim()) title.textContent = bookTitle;

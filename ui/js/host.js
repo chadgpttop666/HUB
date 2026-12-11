@@ -151,7 +151,7 @@ export class AppHost {
     f.patchId = 0;
     const boot = { appId: id, session, platform: document.documentElement.dataset.platform || "pc", data: dump.json, blobs: dump.blobs, theme: this.getTheme(), shortcuts: this.getShortcuts(), visible: this.active === id, statisticsScreen: f.statisticsScreen, metricWriter: app.manifest.permissions?.metrics === true };
     const network = (app.manifest.permissions && app.manifest.permissions.network) || [];
-    const csp = buildCsp(base, appBase, network, id === "knowledge" && app.source === "builtin");
+    const csp = buildCsp(base, appBase, network, ["knowledge", "books"].includes(id) && app.source === "builtin");
     const prelude =
       `<meta http-equiv="Content-Security-Policy" content="${escAttr(csp)}">` +
       `<base href="${escAttr(appBase)}">` +
@@ -870,7 +870,7 @@ export class AppHost {
             /[\\/:*?"<>|\x00-\x1f\x7f]/.test(name) || !(blob instanceof Blob)) throw new Error("Укажите файл и его имя");
           const openPdf = m.method === "files.openPdf";
           if (openPdf) {
-            if (id !== "knowledge" || this.apps.get(id)?.source !== "builtin" || !/\.pdf$/i.test(name) ||
+            if (!["knowledge", "books"].includes(id) || this.apps.get(id)?.source !== "builtin" || !/\.pdf$/i.test(name) ||
               blob.size > 32 * 1024 * 1024 || !(await blob.slice(0, 5).text()).startsWith("%PDF-")) throw new Error("Выберите файл PDF до 32 МБ");
             active();
           }

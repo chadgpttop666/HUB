@@ -17,6 +17,7 @@
   const operations = { sum: "Сумма", avg: "Среднее", median: "Медиана", min: "Минимум", max: "Максимум", count: "Количество" };
   const measures = {
     minutes: { source: "chronos", title: "Время занятий", unit: "time" },
+    priorityMinutes: { source: "chronos", title: "Время по приоритетным категориям", unit: "time" },
     sessions: { source: "chronos", title: "Сессии Хроноса", unit: "count" },
     duration: { source: "chronos", title: "Длительность завершённых сессий", unit: "time", default: "avg" },
     goalRate: { source: "my-day", title: "Выполнение целей", unit: "percent", ratio: true },
@@ -28,9 +29,12 @@
     steps: { source: "lists", title: "Завершено шагов проектов", unit: "count" },
     lead: { source: "lists", title: "Дни до выполнения", unit: "days", default: "median" },
     answers: { source: "review", title: "Ответы в Повторении", unit: "count" },
+    graded: { source: "review", title: "Оценённые ответы", unit: "count" },
+    reviewSessions: { source: "review", title: "Подходы в Повторении", unit: "count" },
     remembered: { source: "review", title: "Доля ответов «Помню»", unit: "percent", ratio: true },
     study: { source: "review", title: "Время повторения", unit: "time" },
     studyDiary: { source: "my-day", title: "Время учебных блоков", unit: "time" },
+    studyAverage: { source: "my-day", title: "Среднее время учёбы", unit: "time", default: "avg" },
     notes: { source: "knowledge", title: "Создано заметок", unit: "count" },
     notesCreated: { source: "knowledge", title: "Создано заметок в Хабе", unit: "count" },
     editedNotes: { source: "knowledge", title: "Последние изменения заметок", unit: "count" },
@@ -40,7 +44,11 @@
     inboxDestination: { source: "inbox", title: "Куда перенесены записи", unit: "count" },
     diaryMinutes: { source: "my-day", title: "Время в дневнике", unit: "time" },
     diaryMarks: { source: "my-day", title: "Отметки в дневнике", unit: "count" },
+    diaryDays: { source: "my-day", title: "Дни с записями в дневнике", unit: "count" },
     obligations: { source: "calendar", title: "Обязательства календаря", unit: "count" },
+    plannedTime: { source: "calendar", title: "Время по календарю", unit: "time" },
+    activeDays: { source: "chronos", title: "Дни с занятиями", unit: "count" },
+    activeAverage: { source: "chronos", title: "Среднее время в день с занятиями", unit: "time", default: "avg" },
     booksRead: { source: "books", title: "Прочитано книг", unit: "count" },
     readingTime: { source: "books", title: "Время чтения", unit: "time" },
     bookDifficulty: { source: "books", title: "Сложность прочитанных книг", unit: "number" },
@@ -122,6 +130,7 @@
     const rows = [], clipped = [];
     const select = data.records.filter(record => !card.activity || record.name === card.activity)
       .filter(record => !card.category || data.categoryFor(record.name) === card.category)
+      .filter(record => card.metric !== "priorityMinutes" || !data.priorityCategories?.size || data.priorityCategories.has(data.categoryFor(record.name)))
       .slice().sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
     const begin = startOf(span.first, card.utc), finish = startOf(span.after, card.utc);
     const byDate = card.utc ? ms => new Date(ms).toISOString().slice(0, 10) : ms => localDate(new Date(ms));
@@ -144,7 +153,7 @@
       if (end <= start) continue;
       covered = end;
       clipped.push({ start, end });
-      if (card.metric !== "minutes") continue;
+      if (!["minutes", "priorityMinutes", "activeDays", "activeAverage"].includes(card.metric)) continue;
       for (let cursor = start; cursor < end;) {
         const date = byDate(cursor), cut = Math.min(end, startOf(shift(date, 1), card.utc));
         if (cursor >= cut) break;
@@ -176,9 +185,12 @@
       case "steps": return flat("tasks", row => report.available?.lists ? row.steps : null);
       case "lead": return (report.tasks || []).flatMap(row => row.leadTimes.map(value => ({ date: row.date, value })));
       case "answers": return flat("reviews", row => row.answers || null);
+      case "graded": return flat("reviews", row => row.graded || null);
+      case "reviewSessions": return flat("reviews", row => row.sessions || null);
       case "remembered": return ratios("reviews", row => [row.remembered, row.graded]);
       case "study": return flat("reviews", row => row.seconds ? row.seconds / 60 : null);
       case "studyDiary": return flat("studyDays", row => row.minutes);
+      case "studyAverage": return flat("studyDays", row => row.minutes ?? 0);
       case "notes": return flat("creations", row => report.available?.knowledge ? row.knowledgeNotes : null);
       case "notesCreated": return flat("creations", row => report.available?.knowledge || report.available?.lists ? row.knowledgeNotes + row.listNotes : null);
       case "editedNotes": return flat("creations", row => report.available?.knowledge ? row.knowledgeEdited : null);
@@ -190,7 +202,9 @@
         .map(row => ({ date: row.date, activity: row.title, value: row.minutes }));
       case "diaryMarks": return (report.diary || []).filter(row => typeof row.value === "boolean" || typeof row.value === "string")
         .map(row => ({ date: row.date, activity: row.title, value: Number(row.value !== false && row.value !== "Отдых") }));
+      case "diaryDays": return flat("studyDays", row => Number(row.filled));
       case "obligations": return report.plans.filter(row => row.time).map(row => ({ date: row.date, value: 1 }));
+      case "plannedTime": return flat("plans", row => row.minutes);
       case "booksRead": return flat("books", row => row.read);
       case "readingTime": return flat("books", row => row.minutes);
       case "bookDifficulty": return flat("books", row => row.difficulty);
@@ -208,7 +222,12 @@
     if (!metric) return { points: [], rows: [], daily: [], samples: [], clipped: [], value: null, unit: "number" };
     const { rows, clipped, samples } = metric.source === "chronos" ? tracked(data, card, span, now)
       : { rows: reported(data, card.metric), clipped: [], samples: [] };
-    const filtered = rows.filter(row => row.date >= span.first && row.date < span.after);
+    let filtered = rows.filter(row => row.date >= span.first && row.date < span.after);
+    if (["activeDays", "activeAverage"].includes(card.metric)) {
+      const byDate = new Map();
+      for (const { date, value } of filtered) byDate.set(date, (byDate.get(date) || 0) + value);
+      filtered = [...byDate].map(([date, value]) => ({ date, value: card.metric === "activeDays" ? 1 : value }));
+    }
     const numbered = card.op === "count";
     const unit = numbered ? "count" : metric.unit;
     const reduce = items => {

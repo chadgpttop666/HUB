@@ -22,7 +22,7 @@ export function setDevice(d) { DEVICE = d || "pc"; }
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 export const tagsOf = text => [...new Set((String(text).match(/(^|\s)#([\p{L}\p{N}_-]+)/gu) || []).map(t => t.trim().slice(1).toLowerCase()))];
 export const isCardConflict = c => c.ns === "hub" && c.key.startsWith("cards/");
-export const captureNeedsReview = item => item?.createdWhileLocked === true && item.captureReviewed !== true;
+export const captureNeedsReview = item => item?.createdWhileLocked === true && item.captureReviewed !== true && Boolean(item.attachments?.length);
 const attachmentKey = (id, index) => `inbox-files/${id}/${index}`;
 export const inboxMetricPrefix = "inbox-metrics/";
 const singleTheme = key => /^themes\/[^/]+$/.test(key);

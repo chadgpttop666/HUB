@@ -3,6 +3,7 @@ import { contextRow } from "./context-menu.js";
 
 const { hub, HubUI } = window;
 const prefix = "folders/";
+const orderPrefix = "note-order/";
 const tree = document.getElementById("note-list");
 const dialog = document.getElementById("folder-dialog");
 const form = document.getElementById("move-form");
@@ -194,11 +195,33 @@ export function folderActions(folder) {
 }
 
 const treeOrder = (a, b) => (a.name || a.title || "").localeCompare(b.name || b.title || "", "ru", { numeric: true });
+const groupKey = group => `${orderPrefix}${currentVault()}/${group || "root"}`;
+const groupOrder = group => {
+  const saved = hub.data.peek(groupKey(group));
+  return Array.isArray(saved) ? saved : [];
+};
+let dragged = null, marked = null;
+function clearMark() {
+  marked?.removeAttribute("data-note-drop");
+  marked = null;
+}
+
+async function moveNote(group, id, target, after) {
+  const rows = [...tree.querySelectorAll("[data-note][data-note-group]")].filter(row => row.dataset.noteGroup === group);
+  const ids = rows.map(row => row.dataset.note).filter(note => note !== id);
+  const index = ids.indexOf(target);
+  if (index < 0) return;
+  ids.splice(index + Number(after), 0, id);
+  await hub.data.set(groupKey(group), ids);
+  api.treeChanged();
+  tree.querySelector(`[data-note="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+}
 
 export function reorderTreeNote(note, getNote, label) {
   const row = tree.querySelector(`[data-note="${CSS.escape(note.id)}"]`);
   if (!row) return;
   row.querySelector("span").textContent = label;
+  if (groupOrder(row.dataset.noteGroup).length) return;
   let before = row;
   for (let sibling = row.previousElementSibling; sibling?.dataset.noteGroup === row.dataset.noteGroup; sibling = sibling.previousElementSibling) {
     const other = getNote(sibling.dataset.note);
@@ -280,9 +303,19 @@ export function renderTree(notes, files, search) {
   const renderChildren = (parent, depth) => {
     if (editing?.create && editing.parent === parent) fragment.append(inlineEditor(editing, depth));
     renderFolders(byParent.get(parent) || [], depth);
-    for (const note of [...(byFolder.get(parent) || [])].sort(treeOrder)) {
+    const rank = new Map(groupOrder(parent).map((id, index) => [id, index]));
+    const sortedNotes = [...(byFolder.get(parent) || [])].sort((a, b) =>
+      (rank.get(a.id) ?? rank.size) - (rank.get(b.id) ?? rank.size) || treeOrder(a, b));
+    for (const note of sortedNotes) {
       const row = api.noteRow(note, depth);
       row.dataset.noteGroup = parent || "";
+      if (!search && sortedNotes.length > 1) {
+        row.draggable = true;
+        row.title = "Перетащите заметку. Alt+↑ / Alt+↓ — переместить с клавиатуры.";
+        const handle = icon("ellipsis-vertical");
+        handle.className = "tree-note-grip";
+        row.append(handle);
+      }
       fragment.append(row);
     }
     for (const file of [...(fileRows.get(parent) || [])].sort(treeOrder)) fragment.append(api.fileRow(file, depth));
@@ -305,6 +338,44 @@ export async function initializeFolders(callbacks) {
     if (source !== "external") return;
     for (const { key, value } of changes) assign(key, value);
     api.changed();
+  });
+  hub.data.watch(orderPrefix, (_, { source }) => { if (source === "external") api.treeChanged(); });
+  tree.addEventListener("dragstart", event => {
+    const row = event.target.closest("[data-note][draggable=true]");
+    if (!row) return;
+    dragged = { id: row.dataset.note, group: row.dataset.noteGroup };
+    event.dataTransfer.setData("application/x-hub-note-order", dragged.id);
+    event.dataTransfer.effectAllowed = "move";
+  });
+  tree.addEventListener("dragover", event => {
+    const row = event.target.closest("[data-note]");
+    if (!dragged || !row || row.dataset.note === dragged.id || row.dataset.noteGroup !== dragged.group) { clearMark(); return; }
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    clearMark();
+    const box = row.getBoundingClientRect();
+    row.dataset.noteDrop = event.clientY > box.top + box.height / 2 ? "after" : "before";
+    marked = row;
+  });
+  tree.addEventListener("dragend", () => { clearMark(); dragged = null; });
+  tree.addEventListener("drop", event => {
+    if (!dragged || !marked) return;
+    event.preventDefault();
+    const { id, group } = dragged;
+    void moveNote(group, id, marked.dataset.note, marked.dataset.noteDrop === "after").catch(issue =>
+      HubUI.toast(issue.message, { tone: "warning", icon: "circle-alert" }));
+    clearMark();
+    dragged = null;
+  });
+  tree.addEventListener("keydown", event => {
+    const row = event.target.closest("[data-note][draggable=true]");
+    if (!row || !event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
+    const down = event.key === "ArrowDown";
+    const adjacent = down ? row.nextElementSibling : row.previousElementSibling;
+    if (!adjacent?.dataset.note || adjacent.dataset.noteGroup !== row.dataset.noteGroup) return;
+    event.preventDefault();
+    void moveNote(row.dataset.noteGroup, row.dataset.note, adjacent.dataset.note, down).catch(issue =>
+      HubUI.toast(issue.message, { tone: "warning", icon: "circle-alert" }));
   });
   document.getElementById("new-folder").onclick = () => createFolder();
 }

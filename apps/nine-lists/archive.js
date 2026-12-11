@@ -46,5 +46,21 @@ window.HubListArchive = (() => {
     return { ...index, records };
   }
 
-  return { create, read };
+  async function readText(file) {
+    if (file.size > 16 * 1024 * 1024) throw Error("Текстовый файл больше 16 МБ");
+    const text = (await file.text()).replace(/\r\n?/g, "\n").trim();
+    // В ранней выгрузке использовались маркеры и строки с метаданными.
+    if (/^• /m.test(text)) {
+      const clean = text.replace(/\\$/gm, "").replace(/^&#x20; ?/gmi, " ");
+      const metadata = /\n(?:\s*(?:Создано|Завершено|Выполнено|Метки|Вложение|От кого ждём|Результат|Первый шаг|Декомпозиция|Критерий завершения|С кем обсудить):|\s*\n)/;
+      return clean.split(/^• /m).slice(1).map(block => block.split(metadata)[0].trim()).filter(Boolean);
+    }
+    const paragraphs = text.split(/\n[ \t]*\n+/).map(line => line.trim()).filter(Boolean);
+    if (paragraphs.length === 1 && /^(?:[-*+] |\d+[.)] )/m.test(text)) {
+      return text.split(/\n(?=(?:[-*+] |\d+[.)] ))/).map(line => line.replace(/^(?:[-*+] |\d+[.)] )/, "").trim()).filter(Boolean);
+    }
+    return paragraphs;
+  }
+
+  return { create, read, readText };
 })();

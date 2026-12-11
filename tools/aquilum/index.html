@@ -18,6 +18,7 @@
         </div>
       </div>
       <div class="note-filters">
+        <button id="import-markdown" class="hub-btn hub-btn--sm hub-btn--quiet" type="button"><i data-icon="upload"></i>Импорт Markdown</button>
         <label class="note-search">
           <i data-icon="search"></i>
           <input id="search" type="search" aria-label="Поиск заметок" placeholder="Поиск заметок">
@@ -37,17 +38,20 @@
         <span id="mobile-vault-label"></span>
         <button id="mobile-inspector" type="button" class="icon-action" aria-label="Оглавление и ссылки" aria-pressed="false"><i data-icon="book-open"></i></button>
         <button id="mobile-note-menu" type="button" class="icon-action" aria-label="Действия заметки"><i data-icon="ellipsis"></i></button>
+        <button id="mobile-markdown-help" type="button" class="icon-action" aria-label="Справка по Markdown"><i data-icon="info"></i></button>
       </header>
       <header class="workspace-strip" id="workspace-tabs">
         <div id="note-tabs" role="tablist" aria-label="Вкладки заметок"></div>
         <button id="tab-new" class="icon-action" type="button" aria-label="Новая вкладка" title="Новая вкладка"><i data-icon="plus"></i></button>
         <button id="graph-toggle" class="icon-action" type="button" aria-label="Граф знаний" aria-pressed="false" title="Граф знаний"><i data-icon="share-2"></i></button>
+        <button id="open-markdown-help" class="icon-action" type="button" aria-label="Справка по Markdown" title="Справка по Markdown"><i data-icon="info"></i></button>
         <button id="inspector-toggle" class="icon-action" type="button" aria-label="Оглавление и ссылки" title="Оглавление и ссылки"><i data-icon="panel-left"></i></button>
       </header>
       <div id="document-toolbar" class="document-toolbar" hidden>
         <span id="note-path"></span>
         <span id="status" role="status" aria-live="polite"></span>
         <button id="attach" class="icon-action" type="button" aria-label="Прикрепить файлы" title="Прикрепить файлы"><i data-icon="plus"></i></button>
+        <button id="export-markdown" class="icon-action" type="button" aria-label="Выгрузить Markdown" title="Выгрузить Markdown (.md)"><i data-icon="download"></i></button>
         <button id="note-menu" class="icon-action" type="button" aria-label="Действия заметки" title="Действия заметки"><i data-icon="ellipsis"></i></button>
       </div>
       <div id="empty">
@@ -85,6 +89,12 @@
   </main>
   <div id="knowledge-menu" class="knowledge-menu" role="menu" aria-label="Действия" hidden></div>
   <input id="vault-import" type="file" webkitdirectory multiple hidden>
+  <dialog id="markdown-help" class="hub-dialog markdown-help" aria-labelledby="markdown-help-title">
+    <header class="history-heading"><h2 class="hub-section-title" id="markdown-help-title">Markdown и клавиши</h2>
+      <form method="dialog"><button class="hub-btn hub-btn--sm hub-btn--quiet">Закрыть</button></form></header>
+    <p class="hub-muted">Ctrl+F ищет в заметке. Alt+↑ и Alt+↓ перемещают строку. Ctrl+Z отменяет правку.</p>
+    <div data-markdown-examples></div>
+  </dialog>
   <dialog id="history-dialog" aria-labelledby="history-title">
     <div class="history-heading">
       <h2 id="history-title">История заметки</h2>
@@ -120,6 +130,7 @@
   </dialog>
   <dialog id="library" class="knowledge-dialog" aria-labelledby="library-title">
     <div class="history-heading"><h2 id="library-title">Библиотека</h2><form method="dialog"><button aria-label="Закрыть библиотеку">Закрыть</button></form></div>
+    <button id="open-books-app" type="button" class="hub-btn hub-btn--sm"><i data-icon="book-open"></i>Открыть Книги</button>
     <ul id="books"></ul>
   </dialog>
   <dialog id="note-attachments" class="hub-dialog" aria-labelledby="attachments-title">

@@ -37,6 +37,7 @@
           <button class="hub-btn hub-btn--sm hub-btn--icon" data-mode="overview" type="button" aria-label="Обзор" title="Обзор" aria-pressed="false"><i data-icon="layout-grid"></i></button>
         </div>
         <button class="hub-btn hub-btn--primary hub-btn--sm" id="add" type="button" data-action="add"><i data-icon="plus"></i>Добавить</button>
+        <button class="hub-btn hub-btn--sm hub-btn--quiet" id="import-list" type="button" data-action="import-list"><i data-icon="upload"></i>Импорт</button>
         <button class="hub-btn hub-btn--quiet hub-btn--sm hub-btn--icon" id="list-menu" type="button" data-menu="list" aria-label="Действия списка" aria-expanded="false"><i data-icon="ellipsis"></i></button>
       </div>
     </header>
@@ -103,6 +104,7 @@
           <h3 id="content-title" tabindex="-1"></h3>
           <div class="lists-controls">
             <button class="hub-btn hub-btn--sm hub-btn--quiet" id="distribute" type="button" data-action="select-records" hidden>Распределить записи</button>
+            <button class="hub-btn hub-btn--sm" id="manual-order" type="button" data-action="manual-order" aria-pressed="false"><i data-icon="ellipsis-vertical"></i>Ручной порядок</button>
             <button class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" id="sort" type="button" data-menu="sort" aria-label="Сортировка" title="Сортировка" aria-expanded="false"><i data-icon="sliders-horizontal"></i></button>
             <button class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" id="content-menu" type="button" data-menu="section" aria-label="Действия подраздела" aria-expanded="false"><i data-icon="ellipsis"></i></button>
           </div>
@@ -119,7 +121,7 @@
     </div>
   </section>
 </main>
-<input id="list-archive" type="file" accept=".hub-list,application/octet-stream" hidden aria-label="Файл списка Хаба">
+<input id="list-archive" type="file" accept=".hub-list,.txt,.md,.markdown,text/plain,text/markdown,application/octet-stream" hidden aria-label="Файл списка Хаба">
 <div class="hub-menu lists-popover" id="menu" hidden></div>
 <dialog class="hub-dialog lists-dialog" id="editor" aria-labelledby="editor-title">
   <form id="edit-form">

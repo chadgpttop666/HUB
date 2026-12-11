@@ -57,6 +57,15 @@ function xlsxData(subject = "История") {
     "xl/worksheets/sheet1.xml":`<worksheet><sheetData><row><c r="A1" t="inlineStr"><is><t>Предмет</t></is></c><c r="B1" t="inlineStr"><is><t>Число</t></is></c></row><row><c r="A2" t="inlineStr"><is><t>${subject}</t></is></c><c r="B2"><v>5</v></c></row></sheetData></worksheet>`
   }).map(([key,value])=>[key,strToU8(value)]))));
 }
+function epubData() {
+  const files = {
+    mimetype: "application/epub+zip",
+    "META-INF/container.xml": '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
+    "book.opf": '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Город в EPUB</dc:title><dc:identifier id="bookid">epub-test</dc:identifier><dc:language>ru</dc:language></metadata><manifest><item id="text" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="text"/></spine></package>',
+    "chapter.xhtml": '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Первая глава</title></head><body><h1>Первая глава</h1><p>История города начинается здесь.</p></body></html>',
+  };
+  return Buffer.from(zipSync(Object.fromEntries(Object.entries(files).map(([name, text]) => [name, strToU8(text)]))));
+}
 try {
   await page.clock.setFixedTime(new Date("2026-12-10T12:00:00+03:00"));
   await page.goto(`http://localhost:${port}/`);
@@ -257,17 +266,25 @@ try {
       const book = Object.values(json).find(value => value.title === "Город и время");
       const input = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
       const name = "Конспект для книги.pdf", key = `materials/${book.id}/test-material`;
-      await core.set("books", `material-files/${book.id}/test-material/0`, new File([input], name, { type: "application/pdf" }));
+      const fileKey = `material-files/${book.id}/test-material/0`;
+      await core.set("books", fileKey, new File([input], name, { type: "application/pdf" }));
       await core.set("books", key, { v: 1, id: "test-material", text: "Материал книги", files: [name] });
-      await host.refreshData("books", [key]);
+      await host.refreshData("books", [key, fileKey]);
       return book.id;
     }, pdfData().toString("base64"));
     await open("books", { open: "book", id: bookId });
     await books.getByRole("button", { name: "Цитаты", exact: true }).click();
     await books.getByRole("button", { name: /Читать · Конспект для книги/ }).click();
-    const reader = knowledge.getByRole("region", { name: "Просмотр PDF" });
+    const reader = books.getByRole("region", { name: "Просмотр PDF" });
     await reader.getByText("Страница 1 из 1").waitFor();
-    await knowledge.getByRole("button", { name: "Закрыть вкладку «Конспект для книги.pdf»" }).click();
+    await books.getByRole("button", { name: "Закрыть книгу", exact: true }).click();
+    await books.getByRole("button", { name: "Добавить файл книги" }).click();
+    await page.getByRole("dialog", { name: "Файлы для приложения" }).getByLabel("Выбрать файлы")
+      .setInputFiles({ name: "Город.epub", mimeType: "application/epub+zip", buffer: epubData() });
+    await books.getByRole("button", { name: "Читать · Город.epub" }).click();
+    const epub = books.getByRole("dialog", { name: "Город в EPUB" });
+    await epub.getByText("История города начинается здесь.").waitFor();
+    await epub.getByRole("button", { name: "Закрыть книгу" }).click();
     await open("statistics", { open: "dashboard" });
     const stats = app("statistics");
     await stats.locator("#stats-dashboard .dashboard-card").first().waitFor();
@@ -277,6 +294,40 @@ try {
     });
     assert.deepEqual(booksReport.genres, { История: 1, Городоведение: 1 });
     assert.deepEqual([booksReport.pairedDifficulty, booksReport.pairedValue], [32000, 128000]);
+  });
+
+  await test("Markdown: импорт, список по Enter, справка, порядок и выгрузка", async () => {
+    await page.setViewportSize({ width: 1366, height: 900 });
+    await open("knowledge");
+    const knowledge = app("knowledge");
+    await knowledge.getByRole("button", { name: "Импорт Markdown", exact: true }).click();
+    const files = page.getByRole("dialog", { name: "Файлы для приложения" }).getByLabel("Выбрать файлы");
+    await files.setInputFiles([
+      { name: "Архив.md", mimeType: "text/markdown", buffer: Buffer.from("# Материалы\n\n1. Первый") },
+      { name: "Библиография.md", mimeType: "text/markdown", buffer: Buffer.from("[[Архив]]") },
+    ]);
+    const editor = knowledge.getByLabel("Текст заметки");
+    await knowledge.locator("#note-list [data-note]").filter({ hasText: "Архив" }).click();
+    await editor.locator(".cm-line").last().click();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await page.keyboard.insertText("Второй");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    await knowledge.locator("#open-markdown-help").click();
+    const help = knowledge.getByRole("dialog", { name: "Markdown и клавиши" });
+    await help.getByRole("heading", { name: "Таблица" }).waitFor();
+    await help.getByRole("button", { name: "Закрыть" }).click();
+    const [download] = await Promise.all([
+      page.waitForEvent("download"), knowledge.getByRole("button", { name: "Выгрузить Markdown", exact: true }).click(),
+    ]);
+    assert.equal(download.suggestedFilename(), "Архив.md");
+    assert.equal(await readFile(await download.path(), "utf8"), "# Материалы\n\n1. Первый\n2. Второй\n");
+    const archive = knowledge.locator("#note-list [data-note]").filter({ hasText: "Архив" });
+    const bibliography = knowledge.locator("#note-list [data-note]").filter({ hasText: "Библиография" });
+    await bibliography.dragTo(archive, { targetPosition: { x: 30, y: 1 } });
+    await knowledge.locator("#note-list [data-note]").first().getByText("Библиография", { exact: true }).waitFor();
+    await shot("knowledge-markdown");
   });
 
   await test("Империя, Мрамор и автоматический Сенат", async () => {

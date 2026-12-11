@@ -274,7 +274,7 @@ document.addEventListener("contextmenu", event => event.preventDefault());
     files: {
       pick: function (options) { return call("files.pick", options || {}); },
       save: function (name, blob) { return call("files.save", { name: name, blob: blob }); },
-      openPdf: appId === "knowledge" ? function (name, blob) { return call("files.openPdf", { name: name, blob: blob }); } : undefined
+      openPdf: ["knowledge", "books"].includes(appId) ? function (name, blob) { return call("files.openPdf", { name: name, blob: blob }); } : undefined
     },
     apps: {
       open: function (id, action) { return call("apps.open", { appId: id, action: action }); },
@@ -728,6 +728,9 @@ document.addEventListener("contextmenu", event => event.preventDefault());
   document.addEventListener("keydown", function (e) {
     var k = window.HubKeys && window.HubKeys.match(e, shortcuts);
     if (!k || k === "back") return;
+    if (appId === "knowledge" && e.target?.closest?.(".cm-content") &&
+        ((k === "command" && window.HubKeys.chord(e) === "Ctrl+KeyK") ||
+         (k === "lock" && window.HubKeys.chord(e) === "Ctrl+KeyL"))) return;
     if (k === "undo" && (appId !== "nine-lists" || !visible ||
       e.target?.isContentEditable || e.target?.closest?.("input, textarea, select, dialog"))) return;
     e.preventDefault(); e.stopPropagation();

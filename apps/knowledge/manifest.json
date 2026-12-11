@@ -15,7 +15,8 @@
     "files": true,
     "openApps": [
       "repetition",
-      "nine-lists"
+      "nine-lists",
+      "books"
     ]
   },
   "card": true

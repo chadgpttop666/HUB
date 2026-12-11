@@ -157,15 +157,13 @@ function renderPriorityChart(days) {
     return;
   }
   const label = id => categories.get(id) || "Без категории";
-  const series = ids.map(id => [label(id), "", `category/${id}`, categoryColor(id)]);
-  const legend = `<div class="chart-legend">${series.map(([name, , , color]) =>
-    `<span><i class="swatch" style="--swatch:${color}"></i>${esc(name)}</span>`).join("")}</div>`;
-  const values = days.map(day => ({ date: day.date, ...Object.fromEntries(ids.map(id => [`category/${id}`, day.tracked.get(id) || 0])) }));
+  const series = [["Время", "actual", "tracked"]];
+  const values = days.map(day => ({ date: day.date, tracked: ids.reduce((minutes, id) => minutes + (day.tracked.get(id) || 0), 0) }));
   const detail = `<details class="chart-data"><summary>Значения по дням</summary><div class="stats-overflow"><table class="stats-table">
     <thead><tr><th>Дата</th>${ids.map(id => `<th>${esc(label(id))}</th>`).join("")}</tr></thead><tbody>
     ${days.map(day => `<tr><th scope="row">${shortDate.format(day.start)}</th>${ids.map(id => `<td>${esc(duration(day.tracked.get(id) || 0))}</td>`).join("")}</tr>`).join("")}
     </tbody></table></div></details>`;
-  $("priority-days").innerHTML = legend + barChart(values, series, duration, timeStep, true) + detail;
+  $("priority-days").innerHTML = barChart(values, series, duration, timeStep) + detail;
 }
 
 function categoryDistribution() {

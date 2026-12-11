@@ -93,13 +93,15 @@ function reviewPane(book) {
     <div class="hub-btn-row"><button type="submit" class="hub-btn hub-btn--primary">Сохранить рецензию</button>
     ${button("Заметка в Базе знаний", "knowledge")}</div></form>`;
 }
+const bookFormats = /\.(pdf|epub|fb2|fbz|mobi|azw3)$/i;
+
 function materialPane(book) {
   const list = [...materials.entries()].filter(([id]) => id.startsWith(book.id + "/")).map(([, item]) => item);
-  return `<div class="book-pane">${list.map(item => `<article class="hub-glass" style="padding:var(--space-3)">
+  return `<div class="book-pane"><div class="hub-btn-row">${button("Добавить файл книги", "add-book-file")}</div>${list.map(item => `<article class="hub-glass" style="padding:var(--space-3)">
     ${item.text ? `<blockquote>${esc(item.text)}</blockquote>` : ""}<p class="book-meta">${esc([item.page ? "Стр. " + item.page : "", item.source, item.comment].filter(Boolean).join(" · "))}</p>
     <div class="hub-btn-row">${(item.files || []).map((name, i) => {
       const attrs = `data-item="${esc(item.id)}" data-file="${i}"`;
-      return /\.(pdf|epub)$/i.test(name) ? button(`Читать · ${name}`, "read-material", attrs) : button(name, "download-material", attrs);
+      return bookFormats.test(name) ? button(`Читать · ${name}`, "read-material", attrs) : button(name, "download-material", attrs);
     }).join("")}
     ${item.text ? button("В Корзину для Повторения", "question", `data-item="${esc(item.id)}"`) : ""}${button("Удалить", "remove-material", `data-item="${esc(item.id)}"`)}</div></article>`).join("")}
     ${list.length ? "" : '<p class="hub-muted">Цитат и материалов пока нет.</p>'}
@@ -126,7 +128,7 @@ function detail() {
   if (!book) return;
   const overall = normalizeEvaluation(read("evaluation", book.id)).overallScore;
   $("book-detail").innerHTML = `<div class="book-title">${button("← Библиотека", "back")}<div class="hub-btn-row">
-    ${button("Изменить книгу", "edit")}${button("Поделиться", "share")}</div></div>
+    ${button("Файлы для чтения", "reading-files")}${button("Изменить книгу", "edit")}${button("Поделиться", "share")}</div></div>
     <div class="book-detail-top">${coverHtml(book)}<div class="book-detail-copy"><h2 class="hub-section-title">${esc(book.title)}</h2>
     <p class="book-meta">${esc([book.author, book.year, bookStatuses[book.status], overall == null ? "" : overall + " / 10"].filter(Boolean).join(" · "))}</p></div></div>
     <nav class="hub-segmented book-tabs" aria-label="Раздел книги">${Object.entries(tabs).map(([id,name]) =>
@@ -274,6 +276,7 @@ async function storeMaterial(item) {
 async function action(element) {
   const { bookAction: action, item, file } = element.dataset;
   const book = rows.get(active);
+  if (action === "reading-files" && book) { tab = "quotes"; render(); return; }
   if (action === "close") { if (!writing) formDialog.close(); return; }
   if (action === "back") { active = ""; render(); return; }
   if (action === "edit" && book) { bookForm(book); return; }
@@ -301,8 +304,40 @@ async function action(element) {
     await hub.files.save(name, blob); return;
   }
   if (action === "read-material" && book && bookId(item)) {
-    const result = await hub.books.readFile(book.id, item, Number(file));
-    await hub.apps.open("knowledge", { open: "book-file", id: result.id });
+    const name = materials.get(book.id + "/" + item)?.files?.[Number(file)];
+    if (!name || !bookFormats.test(name)) return;
+    const key = `material-files/${book.id}/${item}/${Number(file)}`;
+    const record = { base: key, name, positionKey: `${key}/reading` };
+    const { readBook } = await import(new URL("./reader/reader.js", document.baseURI).href);
+    await readBook(record, async () => {
+      const blob = await hub.data.get(key);
+      if (!(blob instanceof Blob)) throw Error("Файл ожидает синхронизации");
+      return new File([blob], name, { type: blob.type });
+    }, text => {
+      const id = uid(), quote = { v: 1, id, text: bookText(text, 4000), source: name };
+      void hub.data.set(`materials/${book.id}/${id}`, quote).then(() => {
+        materials.set(book.id + "/" + id, quote);
+        render();
+      }).catch(error => message(error.message, true));
+    });
+    return;
+  }
+  if (action === "add-book-file" && book) {
+    const [chosen] = await hub.files.pick({ accept: ".pdf,.epub,.fb2,.fbz,.mobi,.azw3" });
+    if (!chosen) return;
+    if (!bookFormats.test(chosen.name) || chosen.size > 32 * 1024 * 1024) throw Error("Выберите файл книги до 32 МБ");
+    const id = uid(), key = `material-files/${book.id}/${id}/0`;
+    const name = chosen.name.replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, "-");
+    const record = { v: 1, id, files: [name] };
+    try {
+      await hub.data.set(key, chosen);
+      await hub.data.set(`materials/${book.id}/${id}`, record);
+    } catch (error) {
+      await hub.data.remove(key).catch(() => {});
+      throw error;
+    }
+    materials.set(book.id + "/" + id, record);
+    render();
     return;
   }
   if (action === "remove-material" && bookId(item) && confirm("Удалить материал?")) {

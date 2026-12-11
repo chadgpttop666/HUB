@@ -244,6 +244,8 @@ html:not([data-platform="phone"]) .hub-shell__top .hub-topbar__right { display: 
 /* строка списка, где открывается только середина (справа — свои кнопки) */
 .shell-row-open { flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .shell-row-open:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--radius-sm); }
+.shell-app-grip { display: grid; place-items: center; cursor: grab; color: var(--text-muted); }
+[data-settings-app][data-app-drop] { background: var(--accent-soft); box-shadow: inset 0 2px var(--accent); }
 .shell-drop { position: fixed; inset: 0; z-index: var(--z-dialog); display: grid; place-items: center; pointer-events: none; }
 .shell-drop .hub-drop { width: min(560px, calc(100vw - 48px)); }
 
