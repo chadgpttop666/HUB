@@ -10,11 +10,19 @@
   const own = (map, key) => Object.hasOwn(map, key);
   const defaults = [
     { id: "time", title: "Учтено времени", metric: "minutes", chart: "number" },
+    { id: "learning", title: "Учёба", metric: "studyDiary", chart: "number" },
     { id: "goals", title: "Цели дня", metric: "goalRate", chart: "number" },
-    { id: "time-series", title: "Динамика времени", metric: "minutes", chart: "bars", size: "wide", trend: "avg7", group: "day" },
-    { id: "tasks", title: "Задачи сделано", metric: "completed", chart: "bars", group: "day" },
+    { id: "tasks", title: "Задачи", metric: "completed", chart: "number" },
+    { id: "time-series", title: "Динамика времени", metric: "minutes", chart: "stacked", size: "eight", group: "day" },
+    { id: "time-share", title: "Доли по категориям", metric: "minutes", chart: "ring", size: "four", group: "category" },
   ];
   const defaultPanel = { id: "main", title: "Общая", period: "recent", recent: 14, compare: "off", v: 1 };
+  const legacyDefaults = [defaults[0], defaults[2],
+    { ...defaults[4], chart: "bars", size: "wide", trend: "avg7" }, { ...defaults[3], chart: "bars" }];
+  const periods = { day: "День", week: "Неделя", recent: "14 дней", month: "Месяц", quarter: "Квартал", year: "Год", custom: "Диапазон" };
+  const dateText = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short" });
+  const dateLabel = value => dateText.format(new Date(`${value}T12:00`));
+  const sizes = { small: "3 колонки", four: "4 колонки", wide: "6 колонок", eight: "8 колонок", large: "12 колонок" };
   const button = (action, label, cls = "") => `<button class="hub-btn ${cls}" type="button" data-dashboard-action="${action}">${label}</button>`;
   const option = (id, label, key) => `<option value="${esc(id)}"${id === key ? " selected" : ""}>${esc(label)}</option>`;
   const select = (name, label, options, value) => `<label class="hub-field"><span class="hub-label">${label}</span>
@@ -23,13 +31,15 @@
     <input name="${name}" class="hub-input" type="${type}" value="${esc(value)}" ${attrs}></label>`;
   const timeRange = (config, inherit = false) => select("period", "Период", {
     ...(inherit ? { inherit: "Как на панели" } : {}), day: "Сегодня", week: "Текущая неделя",
-    month: "Текущий месяц", year: "Текущий год", recent: "Последние N дней", custom: "Свой диапазон",
+    month: "Текущий месяц", quarter: "Текущий квартал", year: "Текущий год", recent: "Последние N дней", custom: "Свой диапазон",
   }, config.period || (inherit ? "inherit" : "recent")) + `
     <div data-period-fields="recent">${field("recent", "Дней", config.recent || 14, "number", 'min="1" max="366"')}</div>
     <div data-period-fields="custom" class="dashboard-fields">${field("first", "Начало", config.first, "date")}${field("through", "Конец", config.through, "date")}</div>`;
   let panelId = "main", panels = [], cards = [], drawn = new Map(), shown = false, editing = false, busy = false, request = 0;
   let activities, categoryList = {}, activityList = new Set(), message = "", sorting = "";
+  let newDefaults = false;
   const reports = new Map();
+  const anchors = new Map();
   try {
     const saved = localStorage.getItem("dashboard-selected");
     if (validId(saved || "")) panelId = saved;
@@ -53,7 +63,8 @@
     const dir = cardPrefix + panelId + "/";
     const data = await hub.data.keys(dir);
     const entries = new Map();
-    if (panelId === "main") for (const [order, card] of defaults.entries()) entries.set(card.id, baseCard({ ...card, order }));
+    newDefaults = panelId === "main" && (!data.length || panel().layout === 2);
+    if (panelId === "main") for (const [order, card] of (newDefaults ? defaults : legacyDefaults).entries()) entries.set(card.id, baseCard({ ...card, order }));
     for (const path of data) {
       const row = hub.data.peek(path), id = path.slice(dir.length);
       if (row?.v !== 1 || !validId(id)) continue;
@@ -90,14 +101,21 @@
     categoryList = Object.fromEntries([...categories, ["unassigned", "Без категории"]]);
     activityList = new Set(records.map(record => record.name));
     const categoryFor = activityCategories(records, categories, key => hub.data.peek(key));
-    return { report, records, categories, categoryFor: name => categoryFor(activityName(name)) };
+    const paint = getComputedStyle(document.documentElement);
+    const categoryColors = Object.fromEntries([...categories].flatMap(([id, name], index) => {
+      const color = hub.data.peek(`category-display/${id}`)?.color;
+      const themed = paint.getPropertyValue(C.colors[index % C.colors.length]).trim();
+      return [[name, /^#[\da-f]{6}$/i.test(color || "") ? color : themed || paint.color]];
+    }));
+    return { report, records, categories, categoryColors, categoryFor: name => categoryFor(activityName(name)) };
   }
 
   async function runCard(card, config = panel()) {
     const ownPeriod = card.period !== "inherit";
-    const settings = ownPeriod ? { ...config, ...card } : config;
+    const settings = ownPeriod ? { ...config, ...card, anchor: undefined } : config;
     const span = M.range(settings);
     const data = await dataFor(span), result = M.series(card, data, span);
+    if (card.metric === "minutes" && card.group !== "activity") result.categoryColors = data.categoryColors;
     let against = null;
     let base = null;
     let reference = null;
@@ -113,37 +131,57 @@
     return { card, result, span, against, base, reference };
   }
 
-  function chartResult(box, entry) {
+  function chartResult(box, entry, compact = false) {
+    releaseCharts(box.closest("dialog") ? dialogCharts : dashboardCharts, box);
     const { card, result, span, against, base, reference } = entry;
     const graphic = !["number", "table"].includes(card.chart);
     const comparison = against && Number.isFinite(base?.value) && Number.isFinite(against.value) ?
       `<p class="hub-muted">Сравнение полных дней · ${esc(M.format(base.value, result.unit))} и ${esc(M.format(against.value, result.unit))}
       <br>${reference.first} — ${reference.through}</p>` : "";
-    const denominatorLabel = { remembered: "проверенных ответов", bookEfficiency: "суммарной ценности" }[card.metric] || "непропущенных целей";
-    const caption = result.denominator ? `<p class="hub-muted">Знаменатель · ${M.format(result.denominator, "number")} ${denominatorLabel}</p>`
+    const caption = result.denominator ? `<p class="hub-muted">${M.format(result.numerator, "number")} из ${M.format(result.denominator, "number")}</p>`
       : card.metric === "bookGenres" ? '<p class="hub-muted">Книга может относиться к нескольким жанрам.</p>'
       : card.chart === "ring" && ["category", "activity"].includes(card.group)
         ? `<p class="hub-muted">Доли от суммы после фильтра · ${esc(M.format(result.value, result.unit))}</p>` : "";
-    const chart = graphic ? `<canvas width="720" height="300" role="img" aria-label="${esc(card.title)}"></canvas><p class="hub-hint dashboard-tooltip" aria-live="polite"></p>` : "";
+    const names = ["stacked", "percent"].includes(card.chart) ? [...new Set(result.rows.map(row => row.category))].slice(0, 7) : [];
+    const legend = names.length ? `<ul class="dashboard-legend">${names.map(name =>
+      `<li><i class="swatch" style="--swatch:${esc(result.categoryColors?.[name] || "var(--accent)")}"></i>${esc(name)}</li>`).join("")}</ul>` : "";
+    const chart = graphic ? `<canvas width="720" height="300" role="img" aria-label="${esc(card.title)}"></canvas>${legend}<p class="hub-hint dashboard-tooltip" aria-live="polite" hidden></p>` : "";
     const values = table(result, card, span);
     box.innerHTML = `${card.chart === "number" ? `<strong class="dashboard-value">${esc(M.format(result.value, result.unit))}</strong>` : ""}
-      ${chart}${caption}${comparison}${card.chart === "table" ? values : graphic ? `<details class="chart-data"><summary>Значения и исходные записи</summary>${values}</details>` : ""}
-      ${result.source ? `<button class="hub-btn hub-btn--sm hub-btn--quiet" type="button" data-dashboard-source="${esc(result.source)}" data-date="${span.through}">Исходные записи</button>` : ""}`;
+      ${chart}${caption}${comparison}${card.chart === "table" ? values : graphic && !compact ? `<details class="chart-data"><summary>Значения и исходные записи</summary>${values}</details>` : ""}
+      ${result.source && !compact ? `<button class="hub-btn hub-btn--sm hub-btn--quiet" type="button" data-dashboard-source="${esc(result.source)}" data-date="${span.through}">Исходные записи</button>` : ""}`;
     const canvas = box.querySelector("canvas");
     if (!canvas) return;
-    if (card.size === "large") canvas.height = 380;
-    const hits = C.draw(canvas, card, result, span);
+    const height = compact ? 240 : 280;
+    let hits = [];
+    const paint = () => {
+      const width = Math.max(260, Math.round(canvas.getBoundingClientRect().width));
+      const scale = Math.min(3, devicePixelRatio || 1);
+      canvas.width = width * scale; canvas.height = height * scale;
+      hits = C.draw(canvas, card, result, span, { width, height, scale, against });
+    };
+    paint();
+    const observer = new ResizeObserver(paint);
+    observer.observe(box);
+    (box.closest("dialog") ? dialogCharts : dashboardCharts).set(box, observer);
     const tip = box.querySelector(".dashboard-tooltip");
     canvas.addEventListener("pointermove", e => {
       const bounds = canvas.getBoundingClientRect();
-      const x = (e.clientX - bounds.left) * canvas.width / bounds.width, y = (e.clientY - bounds.top) * canvas.height / bounds.height;
+      const x = (e.clientX - bounds.left) * Math.max(260, Math.round(bounds.width)) / bounds.width;
+      const y = (e.clientY - bounds.top) * height / bounds.height;
       const hit = hits.find(row => x >= row.x && x <= row.x + row.width && y >= row.y && y <= row.y + row.height);
       tip.textContent = hit?.tip || "";
+      tip.hidden = !hit;
     });
-    canvas.addEventListener("pointerleave", () => { tip.textContent = ""; });
+    canvas.addEventListener("pointerleave", () => { tip.hidden = true; });
   }
 
-  function markup() {
+  const dashboardCharts = new Map(), dialogCharts = new Map();
+  function releaseCharts(charts, within) {
+    for (const [box, observer] of charts) if (within.contains(box)) { observer.disconnect(); charts.delete(box); }
+  }
+
+  function markup(config, range) {
     return `<div class="dashboard-header">
       <div class="hub-btn-row" role="group" aria-label="Панели статистики">${panels.map(row =>
         `<button class="hub-btn hub-btn--sm" type="button" data-dashboard-panel="${row.id}" aria-pressed="${row.id === panelId}">${esc(row.title)}</button>`).join("")}
@@ -151,23 +189,35 @@
       </div>
       <div class="hub-btn-row">
         ${button("edit-mode", editing ? "Готово" : "Настроить", "hub-btn--sm")}
+        ${button("library", "Библиотека карточек", "hub-btn--sm hub-btn--quiet")}
         ${button("export", "Выгрузить панель", "hub-btn--sm hub-btn--quiet")}
       </div>
     </div>
-    <div class="dashboard-header"><p class="hub-muted" id="dashboard-range"></p>
+    <div class="dashboard-header">
+      <div class="hub-segmented dashboard-period" role="group" aria-label="Период панели">${Object.entries(periods).map(([id, label]) =>
+        `<button type="button" data-dashboard-period="${id}" aria-pressed="${id === config.period}">${label}</button>`).join("")}</div>
+      <div class="period-nav"><button type="button" class="hub-btn hub-btn--icon hub-btn--quiet" data-dashboard-action="previous" aria-label="Предыдущий период">${H.icon("chevron-left")}</button>
+        <span>${esc(dateLabel(range.first))}${range.first === range.through ? "" : ` — ${esc(dateLabel(range.through))}`}</span>
+        <button type="button" class="hub-btn hub-btn--icon hub-btn--quiet" data-dashboard-action="next" aria-label="Следующий период" ${range.partial ? "disabled" : ""}>${H.icon("chevron-right")}</button>
+        <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" data-dashboard-action="compare" aria-pressed="${config.compare !== "off"}">Сравнить</button>
+      </div>
+      ${range.partial ? '<p class="hub-muted dashboard-incomplete">Текущий день ещё не завершён</p>' : ""}
       ${editing ? `<div class="hub-btn-row">${button("panel-settings", "Параметры панели", "hub-btn--sm")}
       ${button("new-card", "Добавить карточку", "hub-btn--sm hub-btn--primary")}</div>` : ""}
     </div>
     <p class="hub-hint hub-hint--error" id="dashboard-message" role="status"${message ? "" : " hidden"}>${esc(message)}</p>
-    <div class="dashboard-grid">${cards.map((card, index) => `<article class="stats-panel dashboard-card" data-card="${card.id}" data-size="${esc(card.size)}"
+    <div class="dashboard-grid">${cards.map((card, index) => `<article class="stats-panel dashboard-card" data-card="${card.id}" data-size="${esc(card.size)}" data-kind="${esc(card.chart)}"
       ${editing ? 'draggable="true"' : ""}>
       <div class="dashboard-card-head"><h2 class="hub-section-title">${esc(card.title || "Показатель")}</h2>
-      ${button("zoom", "Развернуть", "hub-btn--sm hub-btn--quiet")}
+        <details class="dashboard-menu"><summary class="hub-btn hub-btn--sm hub-btn--icon hub-btn--quiet" aria-label="Действия карточки">${H.icon("ellipsis")}</summary>
+        <div class="hub-menu">${button("zoom", "Подробнее", "hub-menu__item")}
+          ${button("edit-card", "Изменить", "hub-menu__item")}
+          ${index ? button("card-up", "Выше", "hub-menu__item") : ""}
+          ${index + 1 < cards.length ? button("card-down", "Ниже", "hub-menu__item") : ""}
+          ${button("resize", "Изменить размер", "hub-menu__item")}
+          ${button("copy-card", "Дублировать", "hub-menu__item")}${button("delete-card", "Удалить", "hub-menu__item")}
+        </div></details>
       </div>
-      ${editing ? `<div class="hub-btn-row dashboard-card-actions">${button("edit-card", "Изменить", "hub-btn--sm")}
-        ${index ? button("card-up", "Выше", "hub-btn--sm hub-btn--quiet") : ""}
-        ${index + 1 < cards.length ? button("card-down", "Ниже", "hub-btn--sm hub-btn--quiet") : ""}
-        ${button("copy-card", "Дублировать", "hub-btn--sm hub-btn--quiet")}${button("delete-card", "Удалить", "hub-btn--sm hub-btn--quiet")}</div>` : ""}
       <div class="dashboard-chart" data-chart="${card.id}"><p class="hub-muted">Загружаем данные…</p></div>
       ${editing ? '<button type="button" class="hub-btn hub-btn--sm hub-btn--quiet dashboard-resize" data-dashboard-action="resize" title="Потяните на ПК или нажмите, чтобы изменить размер">Размер</button>' : ""}
     </article>`).join("")}</div>${cards.length ? "" : '<p class="hub-muted">На панели пока нет карточек.</p>'}`;
@@ -180,17 +230,22 @@
       await loadOptions();
       if (ownRequest !== request || !shown) return;
       drawn = new Map();
-      root.innerHTML = markup();
-      const range = M.range(panel());
-      root.querySelector("#dashboard-range").textContent = `${range.first} — ${range.through}${range.partial ? " · текущий день неполный" : ""}`;
+      releaseCharts(dashboardCharts, root);
+      let config = { ...panel(), anchor: anchors.get(panelId) }, range;
+      try { range = M.range(config); }
+      catch {
+        showAlert("Проверьте даты в параметрах панели");
+        config = { ...config, period: "recent" };
+        range = M.range(config);
+      }
+      root.innerHTML = markup(config, range);
       if (!cards.length) await dataFor(range);
-      const config = panel();
       await Promise.all(cards.map(async card => {
         try {
           const entry = await runCard(card, config);
           if (ownRequest !== request || !shown) return;
           drawn.set(card.id, entry);
-          chartResult(root.querySelector(`[data-chart="${card.id}"]`), entry);
+          chartResult(root.querySelector(`[data-chart="${card.id}"]`), entry, true);
         } catch (error) {
           if (ownRequest === request) root.querySelector(`[data-chart="${card.id}"]`).textContent = error.message || error;
         }
@@ -220,7 +275,7 @@
     el.setAttribute("aria-label", title);
     el.innerHTML = `<h2 class="hub-dialog__title">${esc(title)}</h2>${html}`;
     document.body.append(el);
-    el.addEventListener("close", () => el.remove());
+    el.addEventListener("close", () => { releaseCharts(dialogCharts, el); el.remove(); });
     el.addEventListener("click", event => { if (event.target.closest("[data-dialog-close]")) el.close(); });
     el.showModal();
     return el;
@@ -245,8 +300,8 @@
     if (compare) compare.hidden = form.elements.compare.value !== "custom";
   }
 
-  function editPanel(original) {
-    const current = original || defaultPanel;
+  function editPanel(original, period = null) {
+    const current = { ...(original || defaultPanel), ...(period ? { period } : {}) };
     const el = dialog(original ? "Параметры панели" : "Новая панель",
       `<form class="dashboard-editor">${field("title", "Название панели", original?.title, "text", 'maxlength="80" required')}
       ${timeRange(current)}${select("compare", "Сравнение", { off: "Выключено", previous: "Предыдущий равный период", custom: "Свой диапазон" }, current.compare)}
@@ -265,7 +320,8 @@
           M.comparison(payload, M.range(payload));
           if (!original && panels.length >= 20) throw Error("Можно сохранить до 20 панелей");
           const id = original?.id || crypto.randomUUID();
-          await hub.data.set(prefix + id, { ...payload, id, v: 1 });
+          await hub.data.set(prefix + id, { ...current, ...payload, id, v: 1 });
+          anchors.delete(id);
           panelId = id; editing = true; el.close(); await refresh();
         } catch (error) { showError(el, error); }
       });
@@ -296,40 +352,68 @@
     const chartOptions = Object.fromEntries(Object.entries(M.charts).filter(([id]) =>
       !["heat", "histogram", "box", "stacked", "percent", "ring", "rank"].includes(id)
       || time && ["ring", "rank", "heat", "stacked", "percent"].includes(id) || chronos && ["histogram", "box"].includes(id)));
-    return {
-      chartOptions, chronos, formula, op: metric?.ratio || formula ? { sum: "По показателю" } : M.operations,
-      groups: { day: "По дням", week: "По неделям", month: "По месяцам",
-        ...(chronos ? { category: "По категориям", activity: "По занятиям" } : {}) },
-    };
+    const timeCharts = { day: "По дням", week: "По неделям", month: "По месяцам", weekday: "По дням недели" };
+    const labels = chronos ? { category: "По категориям", activity: "По занятиям" }
+      : ["inboxDestination", "diaryMinutes", "diaryMarks"].includes(card.metric) ? { activity: "По названию" } : {};
+    const automatic = ["heat", "histogram", "box", "stacked", "percent", "calendar"].includes(card.chart);
+    const groups = automatic ? { day: "По дням" } : ["ring", "rank"].includes(card.chart) ? labels : { ...timeCharts, ...labels };
+    return { chartOptions, chronos, formula, op: automatic || metric?.ratio || formula ? { sum: "По показателю" } : M.operations, groups };
   }
 
-  function editCard(original) {
-    const current = baseCard(original ?? { title: "", chart: "bars", size: "wide" });
+  function openLibrary() {
+    const presets = [defaults[4], defaults[5], { title: "Время по занятиям", metric: "minutes", chart: "rank", group: "activity" },
+      { title: "Среднее время учёбы по дням недели", metric: "studyDiary", chart: "bars", group: "weekday", op: "avg" },
+      { title: "Учёба по дням", metric: "studyDiary", chart: "bars", group: "day" },
+      { title: M.measures.inboxDestination.title, metric: "inboxDestination", chart: "bars", group: "activity" },
+      ...["notesCreated", "captured", "moved", "discarded", "completed", "answers", "diaryMinutes", "diaryMarks", "goalRate"].map(metric =>
+        ({ metric, title: M.measures[metric].title, chart: "bars" }))];
+    const el = dialog("Библиотека карточек", `<ul class="dashboard-library hub-list">${presets.map((card, i) =>
+      `<li><button type="button" class="hub-btn" data-preset="${i}">${esc(card.title)}</button></li>`).join("")}</ul>
+      <div class="hub-btn-row">${button("history", "История учёта", "hub-btn--quiet")}${dismiss}</div>`);
+    el.querySelector('[data-dashboard-action="history"]').onclick = () => {
+      const { through } = M.range({ ...panel(), anchor: anchors.get(panelId) });
+      el.close(); void act(() => hub.stats.screen("overview", through));
+    };
+    el.addEventListener("click", event => {
+      const preset = event.target.closest("[data-preset]");
+      if (!preset) return;
+      const { id, ...card } = presets[Number(preset.dataset.preset)];
+      el.close(); editCard(null, card);
+    });
+  }
+
+  function editCard(original, preset) {
+    const current = baseCard(original ?? { title: "", chart: "bars", size: "wide", ...preset });
     const dropdown = Object.entries(M.sourceNames).map(([src, label]) => `<optgroup label="${esc(label)}">${Object.entries(M.measures)
       .filter(([, metric]) => metric.source === src).map(([id, metric]) => option(id, metric.title, current.metric)).join("")}</optgroup>`).join("");
     const el = dialog(original ? "Настроить карточку" : "Новая карточка",
-      `<form class="dashboard-editor">
+      `<form class="dashboard-editor dashboard-card-editor">
+      <div class="dashboard-editor-settings">
       ${field("title", "Название", current.title, "text", 'maxlength="100"')}
       <label class="hub-field"><span class="hub-label">Источники и показатели</span><select name="metric" class="hub-input" aria-label="Источники и показатели">
       ${dropdown}${option("formula", "Формула из показателей", current.metric)}</select></label>
-      <div data-formula hidden>${field("formula", "Формула", current.formula, "text", 'maxlength="200"')}
-      <details class="chart-data"><summary>Имена показателей</summary><p class="hub-hint">${Object.entries(M.measures).map(([id, metric]) => `${id} — ${esc(metric.title)}`).join(" · ")}</p></details></div>
-      <div class="dashboard-fields" data-config></div>
       <div class="dashboard-fields" data-filters hidden>
         ${select("category", "Категория", { "": "Все", ...categoryList }, current.category || "")}
         <label class="hub-field"><span class="hub-label">Занятие</span><select name="activity" class="hub-input">${option("", "Все", current.activity || "")}
         ${[...activityList].sort().map(name => option(name, name, current.activity)).join("")}</select></label>
-        <label class="hub-check"><input name="utc" type="checkbox"${current.utc ? " checked" : ""}><span>Границы дня по UTC</span></label>
       </div>
       ${timeRange(current, true)}
+      <div class="dashboard-fields" data-config></div>
+      <details class="dashboard-extra"><summary>Дополнительно</summary>
+      <div data-formula hidden>${field("formula", "Формула", current.formula, "text", 'maxlength="200"')}
+      <details class="chart-data"><summary>Имена показателей</summary><p class="hub-hint">${Object.entries(M.measures).map(([id, metric]) => `${id} — ${esc(metric.title)}`).join(" · ")}</p></details></div>
+      <label data-utc class="hub-check"><input name="utc" type="checkbox"${current.utc ? " checked" : ""}><span>Границы дня по UTC</span></label>
       <div class="dashboard-fields">
-        ${select("size", "Размер", { small: "1 × 1", wide: "2 × 1", large: "2 × 2" }, current.size)}
+        ${select("size", "Размер", sizes, current.size)}
         ${select("color", "Цвет", Object.fromEntries(C.colors.map((id, i) => [id, ["Акцент", "Текст", "Предупреждение", "Успех", "Информация", "Приглушённый"][i]])), current.color)}
         ${select("trend", "Дополнительная серия", { off: "Выключена", avg7: "Среднее за 7 дней", avg30: "Среднее за 30 дней", cumulative: "Накопительная сумма" }, current.trend || "off")}
         ${field("target", "Целевая линия", current.target, "number", 'step="any"')}
-      </div>
-      <div class="stats-panel" data-chart-preview><p class="hub-muted">Предпросмотр</p></div>
-      ${errorOutput}<div class="hub-btn-row">${save}${dismiss}</div></form>`);
+      </div></details></div>
+      <div class="dashboard-editor-visual">
+      <fieldset class="dashboard-chart-types"><legend>Вид графика</legend><div data-chart-types></div></fieldset>
+      <h3 class="hub-section-title">Живой предпросмотр</h3>
+      <div class="stats-panel" data-chart-preview><p class="hub-muted">Загружаем данные…</p></div></div>
+      <footer class="dashboard-editor-footer">${errorOutput}<div class="hub-btn-row"><button class="hub-btn hub-btn--quiet" type="button" data-dialog-close>Отмена</button>${save}</div></footer></form>`);
     const form = el.querySelector("form");
     let previewVersion = 0, previewTimer;
     const payload = () => {
@@ -344,15 +428,27 @@
       if (available.formula) M.parseFormula(draft.formula);
       return draft;
     };
+    function configureGroup(metric, chart, from) {
+      const { groups, op } = optionsFor({ metric, chart });
+      const pick = (options, preferred) => own(options, preferred) ? preferred : Object.keys(options)[0];
+      form.querySelector("[data-config]").innerHTML =
+        select("group", "Группировка", groups, pick(groups, from.group)) +
+        select("op", "Расчёт", op, pick(op, from.op || M.measures[metric]?.default));
+    }
     function configure(metric, from) {
       const available = optionsFor({ metric });
-      const preferred = (options, preferred, fallback) => own(options, preferred) ? preferred : fallback;
-      form.querySelector("[data-config]").innerHTML =
-        select("chart", "График", available.chartOptions, preferred(available.chartOptions, from.chart, "bars")) +
-        select("group", "Группировка", available.groups, preferred(available.groups, from.group, "day")) +
-        select("op", "Расчёт", available.op, preferred(available.op, from.op, M.measures[metric]?.default || "sum"));
+      const preferred = (options, value, fallback) => own(options, value) ? value : own(options, fallback) ? fallback : Object.keys(options)[0];
+      const icons = { number: "type", table: "list-checks", line: "arrow-big-up", ring: "timer", calendar: "calendar",
+        heat: "layout-grid", rank: "list-todo", stacked: "layers", percent: "layers", box: "git-compare-arrows" };
+      const chart = preferred(available.chartOptions, from.chart, "bars");
+      form.querySelector("[data-chart-types]").innerHTML = Object.entries(available.chartOptions).map(([id, label]) =>
+        `<label><input type="radio" name="chart" value="${id}"${id === chart ? " checked" : ""}>${H.icon(icons[id] || "chart-column")}
+          <span>${esc(label)}</span></label>`).join("");
+      configureGroup(metric, chart, from);
       form.querySelector("[data-formula]").hidden = !available.formula;
       form.querySelector("[data-filters]").hidden = !available.chronos;
+      form.querySelector("[data-utc]").hidden = !available.chronos;
+      if (available.formula) form.querySelector(".dashboard-extra").open = true;
     }
     function preview() {
       updatePeriodFields(form);
@@ -371,7 +467,9 @@
     el.addEventListener("close", () => clearTimeout(previewTimer));
     configure(current.metric, current);
     form.addEventListener("input", event => {
-      if (event.target.name === "metric") configure(event.target.value, { chart: form.elements.chart?.value, group: form.elements.group?.value });
+      const from = { chart: form.elements.chart?.value, group: form.elements.group?.value, op: form.elements.op?.value };
+      if (event.target.name === "metric") configure(event.target.value, from);
+      if (event.target.name === "chart") configureGroup(form.elements.metric.value, from.chart, from);
       preview();
     });
     form.onsubmit = event => {
@@ -382,7 +480,7 @@
           const draft = payload();
           M.range(draft.period === "inherit" ? panel() : draft);
           const card = baseCard({ ...draft, id: original?.id || crypto.randomUUID(), order: original?.order ?? cards.length });
-          await hub.data.set(key(card), card);
+          await writeCard(card, card);
           el.close();
           await refresh();
         } catch (error) { showError(el, error); }
@@ -391,17 +489,26 @@
     preview();
   }
 
+  async function writeCard(card, value) {
+    if (newDefaults && panel().layout !== 2) {
+      const next = { ...panel(), layout: 2 };
+      await hub.data.set(prefix + panelId, next);
+      panels = panels.map(row => row.id === panelId ? next : row);
+    }
+    await hub.data.set(key(card), value);
+  }
+
   async function reorder(from, to) {
     if (to < 0 || from < 0 || to === from || to >= cards.length) return;
     const next = [...cards];
     next.splice(to, 0, next.splice(from, 1)[0]);
-    for (const [order, card] of next.entries()) if (card.order !== order) await hub.data.set(key(card), { ...card, order });
+    for (const [order, card] of next.entries()) if (card.order !== order) await writeCard(card, { ...card, order });
     await refresh();
   }
 
   async function resizeCard(card, size) {
     if (card && card.size !== size) {
-      await hub.data.set(key(card), { ...card, size });
+      await writeCard(card, { ...card, size });
       await refresh();
     }
   }
@@ -428,7 +535,31 @@
     return hub.stats.screen(open, date);
   }
 
+  async function updatePanel(patch) {
+    await hub.data.set(prefix + panelId, { ...panel(), ...patch });
+    await refresh();
+  }
+
+  function movePeriod(direction) {
+    const config = panel(), range = M.range({ ...config, anchor: anchors.get(panelId) });
+    const length = Math.round((Date.parse(range.after) - Date.parse(range.first)) / 86400000);
+    if (config.period === "custom") {
+      const last = config.through || range.through;
+      void act(() => updatePanel({ first: M.shift(range.first, direction * length), through: M.shift(last, direction * length) }));
+    } else {
+      const forward = config.period === "recent" ? M.shift(range.through, length) : range.after;
+      anchors.set(panelId, direction < 0 ? M.shift(range.first, -1) : forward);
+      void refresh();
+    }
+  }
+
   root.addEventListener("click", event => {
+    const period = event.target.closest("[data-dashboard-period]")?.dataset.dashboardPeriod;
+    if (period) {
+      if (period === "custom") editPanel(panel(), period);
+      else { anchors.delete(panelId); void act(() => updatePanel({ period, ...(period === "recent" ? { recent: 14 } : {}) })); }
+      return;
+    }
     const tab = event.target.closest("[data-dashboard-panel]");
     const trigger = event.target.closest("[data-dashboard-action]");
     const source = event.target.closest("[data-dashboard-source]");
@@ -452,7 +583,12 @@
     }
     const action = trigger?.dataset.dashboardAction;
     const id = trigger?.closest("[data-card]")?.dataset.card, card = cards.find(row => row.id === id);
+    const menu = trigger?.closest("details.dashboard-menu");
+    if (menu) menu.open = false;
     if (action === "edit-mode") { editing = !editing; void refresh(); }
+    else if (action === "previous" || action === "next") movePeriod(action === "previous" ? -1 : 1);
+    else if (action === "compare") void act(() => updatePanel({ compare: panel().compare === "off" ? "previous" : "off" }));
+    else if (action === "library") openLibrary();
     else if (action === "new-panel" || action === "panel-settings") editPanel(action === "panel-settings" ? panel() : null);
     else if (action === "new-card" || action === "edit-card") editCard(card);
     else if (action === "export") exportDialog([...drawn.values()]);
@@ -466,7 +602,7 @@
         if (target) { el.close(); void act(() => openSource(target.dataset.dashboardSource, target.dataset.date)); }
       };
     } else if (card && action === "resize") {
-      const next = { small: "wide", wide: "large", large: "small" };
+      const next = { small: "four", four: "wide", wide: "eight", eight: "large", large: "small" };
       void act(() => resizeCard(card, next[card.size] || "small"));
     } else if (card && (action === "card-up" || action === "card-down")) {
       const from = cards.indexOf(card);
@@ -474,11 +610,11 @@
     } else if (card && action === "copy-card") void act(async () => {
       if (cards.length >= 30) throw Error("На панели можно сохранить до 30 карточек");
       const copy = { ...card, id: crypto.randomUUID(), order: cards.length };
-      await hub.data.set(key(copy), copy); await refresh();
+      await writeCard(copy, copy); await refresh();
     }); else if (card && action === "delete-card") {
       const el = dialog("Удалить карточку?", `<p>${esc(card.title)}</p><div class="hub-btn-row">${button("confirm", "Удалить")}${dismiss}</div>`);
       el.querySelector('[data-dashboard-action="confirm"]').onclick = () => void act(async () => {
-        await hub.data.set(key(card), { v: 1, deleted: true });
+        await writeCard(card, { v: 1, deleted: true });
         el.close(); await refresh();
       });
     }
@@ -529,14 +665,17 @@
   hub.on("stats.activity-changed", () => invalidate(true));
   hub.on("stats.report-changed", () => invalidate());
   hub.data.watch("categories/", () => invalidate());
+  hub.data.watch("category-display/", () => invalidate());
   hub.data.watch("activity-categories/", () => invalidate());
   hub.data.watch("assignments/", () => invalidate());
   hub.on("app.visibility", visible => { if (visible && shown) invalidate(true); });
+  hub.theme.onChange(() => { if (shown) invalidate(); });
   window.HubDashboard = { show(visible) {
     root.hidden = !visible;
     if (shown !== visible) {
       shown = visible;
       if (shown) void refresh();
+      else releaseCharts(dashboardCharts, root);
     }
   } };
 })();

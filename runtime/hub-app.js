@@ -261,8 +261,10 @@ document.addEventListener("contextmenu", event => event.preventDefault());
         return call("metrics.publish", { id: id, value: value, title: options && options.title, unit: options && options.unit, date: options && options.date });
       }
     } : undefined,
-    chronos: appId === "chronos" && boot.platform === "phone" ? {
-      widget: function (timer) { return call("chronos.widget", { timer: timer }); }
+    chronos: appId === "chronos" ? {
+      widget: boot.platform === "phone" ? function (timer) { return call("chronos.widget", { timer: timer }); } : undefined,
+      categories: function (first, after) { return call("chronos.categories", { first: first, after: after }); },
+      setCategory: function (change) { return call("chronos.category.set", change); }
     } : undefined,
     reminders: {
       schedule: function (id, reminder) { return call("reminders.schedule", { id: id, reminder: reminder }); },
@@ -271,7 +273,8 @@ document.addEventListener("contextmenu", event => event.preventDefault());
     },
     files: {
       pick: function (options) { return call("files.pick", options || {}); },
-      save: function (name, blob) { return call("files.save", { name: name, blob: blob }); }
+      save: function (name, blob) { return call("files.save", { name: name, blob: blob }); },
+      openPdf: appId === "knowledge" ? function (name, blob) { return call("files.openPdf", { name: name, blob: blob }); } : undefined
     },
     apps: {
       open: function (id, action) { return call("apps.open", { appId: id, action: action }); },

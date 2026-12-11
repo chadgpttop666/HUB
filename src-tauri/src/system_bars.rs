@@ -11,6 +11,11 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
         .build()
 }
 
+pub async fn open_pdf(app: &AppHandle, uri: &str) -> Result<(), String> {
+    app.state::<SystemBars>().0.run_mobile_plugin_async("openPdf", serde_json::json!({ "uri": uri }))
+        .await.map_err(|error| format!("Файл сохранён. Не удалось открыть PDF: {error}"))
+}
+
 #[tauri::command]
 pub async fn set_system_bar_color(app: AppHandle, color: String) -> Result<(), String> {
     app.state::<SystemBars>()

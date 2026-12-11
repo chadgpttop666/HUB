@@ -33,15 +33,21 @@ const app = id => page.frameLocator('iframe[data-app="' + id + '"]');
 const open = (id, action) => page.evaluate(({ id, action }) => window.__hubShell.openApp(id, action, "app.open"), { id, action });
 const go = where => page.evaluate(where => window.__hubShell.go(where), where);
 
-function pdfData() {
+function pdfData(pages = 1, withText = true) {
   let pdf="%PDF-1.4\n";
-  const stream="BT /F1 23 Tf 40 310 Td (Hub PDF Sample) Tj ET\n";
-  const objects=["<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Kids [3 0 R] /Count 1 >>","<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 360] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
-    "<< /Length "+stream.length+" >>\nstream\n"+stream+"endstream","<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"];
+  const kids = Array.from({ length: pages }, (_, i) => (4 + 2 * i) + " 0 R");
+  const objects=["<< /Type /Catalog /Pages 2 0 R >>", `<< /Type /Pages /Kids [${kids.join(" ")}] /Count ${pages} >>`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"];
+  for (let i = 0; i < pages; i++) {
+    const stream = withText ? `BT /F1 23 Tf 40 310 Td (Hub PDF Sample Page ${i + 1}) Tj ET\n` : "25 25 300 300 re S\n";
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 360] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + 2 * i} 0 R >>`,
+      `<< /Length ${stream.length} >>\nstream\n${stream}endstream`);
+  }
   const offsets = [0];
   objects.forEach((value,i)=>{ offsets.push(pdf.length); pdf+=(i+1)+" 0 obj\n"+value+"\nendobj\n"; });
   const start=pdf.length;
-  pdf+="xref\n0 6\n0000000000 65535 f \n"+offsets.slice(1).map(offset=>String(offset).padStart(10,"0")+" 00000 n ").join("\n")+"\ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n"+start+"\n%%EOF\n";
+  pdf+=`xref\n0 ${offsets.length}\n0000000000 65535 f \n`+offsets.slice(1).map(offset=>String(offset).padStart(10,"0")+" 00000 n ").join("\n")+
+    `\ntrailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${start}\n%%EOF\n`;
   return Buffer.from(pdf);
 }
 function xlsxData(subject = "История") {
@@ -89,10 +95,13 @@ try {
     await cal.getByRole("button", { name: "Добавить памятную дату" }).click();
     const form = cal.locator("#occasion-form");
     await form.getByLabel("Название", { exact: true }).fill("День рождения Нины");
-    await form.getByLabel("День", { exact: true }).fill("29");
-    await form.getByLabel("Месяц", { exact: true }).selectOption("2");
+    await form.getByLabel("Дата", { exact: true }).fill("29.02");
+    await form.getByText("Дополнительные поля").click();
     await form.getByLabel("В невисокосный год").selectOption("mar1");
-    await form.getByLabel("Напомнить за столько дней").fill("0, 7, 7");
+    await form.getByRole("button", { name: "В день", exact: true }).click();
+    await form.getByRole("button", { name: "За 7 дней", exact: true }).click();
+    await form.getByLabel("Свой интервал, дней").fill("7");
+    await form.getByRole("button", { name: "Добавить интервал" }).click();
     await form.getByRole("button", { name: "Сохранить", exact: true }).click();
     const row = cal.locator("#occasions-list").getByRole("button", { name: /День рождения Нины/ });
     await row.waitFor();
@@ -102,16 +111,16 @@ try {
     });
     assert.equal(result, "2027-03-01");
     await row.click();
-    assert.equal(await form.getByLabel("Напомнить за столько дней").inputValue(), "0, 7");
+    assert.deepEqual(await form.locator("[data-offset][aria-pressed=true]").evaluateAll(nodes => nodes.map(node => Number(node.dataset.offset))), [0, 7]);
     await form.getByRole("button", { name: "Создать задачу" }).click();
     await form.getByText("Запись отправлена в Корзину").waitFor();
-    await form.getByRole("button", { name: "Закрыть" }).click();
+    await form.getByRole("button", { name: "Отмена" }).click();
     await shot("calendar-occasions");
   });
 
   await page.setViewportSize({ width: 1366, height: 900 });
   const knowledge = app("knowledge");
-  await page.evaluate(async ({ pdf, xlsx }) => {
+  await page.evaluate(async ({ pdf, xlsx, largePdf, noTextPdf }) => {
     const { core, openApp } = window.__hubShell;
     const note = { id: "sample-library", title: "Рабочие материалы", body: "# Подготовка к семинару\n\nТаблица и конспект к теме.", vaultId: "default",
       folderId: null, createdAt: Date.now(), updatedAt: Date.now() };
@@ -119,6 +128,8 @@ try {
     const entries = [
       { name: "Конспект.pdf", type: "application/pdf", encoded: pdf },
       { name: "Учебный план.xlsx", type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", encoded: xlsx },
+      { name: "Большой конспект.pdf", type: "application/pdf", encoded: largePdf },
+      { name: "Без текстового слоя.pdf", type: "application/pdf", encoded: noTextPdf },
     ];
     for (const [i, { name, type, encoded }] of entries.entries()) {
       const base = `attachments/${note.id}/00000000-0000-4000-8000-00000000000${i}`;
@@ -127,17 +138,42 @@ try {
       await core.set("knowledge", base + "/meta", { base, noteId: note.id, name, type, size: bytes.length, count: 1 });
     }
     openApp("knowledge", { open: "note", id: note.id }, "app.open");
-  }, { pdf: pdfData().toString("base64"), xlsx: xlsxData().toString("base64") });
+  }, { pdf: pdfData(32).toString("base64"), xlsx: xlsxData().toString("base64"), largePdf: pdfData(305).toString("base64"),
+    noTextPdf: pdfData(1, false).toString("base64") });
 
   await test("PDF открывается, увеличивается и ищет в текстовом слое", async () => {
-    await knowledge.locator(".tree-file").filter({ hasText: "Конспект.pdf" }).first().click();
-    const doc = knowledge.getByRole("dialog", { name: "Просмотр PDF" });
-    await doc.getByText("Страница 1 из 1").waitFor();
+    await knowledge.locator('.tree-file[title="Конспект.pdf"]').click();
+    const doc = knowledge.getByRole("region", { name: "Просмотр PDF" });
+    await doc.getByText("Страница 1 из 32").waitFor();
+    assert(await knowledge.locator("#file-panel").isVisible());
     await doc.getByLabel("Масштаб PDF").selectOption("1.5");
-    await doc.getByRole("searchbox", { name: "Поиск в PDF" }).fill("Hub PDF");
+    await doc.getByRole("button", { name: "Поиск в PDF" }).click();
+    await doc.getByRole("searchbox", { name: "Текст для поиска" }).fill("Page 32");
     await doc.getByRole("button", { name: "Найти" }).click();
-    await doc.getByText("Найдено на странице 1").waitFor();
-    await doc.getByRole("button", { name: "Закрыть" }).click();
+    await doc.getByText("1 из 1", { exact: true }).waitFor();
+    await doc.getByText("Страница 32 из 32").waitFor();
+    await doc.locator('.pdf-page[aria-label="Страница 32"] .textLayer span').first().waitFor();
+    await shot("knowledge-pdf");
+    await knowledge.getByRole("tab", { name: "Рабочие материалы" }).click();
+    await knowledge.getByRole("tab", { name: "Конспект.pdf", exact: true }).click();
+    await doc.getByText("Страница 32 из 32").waitFor();
+    assert.equal(await doc.getByLabel("Масштаб PDF").inputValue(), "1.5");
+    await knowledge.getByRole("button", { name: "Закрыть вкладку «Конспект.pdf»" }).click();
+    await knowledge.locator(".tree-file").filter({ hasText: "Большой конспект.pdf" }).first().click();
+    await doc.getByText("Страница 1 из 305").waitFor();
+    await doc.getByLabel("Страница PDF").fill("305");
+    await doc.getByLabel("Страница PDF").press("Enter");
+    await doc.getByText("Страница 305 из 305").waitFor();
+    await doc.locator('.pdf-page[aria-label="Страница 305"] canvas').waitFor();
+    assert((await doc.locator(".pdf-page canvas").count()) <= 5);
+    await knowledge.getByRole("button", { name: "Закрыть вкладку «Большой конспект.pdf»" }).click();
+    await knowledge.locator('.tree-file[title="Без текстового слоя.pdf"]').click();
+    await doc.getByText("Страница 1 из 1").waitFor();
+    await doc.getByRole("button", { name: "Поиск в PDF" }).click();
+    await doc.getByRole("searchbox", { name: "Текст для поиска" }).fill("Текст");
+    await doc.getByRole("button", { name: "Найти" }).click();
+    await doc.getByText("У PDF нет текстового слоя").waitFor();
+    await knowledge.getByRole("button", { name: "Закрыть вкладку «Без текстового слоя.pdf»" }).click();
   });
 
   await test("XLSX фильтруется, встраивается и обновляется при замене", async () => {
@@ -229,9 +265,9 @@ try {
     await open("books", { open: "book", id: bookId });
     await books.getByRole("button", { name: "Цитаты", exact: true }).click();
     await books.getByRole("button", { name: /Читать · Конспект для книги/ }).click();
-    const reader = knowledge.getByRole("dialog", { name: "Просмотр PDF" });
+    const reader = knowledge.getByRole("region", { name: "Просмотр PDF" });
     await reader.getByText("Страница 1 из 1").waitFor();
-    await reader.getByRole("button", { name: "Закрыть" }).click();
+    await knowledge.getByRole("button", { name: "Закрыть вкладку «Конспект для книги.pdf»" }).click();
     await open("statistics", { open: "dashboard" });
     const stats = app("statistics");
     await stats.locator("#stats-dashboard .dashboard-card").first().waitFor();
@@ -255,9 +291,23 @@ try {
     await go("today"); await shot("today-mobile");
     await page.clock.setFixedTime(new Date("2026-12-10T22:00:00+03:00"));
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    assert.equal(await page.locator("html").getAttribute("data-theme-phase"), "evening");
-    assert.match(await page.evaluate(() => document.documentElement.style.getPropertyValue("--hub-photo")), /senate\.webp/);
+    assert.equal(await page.locator("html").getAttribute("data-theme-phase"), "day");
+    await page.locator('[data-card="my-day"] [data-card-action]').click();
+    await page.locator("#my-day-dialog[data-senate]").waitFor();
+    assert.match(await page.locator("#my-day-dialog").evaluate(el => el.style.getPropertyValue("--senate-panorama")), /senate-panorama\.webp/);
     await shot("senate");
+    await page.locator("#my-day-dialog").getByRole("button", { name: "Закрыть" }).click();
+    await page.clock.setFixedTime(new Date("2026-12-10T12:00:00+03:00"));
+    await go("settings");
+    const schedule = page.locator("#theme-schedule");
+    await schedule.getByLabel("Включать по расписанию").uncheck();
+    await schedule.getByLabel("Включить Сенат вручную").check();
+    await schedule.getByLabel("Где показывать Сенат").selectOption("application");
+    await schedule.getByRole("button", { name: "Сохранить расписание темы" }).click();
+    await page.locator('html[data-theme-phase="evening"]').waitFor({ state: "attached" });
+    await schedule.getByLabel("Включить Сенат вручную").uncheck();
+    await schedule.getByRole("button", { name: "Сохранить расписание темы" }).click();
+    await page.locator('html[data-theme-phase="day"]').waitFor({ state: "attached" });
   });
 } finally {
   await browser.close();

@@ -46,11 +46,11 @@ export async function statisticsReport(first, after, builtIn, state) {
   const { validDate, occursOn, interval } = window.HubCalendar;
   const dates = reportDates(first, after), start = Date.parse(first);
   const read = (app, keys) => readData(builtIn, app, keys);
-  const [{ json: calendar }, { json: repetition }, { json: lists }, { json: knowledge }, { json: day }, { json: books }, activity] = await Promise.all([
+  const [{ json: calendar }, { json: repetition }, { json: lists }, { json: knowledge }, { json: day }, { json: books }, activity, { json: statistics }] = await Promise.all([
     read("calendar"), read("repetition", repetitionKeys), read("nine-lists"),
     builtIn("knowledge") ? core.dump("knowledge", "notes") : { json: {} },
     core.dump("hub", "day"),
-    read("books"), readChronosActivity(builtIn),
+    read("books"), readChronosActivity(builtIn), read("statistics"),
   ]);
 
   const plans = [];
@@ -86,8 +86,11 @@ export async function statisticsReport(first, after, builtIn, state) {
     day.seconds = positive(plan?.timed?.[day.date]);
   }
   const inbox = inboxReport(dates, state, lists, knowledge);
-  const myDay = dayModel(day, plan);
+  const myDay = dayModel(day, plan, activity, statistics);
+  const diary = buildDiary(dates, plan, statistics, activity);
   return { plans, reviews, ...diaryEntries(dates, plan), inbox,
+    studyDays: diary.days.map(row => ({ date: row.date, minutes: row.cells.some((cell, index) => diary.columns[index].type === "blocks" && cell.text !== "—")
+      ? row.study / 60000 : null })),
     goals: dates.map(date => myDay.summary(date)),
     tasks: taskReport(dates, lists),
     books: bookReport(dates, books, activity),
@@ -264,6 +267,17 @@ function diaryEntries(dates, plan) {
   return { diary, diaryColumns, blocks, diarySince };
 }
 
+export async function chronosCategories(builtIn, first, after) {
+  const [{ json }, { json: repetition }, records] = await Promise.all([
+    readData(builtIn, "statistics"), readData(builtIn, "repetition", [planKey]), readChronosActivity(builtIn),
+  ]);
+  const { blocks, diary } = diaryEntries(first && after ? reportDates(first, after, 31) : [], repetition[planKey]);
+  const manual = Object.create(null);
+  for (const entry of diary) if (entry.type === "blocks") manual[entry.id] = (manual[entry.id] || 0) + entry.minutes * 60000;
+  return { records, blocks, manual,
+    settings: Object.fromEntries(Object.entries(json).filter(([key]) => /^(categories|category-display|activity-categories|assignments)\//.test(key))) };
+}
+
 export async function statisticsDiary(first, after, builtIn) {
   const dates = reportDates(first, after, 31);
   const [{ json: repetition }, { json: statistics }, records] = await Promise.all([
@@ -271,7 +285,11 @@ export async function statisticsDiary(first, after, builtIn) {
     readData(builtIn, "statistics"),
     readChronosActivity(builtIn),
   ]);
-  const { diary, diaryColumns, blocks, diarySince } = diaryEntries(dates, repetition[planKey]);
+  return buildDiary(dates, repetition[planKey], statistics, records);
+}
+
+function buildDiary(dates, plan, statistics, records) {
+  const { diary, diaryColumns, blocks, diarySince } = diaryEntries(dates, plan);
   const { activityName, activityCategories, diaryDays } = window.HubStatisticsModel;
   const categories = new Map([["blocks", "Учебные блоки"], ...blocks.map(({ id, name }) => [id, name])]);
   for (const [key, name] of Object.entries(statistics)) {
@@ -313,7 +331,7 @@ function inboxReport(dates, { items, trashItems, deliveries, inboxMetrics }, lis
     if (!Number.isFinite(+date)) return undefined;
     return days.get(localDate(date));
   };
-  const captures = new Map(), trash = new Map(), destinations = new Map();
+  const captures = new Map(), trash = new Map(), destinations = new Map(), destinationDays = new Map();
   for (const [key, record] of Object.entries(lists)) {
     // Imported inbox entries carry the capture device, including after a list edit.
     if ((record?.inboxDeliveryId || typeof record?.device === "string") &&
@@ -339,6 +357,9 @@ function inboxReport(dates, { items, trashItems, deliveries, inboxMetrics }, lis
     const title = typeof metric.target === "string" && metric.target ? metric.target : metric.appId;
     if (!destinations.has(key)) destinations.set(key, { appId: metric.appId, type: metric.type, title, count: 0 });
     destinations.get(key).count++;
+    const dailyKey = JSON.stringify([day.date, key]);
+    if (!destinationDays.has(dailyKey)) destinationDays.set(dailyKey, { date: day.date, title, count: 0 });
+    destinationDays.get(dailyKey).count++;
     day.moved++;
   }
   for (const capturedAt of captures.values()) {
@@ -349,7 +370,8 @@ function inboxReport(dates, { items, trashItems, deliveries, inboxMetrics }, lis
     const day = dayFor(trashedAt);
     if (day) day.trashed++;
   }
-  return { days: [...days.values()], destinations: [...destinations.values()].sort((a, b) => b.count - a.count || a.title.localeCompare(b.title, "ru")) };
+  return { days: [...days.values()], destinationDays: [...destinationDays.values()],
+    destinations: [...destinations.values()].sort((a, b) => b.count - a.count || a.title.localeCompare(b.title, "ru")) };
 }
 
 function positive(value) {

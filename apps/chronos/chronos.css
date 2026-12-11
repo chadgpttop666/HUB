@@ -70,3 +70,14 @@ body { padding: clamp(14px, 3vw, 36px); }
 .chronos-color .hub-check { align-items: center; min-width: 0; gap: var(--space-2); }
 .chronos-color .hub-check input { margin-top: 0; }
 .chronos-color input[type="color"] { width: var(--control-lg); min-height: var(--control-lg); padding: var(--space-1); }
+.chronos-categories { inline-size: min(calc(100% - var(--space-6)), calc(var(--space-16) * 11)); max-block-size: calc(100dvh - var(--space-6)); overflow: auto; }
+.chronos-categories > * + * { margin-block-start: var(--space-3); }
+#category-form .hub-input { flex: 1 1 12ch; min-inline-size: 0; }
+#category-records li { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); align-items: center; gap: var(--space-2); padding-block: var(--space-2); }
+#category-records select { min-inline-size: 0; }
+#category-records strong { overflow-wrap: anywhere; }
+#category-records small { display: block; }
+#category-totals { overflow-x: auto; }
+#category-totals table { width: 100%; border-collapse: collapse; }
+#category-totals caption { text-align: start; color: var(--text-muted); }
+#category-totals :is(th, td) { text-align: start; border-bottom: 1px solid var(--line-soft); padding: var(--space-1); }

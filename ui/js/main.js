@@ -16,7 +16,7 @@ import { applyBrand, restoreLauncherBrand, renderBrand } from "./branding.js";
 import { openBackupExport } from "./backup.js";
 import { createMyDay } from "./my-day.js";
 import { dayPrefix, shiftDay } from "./my-day-data.js";
-import { dayReviewSources } from "./statistics-data.js";
+import { dayReviewSources, readChronosActivity } from "./statistics-data.js";
 import { checkedFiles, clipboardFiles, pickFiles } from "./app-api.js";
 import { isFileDrag, photoType } from "./capture-files.js";
 import { createVoiceCapture, voiceBlob } from "./voice.js";
@@ -49,6 +49,8 @@ const myDay = createMyDay({
   changed: () => { if (unlocked && view.name === "today") renderToday(); },
   onData: () => host?.statisticsChanged("hub", [dayPrefix]),
   sources: date => dayReviewSources(date, builtIn),
+  activity: () => readChronosActivity(builtIn),
+  reviewTheme: applyReviewTheme,
   source: (step, date) => {
     if (step === "inbox") go("triage");
     else if (step === "calendar") openApp("calendar", { open: "date", date: shiftDay(date, 1) }, "app.open");
@@ -135,12 +137,25 @@ async function loadCustomPhotos() {
     catch (e) { console.warn("фото темы не открылось", t.id, e); }
   }
 }
-// url() внутри переменной разрешается относительно hub.css, где она используется, поэтому адрес — абсолютный
+const themeImage = (id, name) => name ? `url('${new URL(`hub/themes/${id}/${name}`, location.href).href}')` : "none";
+// url() внутри переменной разрешается относительно hub.css, где она используется, поэтому адрес абсолютный.
 const themePhoto = t => {
   if (t.custom) return customPhotos.has(t.id) ? `url('${customPhotos.get(t.id)}')` : "none";
   const source = themes.find(theme => theme.id === t.photoTheme) || t;
-  return source.photo ? `url('${new URL(`hub/themes/${source.id}/${source.photo}`, location.href).href}')` : "none";
+  return themeImage(source.id, source.photo);
 };
+function applyReviewTheme(dialog, review) {
+  const theme = themeAt(selectedTheme(), savedThemeSchedule(), new Date(), "review");
+  const senate = review && theme.id === "marble" && theme.phase === "evening";
+  if (!senate) {
+    if (dialog.hasAttribute("data-senate")) { dialog.removeAttribute("style"); dialog.removeAttribute("data-senate"); }
+    return;
+  }
+  dialog.dataset.senate = "";
+  for (const [name, value] of Object.entries(theme.tokens || {})) dialog.style.setProperty(`--${name}`, value);
+  dialog.style.setProperty("--senate-stone", themePhoto(theme));
+  dialog.style.setProperty("--senate-panorama", themeImage(theme.id, theme.panorama));
+}
 function themePayload() { const t = currentTheme(); return { id: t.id, name: t.name, base: t.base, tokens: t.tokens || {} }; }
 let appliedTokens = {}, appliedTheme;
 let lastBarColor;
@@ -176,6 +191,7 @@ function applyTheme() {
     appliedTokens = tokens;
     html.style.setProperty("--hub-photo", photo);
     html.style.setProperty("--hub-photo-pos", position);
+    html.style.setProperty("--hub-panorama", themeImage(t.id, t.panorama));
     updateSystemBar();
     if (host) host.broadcastTheme();
   }
@@ -195,6 +211,8 @@ function applyTheme() {
 const themeModeLabel = theme => theme.phase === "evening" ? `Вечернее оформление · ${theme.name}` : `Дневное оформление · ${theme.name}`;
 function refreshScheduledTheme() {
   if (!themes.length) return;
+  const day = $("#my-day-dialog[open]");
+  if (day) applyReviewTheme(day, ["review", "result"].includes(day.dataset.dayScreen));
   const active = currentTheme();
   if (html.dataset.activeTheme === active.id && html.dataset.themePhase === active.phase) return;
   applyTheme();
@@ -291,6 +309,9 @@ function phoneCapture() {
 phoneMQ.addEventListener("change", () => { phoneCapture(); if (unlocked && view.name === "today") renderToday(); });
 function openApp(id, action, event) {
   if (!host.apps.has(id)) return;
+  if (id === "statistics" && action?.open === "categories" && builtIn("statistics") && builtIn("chronos")) {
+    id = "chronos";
+  }
   recentApps.splice(0, recentApps.length, id, ...recentApps.filter(x => x !== id).slice(0, 5));
   closeSnoozeMenu();
   const screen = id === "statistics" && ["dashboard", "overview", "planner", "review", "categories", "diary-settings"].includes(action?.open) ? action.open : null;
@@ -1041,6 +1062,9 @@ function renderSettings() {
       <form class="shell-theme-schedule" id="theme-schedule">
         <h3 class="hub-label">Вечерний режим</h3>
         <label><input type="checkbox" name="enabled"${schedule.enabled ? " checked" : ""}> Включать по расписанию</label>
+        ${cur.id === "marble" ? `<label class="hub-check"><input type="checkbox" name="manual"${schedule.manual ? " checked" : ""}><span>Включить Сенат вручную</span></label>
+          <label class="hub-field"><span class="hub-label">Где показывать Сенат</span><select name="scope" class="hub-input">
+            <option value="review">В вечернем ревью</option><option value="application"${schedule.scope === "application" ? " selected" : ""}>Во всём Хабе</option></select></label>` : ""}
         <div class="shell-form-row">
           <label class="hub-field"><span class="hub-label">С</span><input class="hub-input" type="time" name="start" value="${esc(schedule.start)}" required></label>
           <label class="hub-field"><span class="hub-label">До</span><input class="hub-input" type="time" name="end" value="${esc(schedule.end)}" required></label>
@@ -1104,13 +1128,13 @@ function renderSettings() {
   $("#settings-celebrations").onchange = event => state.setSetting("celebrations", event.target.checked);
   $("#theme-schedule").onsubmit = event => {
     event.preventDefault();
-    const { enabled, start, end } = Object.fromEntries(new FormData(event.currentTarget));
+    const { enabled, start, end, manual, scope } = Object.fromEntries(new FormData(event.currentTarget));
     if (enabled && (!validThemeTime(start) || !validThemeTime(end) || start === end)) {
       $("#theme-schedule-status").textContent = "Укажите разное время начала и окончания.";
       return;
     }
     const schedules = { ...state.settings.themeSchedules };
-    schedules[cur.id] = { enabled: Boolean(enabled), start, end };
+    schedules[cur.id] = { enabled: Boolean(enabled), start, end, ...(cur.id === "marble" ? { manual: Boolean(manual), scope } : {}) };
     if (cur.id === "forest") delete schedules["forest-evening"];
     state.setSetting("themeSchedules", schedules);
     toast("Расписание темы сохранено", { icon: "check" });

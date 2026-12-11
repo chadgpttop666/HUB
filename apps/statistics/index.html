@@ -11,12 +11,8 @@
   <header class="stats-header">
     <h1 class="hub-page-title">Статистика</h1>
     <button id="stats-export" type="button" class="hub-btn hub-btn--primary" disabled hidden><i data-icon="download"></i> Выгрузить</button>
-    <nav class="stats-nav" aria-label="Разделы статистики">
-      <button type="button" data-screen="dashboard" aria-pressed="true">Панели</button>
-      <button type="button" data-screen="overview" aria-pressed="false">История и отчёты</button>
-      <button type="button" data-screen="my-day">Мой день</button>
-      <button type="button" data-screen="categories" aria-pressed="false">Категории Хроноса</button>
-    </nav>
+    <button id="return-to-panels" class="hub-btn hub-btn--sm hub-btn--quiet" type="button" data-screen="dashboard" hidden>К панелям</button>
+    <button id="open-day-from-history" class="hub-btn hub-btn--sm hub-btn--quiet" type="button" data-screen="my-day" hidden>Мой день</button>
   </header>
 
   <section id="stats-dashboard" hidden aria-label="Панели статистики"></section>
@@ -106,7 +102,7 @@
     <section class="stats-panel stats-block" aria-labelledby="diary-heading">
       <div class="stats-heading">
         <h2 class="hub-section-title" id="diary-heading">История дневника</h2>
-        <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" data-screen="diary-settings"><i data-icon="settings"></i> Дела и перенос</button>
+        <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" data-screen="diary-settings"><i data-icon="settings"></i> Настройки прежнего дневника</button>
       </div>
       <dl class="stats-summary" id="diary-summary"></dl>
       <div id="study-chart"></div>
@@ -118,22 +114,6 @@
     </section>
   </div>
 
-  <section id="stats-categories" class="stats-panel" hidden>
-    <h2 class="hub-section-title">Категории занятий</h2>
-    <p class="hub-muted">Выберите цвета и отметьте приоритетные категории для главного графика. Категория занятия применяется ко всем записям с этим названием.</p>
-    <form id="category-form" class="category-form">
-      <input id="category-name" class="hub-input" aria-label="Название категории" placeholder="Название категории" maxlength="60" required>
-      <button type="submit" class="hub-btn"><i data-icon="plus"></i> Добавить</button>
-    </form>
-    <div id="category-totals" class="stats-overflow"></div>
-    <div class="stats-heading">
-      <h3>Занятия Хроноса</h3>
-      <label class="category-filter">Показать <select class="hub-input" id="category-filter"></select></label>
-    </div>
-    <p id="category-message" class="hub-hint" role="status" hidden></p>
-    <ul id="category-records" class="category-records"></ul>
-    <button id="category-more" type="button" class="hub-btn hub-btn--quiet" hidden>Показать ещё</button>
-  </section>
 </main>
 
 <dialog id="export-dialog" class="hub-dialog stats-dialog">

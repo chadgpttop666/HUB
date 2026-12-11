@@ -7,9 +7,30 @@ body { padding: clamp(12px, 2vw, 28px); }
 .calendar-head, .calendar-toolbar { justify-content: space-between; }
 #schedule-panel, #occasions-panel, #occasions-list { display: grid; gap: var(--space-4); min-width: 0; }
 .occasion-group .hub-list { margin-top: var(--space-2); }
-.occasion-row { width: 100%; display: grid; grid-template-columns: minmax(4.5rem, 0.18fr) 1fr; gap: var(--space-2); min-height: 48px; align-items: baseline; text-align: start; color: var(--text); font: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-md); padding: var(--space-3); overflow-wrap: anywhere; cursor: pointer; }
+.occasion-hero { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); }
+.occasion-hero time { display: grid; align-content: center; justify-items: center; min-inline-size: var(--space-16); min-block-size: var(--space-16); background: var(--surface-sunken); border-radius: var(--radius-md); color: var(--accent); }
+.occasion-hero time strong { font-size: var(--font-size-3xl); line-height: 1.1; }
+.occasion-hero time span, .occasion-hero p { font-size: var(--font-size-sm); }
+.occasion-hero p { margin: 0; }
+.occasion-hero button[data-occasion-id] { padding-inline: 0; font-size: var(--font-size-lg); text-align: start; white-space: normal; }
+.occasion-filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, calc(var(--space-16) * 3)); gap: var(--space-2); }
+.occasion-filters > * { min-inline-size: 0; inline-size: 100%; }
+.occasion-row { width: 100%; display: grid; grid-template-columns: var(--space-8) minmax(0, 1fr) auto; gap: var(--space-2); min-height: var(--space-12); align-items: center; text-align: start; color: var(--text); font: inherit; background: var(--surface); border: 1px solid var(--line-soft); border-radius: var(--radius-md); padding: var(--space-2) var(--space-3); overflow-wrap: anywhere; cursor: pointer; }
 .occasion-row time { color: var(--accent); }
 .occasion-row .hub-row__meta { display: block; white-space: pre-wrap; }
+.occasion-reminders { border: 0; padding: 0; display: grid; gap: var(--space-2); }
+.occasion-extra-fields { display: grid; gap: var(--space-3); margin-block-start: var(--space-2); }
+#occasion-extra > summary { cursor: pointer; color: var(--text-muted); }
+#occasion-dialog .hub-dialog__actions { position: sticky; inset-block-end: 0; padding-block-start: var(--space-2); background: var(--surface); }
+#occasion-time { inline-size: max-content; }
+#occasion-form .hub-check { display: flex; align-items: center; gap: var(--space-2); min-block-size: var(--control-md); }
+#occasion-form input[name="yearly"] { flex: none; inline-size: var(--space-4); block-size: var(--space-4); min-block-size: 0; padding: 0; }
+#occasion-date-error:empty, #occasion-status:empty { display: none; }
+@media (max-width: 470px) {
+  .occasion-hero { grid-template-columns: auto minmax(0, 1fr); }
+  .occasion-hero [data-occasion-capture] { grid-column: 2; justify-self: start; }
+  .occasion-filters { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+}
 .occasion-badges { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-bottom: var(--space-2); }
 .occasion-week { padding-inline: var(--space-2); }
 .occasion-mark { display: inline-block; vertical-align: middle; width: 0.42rem; height: 0.42rem; margin-inline-start: 0.22rem; background: currentColor; border-radius: 50%; }

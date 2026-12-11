@@ -1,0 +1,29 @@
+{
+  "id": "empire",
+  "name": "Империя",
+  "base": "dark",
+  "photo": "empire.webp",
+  "photoPosition": "50% 50%",
+  "greeting": "auto",
+  "photoSource": "Локальный фон из комплекта римских тем Хаба",
+  "tokens": {
+    "bg": "#17130f",
+    "surface": "#241b16e8",
+    "surface-strong": "#241b16",
+    "surface-hover": "#31251d",
+    "surface-sunken": "#17130f",
+    "text": "#f0e5d4",
+    "text-muted": "#d1bda5",
+    "accent": "#d8aa6a",
+    "accent-hover": "#f3d9b6",
+    "on-accent": "#17130f",
+    "line": "#69513c",
+    "line-soft": "#69513cab",
+    "focus": "#d8aa6a",
+    "accent-soft": "#d8aa6a26",
+    "scrim-top": "#17130f40",
+    "scrim-mid": "#17130f24",
+    "scrim-bottom": "#17130f54",
+    "scrim-lock": "#17130f80"
+  }
+}

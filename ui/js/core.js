@@ -104,9 +104,9 @@ const tauriCore = {
   },
   droppedPackage: path => T.core.invoke("dropped_package", { path }),
   readDroppedFile: path => T.core.invoke("read_dropped_file", { path }),
-  async saveExport(name, blob) {
+  async saveExport(name, blob, { openPdf = false } = {}) {
     return T.core.invoke("save_export", new Uint8Array(await blob.arrayBuffer()), {
-      headers: { "hub-filename": encodeURIComponent(name) },
+      headers: { "hub-filename": encodeURIComponent(name), ...(openPdf ? { "hub-open-pdf": "1" } : {}) },
     });
   },
   shareBookImage: /Android/i.test(navigator.userAgent)

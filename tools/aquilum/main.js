@@ -69,6 +69,8 @@ let graphTheme = 0;
 let activeId = null;
 let view = null;
 let tabs = [];
+const pdfTabs = new Map();
+let activePdf = null, pdfView;
 let filesInWorkspace = [];
 const phoneEditor = window.matchMedia("(max-width: 600px), (max-width: 980px) and (pointer: coarse)");
 const desktopInspector = window.matchMedia("(min-width: 930px)");
@@ -354,6 +356,7 @@ function renderGraph() {
 }
 
 function showGraph(open) {
+  if (open && activePdf) { hidePdf(); renderTabs(); }
   if (graphPanel.hidden === !open) return;
   graphButton.setAttribute("aria-pressed", String(open));
   element("mobile-graph").setAttribute("aria-pressed", String(open));
@@ -384,20 +387,10 @@ function renderTabs() {
     tab.id = `tab-${id}`;
     tab.setAttribute("role", "tab");
     tab.setAttribute("aria-controls", "note");
-    tab.setAttribute("aria-selected", String(activeId === id));
+    tab.setAttribute("aria-selected", String(!activePdf && activeId === id));
     tab.title = notePath(note);
     tab.prepend(icon("file-text"));
     contextRow(tab, event => openContextMenu(event, noteActions(note)));
-    tab.onkeydown = event => {
-      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-      event.preventDefault();
-      const position = tabs.indexOf(id);
-      const index = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
-        : (position + (event.key === "ArrowLeft" ? -1 : 1) + tabs.length) % tabs.length;
-      const next = tabs[index];
-      openNote(next);
-      element(`tab-${next}`)?.focus();
-    };
     const close = button("", () => closeTab(id));
     close.className = "tab-close";
     close.setAttribute("aria-label", `Закрыть вкладку «${noteName(note)}»`);
@@ -405,20 +398,84 @@ function renderTabs() {
     group.append(tab, close);
     return group;
   }));
-  if (!tabs.length) {
+  for (const [id, file] of pdfTabs) {
+    const group = document.createElement("div");
+    group.className = "workspace-tab";
+    const tab = button(file.name, () => { toggleTabs(false); showPdf(id); });
+    tab.id = `pdf-tab-${id}`;
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-controls", "pdf-document");
+    tab.setAttribute("aria-selected", String(activePdf === id));
+    tab.title = file.name;
+    tab.prepend(icon("file-text"));
+    const close = button("", () => {
+      pdfTabs.delete(id);
+      if (activePdf === id) hidePdf();
+      renderTabs();
+      (activeId ? element(`tab-${activeId}`) : element("tab-new"))?.focus();
+    });
+    close.className = "tab-close";
+    close.setAttribute("aria-label", `Закрыть вкладку «${file.name}»`);
+    close.append(icon("x"));
+    group.append(tab, close);
+    bar.append(group);
+  }
+  if (!tabs.length && !pdfTabs.size) {
     const home = document.createElement("span");
     home.className = "workspace-start";
     home.textContent = vaultName();
     bar.append(home);
   }
+  bar.onkeydown = event => {
+    const current = event.target.closest('[role="tab"]');
+    if (!current || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const items = [...bar.querySelectorAll('[role="tab"]')];
+    const position = items.indexOf(current);
+    const index = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
+      : (position + (event.key === "ArrowLeft" ? -1 : 1) + items.length) % items.length;
+    const id = items[index].id;
+    items[index].click();
+    element(id)?.focus();
+  };
   const active = getNote(activeId);
   element("note-path").textContent = active ? [vaultName(), folderPath(active.folderId), noteName(active)].filter(Boolean).join(" / ") : "";
   element("note").setAttribute("aria-labelledby", active ? `tab-${active.id}` : "");
   HubUI.icons(bar);
-  element("mobile-tab-count").textContent = tabs.length || "";
-  if (active) element(`tab-${active.id}`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  element("mobile-tab-count").textContent = tabs.length + pdfTabs.size || "";
+  const selectedTab = activePdf ? element(`pdf-tab-${activePdf}`) : active && element(`tab-${active.id}`);
+  selectedTab?.scrollIntoView({ block: "nearest", inline: "nearest" });
   const saved = JSON.stringify({ ids: tabs, active: activeId });
   if (localStorage.getItem(tabKey()) !== saved) localStorage.setItem(tabKey(), saved);
+}
+
+function hidePdf() {
+  if (!activePdf) return;
+  pdfView?.destroy();
+  pdfView = undefined;
+  activePdf = null;
+  element("pdf-document").hidden = true;
+  document.querySelector(".knowledge").classList.remove("knowledge--pdf");
+  element("note").hidden = !activeId;
+  element("document-toolbar").hidden = !activeId;
+  element("empty").hidden = Boolean(activeId);
+}
+
+function showPdf(id) {
+  const file = pdfTabs.get(id);
+  if (!file || activePdf === id) return;
+  flushDrafts();
+  hidePdf();
+  showGraph(false);
+  activePdf = id;
+  toggleFiles(false);
+  for (const id of ["note", "document-toolbar", "empty"]) element(id).hidden = true;
+  const panel = element("pdf-document");
+  panel.hidden = false;
+  panel.setAttribute("aria-labelledby", `pdf-tab-${id}`);
+  document.querySelector(".knowledge").classList.add("knowledge--pdf");
+  renderTabs();
+  pdfView = openPdf(file, panel);
 }
 
 function closeTab(id) {
@@ -435,6 +492,8 @@ function closeTab(id) {
 
 function workspaceChanged(options) {
   if (options?.sameVault) { renderNoteIndex(); return; }
+  hidePdf();
+  pdfTabs.clear();
   closeContextMenu();
   flushDrafts();
   closeNote();
@@ -497,6 +556,7 @@ function openNote(id, { external = false, replace = false } = {}) {
     return;
   }
   if (vaultOf(note) !== currentVault() && !selectVault(vaultOf(note))) return;
+  if (activePdf) { hidePdf(); renderTabs(); }
   if (!external) showGraph(false);
   if (!tabs.includes(id)) {
     const position = tabs.indexOf(activeId);
@@ -586,7 +646,7 @@ function closeNote() {
   element("outline-panel").hidden = true;
   element("note").hidden = true;
   element("document-toolbar").hidden = true;
-  element("empty").hidden = !graphPanel.hidden;
+  element("empty").hidden = Boolean(activePdf) || !graphPanel.hidden;
   updateControls();
 }
 
@@ -890,6 +950,9 @@ function openWorkspaceMenu(event, anchor = element("tree-tools")) {
 
 async function refreshTreeFiles() {
   filesInWorkspace = (await listAttachments()).filter(file => !isImage(file));
+  const existing = new Set(filesInWorkspace.map(file => file.base.split("/").at(-1)));
+  for (const id of pdfTabs.keys()) if (!existing.has(id)) pdfTabs.delete(id);
+  if (activePdf && !pdfTabs.has(activePdf)) hidePdf();
   renderLists();
 }
 
@@ -907,7 +970,9 @@ async function openAttachment(file) {
   } else if (isBook(file)) {
     await openReader(file, passage => insertAtEnd(file.noteId, passage.split("\n").map(line => `> ${line}`).join("\n")));
   } else if (/\.pdf$/i.test(file.name)) {
-    await openPdf(file);
+    const id = file.base.split("/").at(-1);
+    pdfTabs.set(id, file);
+    showPdf(id);
   } else if (/\.xlsx$/i.test(file.name)) {
     openExcel(file);
   } else {
@@ -1198,12 +1263,12 @@ async function start() {
     void persist(activeId, true);
   });
   hub.on("app.visibility", visible => {
-    if (!visible) flushDrafts();
+    if (!visible) { flushDrafts(); pdfView?.save(); }
   });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) flushDrafts();
   });
-  window.addEventListener("pagehide", flushDrafts);
+  window.addEventListener("pagehide", () => { flushDrafts(); pdfView?.save(); });
   workspaceChanged();
   await refreshTreeFiles();
   document.querySelector(".knowledge").inert = false;

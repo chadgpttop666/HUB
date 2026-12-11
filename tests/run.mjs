@@ -418,14 +418,15 @@ await test("Мой день: история целей, завершение р�
     await dayPage.reload();
     await dayPage.locator("[data-card=my-day] [data-card-action]").click();
     const day = dayPage.locator("#my-day-dialog");
-    await day.getByLabel("Дата «Моего дня»").fill("2026-12-08");
-    eq(await day.getByLabel("Статус цели «Прогулка»").inputValue(), "yes");
-    await day.getByLabel("Дата «Моего дня»").fill("2026-12-09");
-    await day.getByLabel("Статус цели «Прогулка»").selectOption("yes");
+    await day.getByRole("button", { name: "Предыдущий день" }).click();
+    eq(await day.getByRole("button", { name: "Выполнено: Прогулка" }).getAttribute("aria-pressed"), "true");
+    await day.getByRole("button", { name: "Следующий день" }).click();
+    await day.getByRole("button", { name: "Выполнено: Прогулка" }).click();
     await day.getByRole("button", { name: "Добавить на этот день" }).click();
     await day.getByLabel("Название цели").fill("Прочитать статью");
     await day.getByRole("button", { name: "Сохранить", exact: true }).click();
-    await day.getByLabel("Статус цели «Прочитать статью»").selectOption("no");
+    await day.getByLabel("Статус цели «Прочитать статью»").click();
+    await day.getByRole("button", { name: "Не выполнено", exact: true }).click();
     await day.getByRole("button", { name: "Вечернее ревью" }).click();
     await day.locator("[data-review-step=goals]").click();
     await day.getByRole("button", { name: "Готово, следующий этап" }).click();
@@ -457,7 +458,7 @@ await test("Мой день: история целей, завершение р�
     const edit = stats.getByRole("dialog", { name: "Новая карточка" });
     await edit.getByLabel("Источники и показатели").selectOption("goalRate");
     assert((await edit.getByLabel("Источники и показатели").innerText()).includes("Личные проверки"), "зарегистрированный показатель доступен в редакторе");
-    await edit.getByLabel("График", { exact: true }).selectOption("number");
+    await edit.getByText("Число", { exact: true }).click();
     await edit.getByLabel("Название", { exact: true }).fill("Мои цели");
     await edit.getByText("50 %", { exact: true }).waitFor();
     await edit.getByRole("button", { name: "Сохранить", exact: true }).click();
@@ -1758,6 +1759,15 @@ await test("Статистика: дела, Корзина, автоматиче
     await stats.locator("#overall-time > summary").click();
     await stats.locator("#stats-plan:text-is('3')").waitFor();
     eq(await stats.locator("#stats-total").innerText(), "2 ч 5 мин");
+    const dashboardTime = await stats.locator("body").evaluate(async () => {
+      const { series, format } = window.HubDashboardModel;
+      const { activityName } = window.HubStatisticsModel;
+      const span = { first: "2026-11-30", after: "2026-12-07", through: "2026-12-06" };
+      const [report, records] = await Promise.all([hub.stats.report(span.first, span.after), hub.stats.activity()]);
+      const result = series({ metric: "minutes", chart: "number" }, { report, records, categories: new Map(), categoryFor: activityName }, span);
+      return format(result.value, result.unit);
+    });
+    eq(dashboardTime, "2 ч 5 мин", "панель и подробный отчёт дают одинаковое время за неделю");
     eq(await stats.locator("#stats-reviews").innerText(), "5");
     assert((await stats.locator("#stats-reviews-info").innerText()).includes("50%"));
     await stats.getByRole("button", { name: "По делам" }).click();
@@ -1783,20 +1793,25 @@ await test("Статистика: дела, Корзина, автоматиче
     eq(await stats.locator("#stats-total").innerText(), "2 ч 5 мин", "подгрузка дневника не меняет период отчёта");
     await overview.screenshot({ path: join(out, "21-statistics-overview.png"), animations: "disabled" });
 
-    await stats.getByRole("button", { name: "Категории Хроноса", exact: true }).click();
-    const study = stats.getByRole("combobox", { name: "Категория: Учусь", exact: true });
+    const categories = overview.frameLocator('iframe[data-app="chronos"]');
+    const openCategories = async () => {
+      await overview.evaluate(() => window.__hubShell.openApp("chronos", { open: "categories", date: "2026-12-02" }, "app.open"));
+      await categories.getByRole("combobox", { name: "Категория: Учусь" }).waitFor();
+    };
+    await openCategories();
+    const study = categories.getByRole("combobox", { name: "Категория: Учусь", exact: true });
     eq(await study.count(), 1, "две записи «Учусь» показаны одной строкой");
     eq(await study.inputValue(), "blocks", "перенос сохранённой категории записи");
-    await stats.locator("#category-records").getByText("1 ч 35 мин · 2 записи").waitFor();
+    await categories.locator("#category-records").getByText("1 ч 35 мин · 2 записи").waitFor();
     await study.selectOption("unassigned");
-    await stats.getByText("Категория занятия сохранена.").waitFor();
-    const category = stats.getByRole("row", { name: /Учебные блоки/ });
+    await categories.getByText("Категория занятия сохранена.").waitFor();
+    const category = categories.getByRole("row", { name: /Учебные блоки/ });
     eq(await category.locator("td:nth-last-child(-n+2)").allTextContents(), ["0 мин", "50 мин"]);
-    await overview.evaluate(async () => { await window.__hubShell.host.reload("statistics"); });
-    await stats.getByRole("button", { name: "Категории Хроноса", exact: true }).click();
+    await overview.evaluate(async () => { await window.__hubShell.host.reload("chronos"); });
+    await openCategories();
     eq(await study.inputValue(), "unassigned", "сброс категории не возвращает прежнее назначение");
     await study.selectOption("blocks");
-    await stats.getByText("Категория занятия сохранена.").waitFor();
+    await categories.getByText("Категория занятия сохранена.").waitFor();
     await overview.evaluate(async () => {
       const { core, host } = window.__hubShell, key = "records/r-study-new";
       await core.set("chronos", key, {
@@ -1804,26 +1819,27 @@ await test("Статистика: дела, Корзина, автоматиче
       });
       host.activityChanged([key]);
     });
-    await stats.locator("#category-records").getByText("2 ч · 3 записи").waitFor();
+    await categories.locator("#category-records").getByText("2 ч · 3 записи").waitFor();
     eq(await category.locator("td:nth-last-child(-n+2)").allTextContents(), ["2 ч", "50 мин"], "новая запись наследует категорию по названию");
-    await stats.getByRole("textbox", { name: "Название категории" }).fill("Самообучение");
-    await stats.getByRole("button", { name: "Добавить", exact: true }).click();
-    await stats.getByRole("combobox", { name: "Категория: Читаю" }).selectOption({ label: "Самообучение" });
-    await stats.getByText("Категория занятия сохранена.").waitFor();
-    const color = stats.getByLabel("Цвет категории «Самообучение»");
+    await categories.getByRole("textbox", { name: "Название категории" }).fill("Самообучение");
+    await categories.getByRole("button", { name: "Добавить", exact: true }).click();
+    await categories.getByRole("combobox", { name: "Категория: Читаю" }).selectOption({ label: "Самообучение" });
+    await categories.getByText("Категория занятия сохранена.").waitFor();
+    const color = categories.getByLabel("Цвет категории «Самообучение»");
     await color.fill("#a439c9");
-    await stats.getByLabel("Приоритет категории «Самообучение»").check();
-    await stats.getByRole("button", { name: "История и отчёты", exact: true }).click();
+    await categories.getByLabel("Приоритет категории «Самообучение»").check();
+    await overview.evaluate(() => window.__hubShell.openApp("statistics", { open: "overview" }, "app.open"));
     await stats.getByRole("heading", { name: "Приоритетные категории" }).waitFor();
     eq(await stats.locator("#priority-time").innerText(), "30 мин");
     eq(await stats.locator("#priority-days .swatch").first().evaluate(swatch => swatch.style.getPropertyValue("--swatch")), "#a439c9");
-    await overview.evaluate(async () => { await window.__hubShell.host.reload("statistics"); });
-    await stats.getByRole("button", { name: "Категории Хроноса", exact: true }).click();
-    eq(await stats.getByRole("combobox", { name: "Категория: Учусь" }).inputValue(), "blocks");
-    assert((await stats.getByRole("combobox", { name: "Категория: Читаю" }).inputValue()).startsWith("custom-"));
+    await overview.evaluate(async () => { await window.__hubShell.host.reload("chronos"); });
+    await openCategories();
+    eq(await categories.getByRole("combobox", { name: "Категория: Учусь" }).inputValue(), "blocks");
+    assert((await categories.getByRole("combobox", { name: "Категория: Читаю" }).inputValue()).startsWith("custom-"));
     eq(await color.inputValue(), "#a439c9");
-    assert(await stats.getByLabel("Приоритет категории «Самообучение»").isChecked());
+    assert(await categories.getByLabel("Приоритет категории «Самообучение»").isChecked());
 
+    await overview.evaluate(() => window.__hubShell.openApp("statistics", { open: "overview" }, "app.open"));
     await stats.getByRole("button", { name: "Выгрузить" }).click();
     const dialog = stats.getByRole("dialog");
     await dialog.getByLabel("Календарь · запланированные события").uncheck();
@@ -1840,7 +1856,6 @@ await test("Статистика: дела, Корзина, автоматиче
       [["Хронос", "Учебные блоки", 20], ["Хронос", "Учебные блоки", 75], ["Хронос", "Учебные блоки", 25]]);
     assert(exportData.rows.every(row => !Object.hasOwn(row, "title") && !Object.hasOwn(row, "note")));
 
-    await stats.getByRole("button", { name: "История и отчёты", exact: true }).click();
     await stats.locator('[data-diary-date="2026-12-01"]').click();
     const datedGoals = overview.getByRole("dialog", { name: "Мой день" });
     eq(await datedGoals.getByLabel("Дата «Моего дня»").inputValue(), "2026-12-01");
@@ -1884,11 +1899,12 @@ await test("Статистика: дела, Корзина, автоматиче
     eq((await repetition.locator("#repetition-tabs button").allTextContents()).map(text => text.trim()), ["Повторение", "База", "Плеер"]);
 
     await overview.evaluate(() => window.__hubShell.openApp("statistics", { open: "overview" }, "app.open"));
-    await stats.getByRole("button", { name: "Дела и перенос" }).click();
+    await stats.getByRole("button", { name: "Настройки прежнего дневника" }).click();
     await repetition.getByRole("heading", { name: "Дела и перенос", exact: true }).waitFor();
     await repetition.getByText("Перенос из Obsidian", { exact: true }).waitFor();
     await repetition.getByRole("button", { name: "К обзору" }).click();
-    await stats.locator("#overall-time:not([open]) > summary").click();
+    const collapsed = stats.locator("#overall-time:not([open]) > summary");
+    if (await collapsed.isVisible()) await collapsed.click();
     await stats.getByRole("button", { name: "Подробнее", exact: true }).click();
     await repetition.getByRole("heading", { name: "Подробно о повторении" }).waitFor();
     await repetition.getByRole("button", { name: "Обзор", exact: true }).click();

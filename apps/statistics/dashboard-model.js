@@ -30,11 +30,16 @@
     answers: { source: "review", title: "Ответы в Повторении", unit: "count" },
     remembered: { source: "review", title: "Доля ответов «Помню»", unit: "percent", ratio: true },
     study: { source: "review", title: "Время повторения", unit: "time" },
+    studyDiary: { source: "my-day", title: "Время учебных блоков", unit: "time" },
     notes: { source: "knowledge", title: "Создано заметок", unit: "count" },
+    notesCreated: { source: "knowledge", title: "Создано заметок в Хабе", unit: "count" },
     editedNotes: { source: "knowledge", title: "Последние изменения заметок", unit: "count" },
     captured: { source: "inbox", title: "Добавлено в Корзину", unit: "count" },
     moved: { source: "inbox", title: "Перенесено из Корзины", unit: "count" },
     discarded: { source: "inbox", title: "Удалено из Корзины", unit: "count" },
+    inboxDestination: { source: "inbox", title: "Куда перенесены записи", unit: "count" },
+    diaryMinutes: { source: "my-day", title: "Время в дневнике", unit: "time" },
+    diaryMarks: { source: "my-day", title: "Отметки в дневнике", unit: "count" },
     obligations: { source: "calendar", title: "Обязательства календаря", unit: "count" },
     booksRead: { source: "books", title: "Прочитано книг", unit: "count" },
     readingTime: { source: "books", title: "Время чтения", unit: "time" },
@@ -59,13 +64,23 @@
 
   function range(settings, now = new Date()) {
     const today = localDate(now);
-    let first = today, through = today;
-    if (settings.period === "week") first = shift(today, -((now.getDay() + 6) % 7));
-    else if (settings.period === "month") first = today.slice(0, 7) + "-01";
-    else if (settings.period === "year") first = today.slice(0, 4) + "-01-01";
-    else if (settings.period === "custom" && validDate(settings.first) && validDate(settings.through)) {
+    const anchor = validDate(settings.anchor) && settings.anchor < today ? settings.anchor : today;
+    let first = anchor, through = anchor;
+    const month = Number(anchor.slice(5, 7));
+    const months = settings.period === "month" ? 1 : settings.period === "quarter" ? 3 : settings.period === "year" ? 12 : 0;
+    if (settings.period === "week") {
+      first = shift(anchor, -((noon(anchor).getDay() + 6) % 7));
+      through = shift(first, 6);
+    } else if (months) {
+      const start = noon(anchor);
+      start.setMonth(Math.floor((month - 1) / months) * months, 1);
+      first = localDate(start);
+      start.setMonth(start.getMonth() + months, 0);
+      through = localDate(start);
+    } else if (settings.period === "custom") {
+      if (!validDate(settings.first) || !validDate(settings.through)) throw Error("Укажите начало и конец диапазона");
       ({ first, through } = settings);
-    } else if (settings.period !== "day") first = shift(today, -(Math.min(366, Math.max(1, Number(settings.recent) || 14)) - 1));
+    } else if (settings.period !== "day") first = shift(anchor, -(Math.min(366, Math.max(1, Number(settings.recent) || 14)) - 1));
     through = through > today ? today : through;
     const after = shift(through, 1);
     const count = daysBetween(first, after);
@@ -163,11 +178,18 @@
       case "answers": return flat("reviews", row => row.answers || null);
       case "remembered": return ratios("reviews", row => [row.remembered, row.graded]);
       case "study": return flat("reviews", row => row.seconds ? row.seconds / 60 : null);
+      case "studyDiary": return flat("studyDays", row => row.minutes);
       case "notes": return flat("creations", row => report.available?.knowledge ? row.knowledgeNotes : null);
+      case "notesCreated": return flat("creations", row => report.available?.knowledge || report.available?.lists ? row.knowledgeNotes + row.listNotes : null);
       case "editedNotes": return flat("creations", row => report.available?.knowledge ? row.knowledgeEdited : null);
       case "captured": return flat("inboxDays", row => row.added);
       case "moved": return flat("inboxDays", row => row.moved);
       case "discarded": return flat("inboxDays", row => row.trashed);
+      case "inboxDestination": return (report.inbox?.destinationDays || []).map(row => ({ date: row.date, activity: row.title, value: row.count }));
+      case "diaryMinutes": return (report.diary || []).filter(row => Number.isFinite(row.minutes))
+        .map(row => ({ date: row.date, activity: row.title, value: row.minutes }));
+      case "diaryMarks": return (report.diary || []).filter(row => typeof row.value === "boolean" || typeof row.value === "string")
+        .map(row => ({ date: row.date, activity: row.title, value: Number(row.value !== false && row.value !== "Отдых") }));
       case "obligations": return report.plans.filter(row => row.time).map(row => ({ date: row.date, value: 1 }));
       case "booksRead": return flat("books", row => row.read);
       case "readingTime": return flat("books", row => row.minutes);
@@ -198,6 +220,7 @@
       if (["category", "activity", "genre"].includes(card.group)) return row[card.group] || "—";
       if (card.group === "month") return row.date.slice(0, 7);
       if (card.group === "week") return shift(row.date, -((noon(row.date).getDay() + 6) % 7));
+      if (card.group === "weekday") return String((noon(row.date).getDay() + 6) % 7);
       return row.date;
     };
     const batches = new Map();
@@ -206,8 +229,10 @@
       if (!batches.has(label)) batches.set(label, []);
       batches.get(label).push(row);
     }
+    const labels = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
     let points = [...batches].map(([label, items]) => ({ label, date: items[0].date, value: reduce(items) }))
       .sort((a, b) => a.label.localeCompare(b.label, "ru"));
+    if (card.group === "weekday") points = points.map(row => ({ ...row, label: labels[Number(row.label)] }));
     if (card.chart === "rank") points = points.sort((a, b) => b.value - a.value);
     const byDay = new Map();
     for (const row of filtered) {
@@ -224,6 +249,7 @@
       points = points.map((item, index) => ({ ...item, trend: aggregate(points.slice(Math.max(0, index - width + 1), index + 1).map(row => row.value), "avg") }));
     }
     return { value: reduce(filtered), points, rows: filtered, daily, clipped, samples, unit, source: metric.source === "external" ? null : metric.source,
+      numerator: metric.ratio ? filtered.reduce((sum, row) => sum + row.num, 0) : null,
       denominator: metric.ratio ? filtered.reduce((sum, row) => sum + row.den, 0) : null };
   }
 

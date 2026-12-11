@@ -5,14 +5,13 @@ const H = window.HubUI;
 const dateFormat = new Intl.DateTimeFormat("ru", { day: "numeric", month: "long", year: "numeric" });
 const shortDate = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short" });
 const weekdayName = new Intl.DateTimeFormat("ru", { weekday: "long" });
-const sessionCount = new Intl.PluralRules("ru");
 const esc = value => String(value).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const pad = n => String(n).padStart(2, "0");
 const dateKey = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const startOfDay = date => new Date(date + "T00:00");
 const nextDate = (date, offset) => { const out = new Date(date); out.setDate(out.getDate() + offset); return out; };
 const minute = 60000;
-const { unassigned, namedAssignments, legacyAssignments, activityName, activityKey, activityCategories, duration, diaryDays } = window.HubStatisticsModel;
+const { unassigned, namedAssignments, legacyAssignments, activityName, activityCategories, duration, diaryDays } = window.HubStatisticsModel;
 const calendarCategories = { study: "Учёба", work: "Работа", personal: "Личное" };
 const palette = ["#f0b46a", "#70cfe7", "#ad99e7", "#8dcc93", "#ee8b91", "#ddd164", "#69bfae", "#d997e0",
   "#a7bded", "#bacc7d", "#e7a18a", "#7bb3ee"];
@@ -22,7 +21,7 @@ const validColor = value => typeof value === "string" && /^#[\da-f]{6}$/i.test(v
 const categoryDisplay = id => hub.data.peek(categoryDisplayKey + id) || {};
 let selected = dateKey(new Date()), period = "week", screen = "dashboard", distribution = "category";
 let records = [], report = null, reportPeriod = "", activityDirty = true, dataDirty = true, loading = false;
-let visibleRecords = [], visibleActivities = [], categories = new Map(), customKeys = [], filter = "all", limit = 30;
+let visibleRecords = [], visibleActivities = [], categories = new Map(), customKeys = [];
 let visibleDays = [];
 let olderHistory = [], historyCursor = "", historyLoading = false, historyDone = false, historyRequest = 0;
 function range() {
@@ -65,7 +64,6 @@ function buildCategories(blocks) {
     const name = hub.data.peek(key);
     if (typeof name === "string" && name.trim()) categories.set(key.slice("categories/".length), name);
   }
-  if (filter !== "all" && filter !== unassigned && !categories.has(filter)) filter = "all";
 }
 
 function makeDays({ start, after }, plans, reviews) {
@@ -367,44 +365,15 @@ function renderOverview(days, plans, reviews, diary, diaryColumns, inbox, creati
     : '<p class="hub-muted">За этот период ответов пока нет.</p>';
 }
 
-function renderCategoryScreen(diary) {
-  const distributed = categoryDistribution();
-  const manual = new Map();
-  for (const entry of diary) {
-    if (entry.type === "blocks" && categories.has(entry.id)) manual.set(entry.id, (manual.get(entry.id) || 0) + entry.minutes * minute);
-  }
-  const tracked = new Map(distributed);
-  $("category-totals").innerHTML = `<table class="stats-table"><thead><tr><th>Категория</th><th>Цвет</th><th>Приоритет</th><th>Хронос</th><th>Дневник плана</th></tr></thead><tbody>${
-    [[unassigned, "Без категории"], ...categories].map(([id, name]) => `<tr><th scope="row"><i class="swatch" style="--swatch:${categoryColor(id)}"></i> ${esc(name)}</th>
-    <td><input type="color" data-category-color="${esc(id)}" aria-label="Цвет категории «${esc(name)}»" value="${categoryColor(id)}"></td>
-    <td>${id === unassigned ? "—" : `<input type="checkbox" data-category-priority="${esc(id)}" aria-label="Приоритет категории «${esc(name)}»"${categoryDisplay(id).priority === true ? " checked" : ""}>`}</td>
-    <td>${esc(duration(tracked.get(id) || 0))}</td><td>${manual.has(id) ? esc(duration(manual.get(id))) : "—"}</td></tr>`).join("")
-  }</tbody></table>`;
-  $("category-filter").innerHTML = categoryOptions(true);
-  $("category-filter").value = filter;
-  renderCategoryRecords();
-}
-
-function renderCategoryRecords() {
-  const matches = visibleActivities.filter(a => filter === "all" || a.category === filter)
-    .sort((a, b) => b.latest - a.latest || a.name.localeCompare(b.name, "ru"));
-  const shown = matches.slice(0, limit);
-  $("category-records").innerHTML = shown.map(({ name, ms, sessions }) => {
-    const count = { one: "запись", few: "записи", many: "записей" }[sessionCount.select(sessions)] || "записей";
-    return `<li><div><strong>${esc(name)}</strong><small>${esc(duration(ms))} · ${sessions} ${count}</small></div>
-      <select class="hub-input" aria-label="Категория: ${esc(name)}" data-activity="${esc(name)}">${categoryOptions()}</select></li>`;
-  }).join("") || '<li class="hub-muted">За этот период нет занятий с выбранной категорией.</li>';
-  $("category-records").querySelectorAll("select").forEach((select, i) => { select.value = shown[i].category; });
-  $("category-more").hidden = matches.length <= limit;
-}
-
 function render() {
   const dashboard = screen === "dashboard";
   window.HubDashboard.show(dashboard);
+  $("return-to-panels").hidden = dashboard;
+  $("open-day-from-history").hidden = dashboard;
   $("legacy-stats-controls").hidden = dashboard;
   $("stats-export").hidden = dashboard;
   if (dashboard) {
-    for (const id of ["stats-overview", "stats-categories", "stats-state", "stats-error", "stats-retry"]) $(id).hidden = true;
+    for (const id of ["stats-overview", "stats-state", "stats-error", "stats-retry"]) $(id).hidden = true;
     return;
   }
   const dates = range(), current = reportPeriod === dates.key;
@@ -418,11 +387,9 @@ function render() {
   const days = makeDays(dates, plans, reviews);
   visibleDays = days;
   $("stats-overview").hidden = screen !== "overview" || (!report && !records.length && loading);
-  $("stats-categories").hidden = screen !== "categories";
   $("diary-more").disabled = !current || historyLoading;
   $("diary-more").hidden = historyDone;
   if (screen === "overview") renderOverview(days, plans, reviews, diary, diaryColumns, inbox, creations);
-  else renderCategoryScreen(diary);
 }
 
 async function refresh() {
@@ -460,7 +427,6 @@ async function refresh() {
 
 function changePeriod() {
   resetDiaryHistory();
-  limit = 30;
   dataDirty = true;
   void refresh();
 }
@@ -477,10 +443,6 @@ function shiftPeriod(offset) {
 
 function showScreen(value) {
   screen = value;
-  document.querySelectorAll(".stats-nav [data-screen]").forEach(button => {
-    if (["dashboard", "overview", "categories"].includes(button.dataset.screen)) button.setAttribute("aria-pressed", String(button.dataset.screen === value));
-  });
-  $("category-message").hidden = true;
   render();
   void refresh();
   window.scrollTo(0, 0);
@@ -512,65 +474,15 @@ $("diary-history").onclick = event => {
 
 for (const button of document.querySelectorAll("[data-screen]")) button.onclick = () => {
   const value = button.dataset.screen;
-  if (["dashboard", "overview", "categories"].includes(value)) showScreen(value);
+  if (["dashboard", "overview"].includes(value)) showScreen(value);
   hub.stats.screen(value).catch(showError);
 };
 $("review-details").onclick = () => hub.stats.screen("review").catch(showError);
 hub.apps.onOpen(action => {
-  const target = ["categories", "overview"].includes(action.open) ? action.open : "dashboard";
+  const target = action.open === "overview" ? "overview" : "dashboard";
+  if (target === "overview" && action.date && action.date !== selected) { selected = action.date; changePeriod(); }
   if (target !== screen) showScreen(target);
 });
-
-$("category-totals").onchange = async event => {
-  const input = event.target;
-  const { categoryColor: colorId, categoryPriority: priorityId } = input.dataset;
-  const id = colorId || priorityId;
-  if (!id || (id !== unassigned && !categories.has(id))) return;
-  if (colorId && !validColor(input.value)) return;
-  const patch = colorId ? { color: input.value } : { priority: input.checked };
-  input.disabled = true;
-  try {
-    await hub.data.set(categoryDisplayKey + id, { ...categoryDisplay(id), ...patch });
-  } catch (error) { categoryMessage(`Настройка категории не сохранилась. ${error.message}`); }
-  finally { input.disabled = false; }
-};
-$("category-filter").onchange = e => { filter = e.target.value; limit = 30; renderCategoryRecords(); };
-$("category-more").onclick = () => { limit += 30; renderCategoryRecords(); };
-$("category-form").onsubmit = async e => {
-  e.preventDefault();
-  const input = $("category-name"), name = input.value.trim();
-  if (!name) return;
-  if ([...categories.values()].some(value => value.toLocaleLowerCase("ru") === name.toLocaleLowerCase("ru"))
-    || name.toLocaleLowerCase("ru") === "без категории") {
-    categoryMessage("Такая категория уже есть.");
-    return;
-  }
-  const button = e.submitter || e.target.querySelector("button");
-  button.disabled = true;
-  try {
-    const id = Array.from(crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, "0")).join("");
-    await hub.data.set(`categories/custom-${id}`, name);
-    input.value = "";
-    categoryMessage(`Категория «${name}» добавлена.`);
-  } catch (error) { categoryMessage(`Не удалось добавить категорию. ${error.message}`); }
-  finally { button.disabled = false; }
-};
-$("category-records").onchange = async e => {
-  const select = e.target.closest("select[data-activity]");
-  if (!select) return;
-  const name = select.dataset.activity, key = activityKey(name);
-  select.disabled = true;
-  try {
-    await hub.data.set(key, { ...hub.data.peek(key), [name]: select.value });
-    categoryMessage("Категория занятия сохранена.");
-  } catch (error) { categoryMessage(`Не удалось сохранить категорию. ${error.message}`); }
-  finally { select.disabled = false; }
-};
-
-function categoryMessage(message) {
-  $("category-message").textContent = message;
-  $("category-message").hidden = false;
-}
 
 const csvFields = {
   source: "Источник", date: "Дата", title: "Название", note: "Заметка", category: "Категория", start: "Начало",
@@ -637,7 +549,7 @@ function exportState() {
 
 $("stats-export").onclick = () => {
   $("export-category").innerHTML = categoryOptions(true);
-  $("export-category").value = screen === "categories" ? filter : "all";
+  $("export-category").value = "all";
   $("export-dates").textContent = $("period-label").textContent;
   exportState();
   $("export-dialog").showModal();
@@ -676,4 +588,4 @@ hub.data.watch(legacyAssignments, render);
 hub.data.watch(namedAssignments, render);
 setInterval(() => { if (hub.visible && records.some(record => record.endedAt === null)) render(); }, 60000);
 H.icons(document.body);
-void loadCategories().then(() => { showScreen(["categories", "overview"].includes(hub.stats.initialScreen) ? hub.stats.initialScreen : "dashboard"); }).catch(showError);
+void loadCategories().then(() => { showScreen(hub.stats.initialScreen === "overview" ? "overview" : "dashboard"); }).catch(showError);

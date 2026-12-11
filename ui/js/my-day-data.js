@@ -9,6 +9,7 @@ export const legacyGoals = [
   { id: "sport", name: "Спорт", type: "choice", rest: "O" },
 ];
 export const goalStatuses = Object.freeze({ yes: "Выполнено", no: "Не выполнено", skip: "Пропущено", unset: "Не отмечено" });
+export const sportOptions = Object.freeze({ A: "A", L: "L", A1: "A1", A2: "A2", A3: "A3", O: "Отдых" });
 const pad = n => String(n).padStart(2, "0");
 export const dayDate = (date = new Date()) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 export function shiftDay(date, offset) {
@@ -31,7 +32,7 @@ function legacyStatus(plan, goal, date) {
 
 // Старый дневник остаётся доступен в исходном формате. Его ручные отметки
 // читаются по прежнему ID, пока для цели и даты не появится новое значение.
-export function dayModel(json = {}, plan = null) {
+export function dayModel(json = {}, plan = null, activity = [], statistics = {}) {
   const templates = new Map(), marks = new Map(), reviews = new Map();
   for (const [key, value] of Object.entries(json)) {
     if (!key.startsWith(dayPrefix) || value?.v !== 1) continue;
@@ -50,8 +51,45 @@ export function dayModel(json = {}, plan = null) {
   const legacy = plan ? (Array.isArray(plan.acts) && plan.acts.length ? plan.acts : legacyGoals).flatMap((act, order) => {
     if (typeof act?.id !== "string" || !validId(`legacy-${act.id}`) || typeof act.name !== "string" || act.hidden) return [];
     return [{ id: `legacy-${act.id}`, originalId: act.id, title: act.id === "balcony" && act.name === "Балкон" ? "Прогулка" : act.name,
-      days: [], order, rest: act.rest, auto: act.auto }];
+      days: [], order, type: act.type, rest: act.rest, auto: act.auto }];
   }) : [];
+  const legacyById = new Map(legacy.map(goal => [goal.id, goal]));
+  const { activityName, activityCategories } = window.HubStatisticsModel;
+  const categories = new Map([["blocks", "Учебные блоки"], ...legacy.filter(goal => goal.type === "blocks").map(goal => [goal.originalId, goal.title])]);
+  for (const [key, name] of Object.entries(statistics)) {
+    if (key.startsWith("categories/") && typeof name === "string") categories.set(key.slice(11), name);
+  }
+  const categoryFor = activityCategories(activity, categories, key => statistics[key]);
+  const study = new Map();
+  for (const row of activity) {
+    const category = categoryFor(activityName(row.name));
+    if (!study.has(category)) study.set(category, []);
+    study.get(category).push(row);
+  }
+  const byDate = new Map();
+  function facts(goal, date) {
+    if (goal.type !== "blocks" && !goal.target && !goal.originalId) return {};
+    const key = `${date}/${goal.id}`;
+    if (byDate.has(key)) return byDate.get(key);
+    const raw = plan?.days?.[date]?.[goal.originalId];
+    const manual = typeof raw === "number" ? raw : null;
+    let value = manual, source = manual === null ? "" : "Дневник";
+    if (goal.type === "blocks") {
+      const tracked = timeOnDay(study.get(goal.originalId || "blocks") || [], date);
+      if (tracked) { value = tracked / 60000; source = "Хронос"; }
+    } else if (goal.auto === "cards") {
+      const timed = Math.round((plan?.timed?.[date] || 0) / 60);
+      if (timed) { value = (manual || 0) + timed; source = "Повторение"; }
+    } else if (goal.target && (goal.type === "minutes" || goal.type === "count")) {
+      const start = dateStart(date), end = dateStart(shiftDay(date, 1)), now = Date.now();
+      const count = activity.filter(row => row.startedAt >= start && row.startedAt < Math.min(end, now)).length;
+      const tracked = goal.type === "minutes" ? timeOnDay(activity, date, now) / 60000 : count;
+      if (tracked) { value = tracked; source = "Хронос"; }
+    }
+    const result = { value, source, choice: typeof raw === "string" ? raw : "" };
+    byDate.set(key, result);
+    return result;
+  }
   const legacyDates = new Set([...Object.keys(plan?.days || {}), ...Object.keys(plan?.timed || {})]);
   for (const versions of templates.values()) versions.sort((a, b) => b.since.localeCompare(a.since));
   const orderBy = (a, b) => (a.order ?? 0) - (b.order ?? 0) || a.title.localeCompare(b.title, "ru") || a.id.localeCompare(b.id);
@@ -61,7 +99,7 @@ export function dayModel(json = {}, plan = null) {
     if (legacyDates.has(date) || date >= dayDate()) for (const goal of legacy) found.set(goal.id, goal);
     for (const [id, versions] of templates) {
       const version = versions.find(row => row.since <= date);
-      if (version) found.set(id, version);
+      if (version) found.set(id, { ...legacyById.get(id), ...version });
     }
     return [...found.values()].filter(goal => includeArchived || !goal.archived).sort(orderBy);
   }
@@ -71,9 +109,17 @@ export function dayModel(json = {}, plan = null) {
     for (const goal of regular(date)) {
       if (!goal.days?.length || goal.days.includes(weekday)) byId.set(goal.id, { ...goal, status: "unset" });
     }
-    for (const goal of legacy) if (byId.has(goal.id)) byId.get(goal.id).status = legacyStatus(plan, goal, date);
-    for (const [id, mark] of marks.get(date) || []) {
+    const marked = marks.get(date) || new Map();
+    for (const [id, mark] of marked) {
       if (typeof mark.title === "string") byId.set(id, { ...byId.get(id), ...mark, id });
+    }
+    for (const goal of byId.values()) {
+      const saved = marked.get(goal.id);
+      Object.assign(goal, facts(goal, date));
+      if (saved && !saved.autoStatus) { goal.choice = saved.choice ?? goal.choice; continue; }
+      if (legacyById.has(goal.id)) goal.status = legacyStatus(plan, legacyById.get(goal.id), date);
+      if (goal.target && Number.isFinite(goal.value)) goal.status = goal.value >= goal.target ? "yes" : "unset";
+      else if (goal.type === "blocks" && goal.value > 0) goal.status = "yes";
     }
     return [...byId.values()].sort(orderBy);
   }
@@ -85,22 +131,25 @@ export function dayModel(json = {}, plan = null) {
   return { regular, goals, summary, review: date => reviews.get(date) || {}, settings: json["day/options"] || {} };
 }
 
-export async function readDayModel(legacyAvailable = true, migrate = false) {
-  const [{ json }, legacy] = await Promise.all([
+export async function readDayModel(legacyAvailable = true, migrate = false, readActivity = () => [], statisticsAvailable = false) {
+  const [{ json }, legacy, activity, { json: statistics }] = await Promise.all([
     core.dump("hub", "day"),
     legacyAvailable ? core.dumpKeys("repetition", [legacyPlanKey]) : { json: {} },
+    readActivity(),
+    statisticsAvailable ? core.dump("statistics") : { json: {} },
   ]);
   const plan = legacy.json[legacyPlanKey], today = dayDate();
-  const model = dayModel(json, plan);
+  const model = dayModel(json, plan, activity, statistics);
   if (!migrate) return model;
   for (const goal of model.regular(today).filter(goal => goal.originalId && !goal.since)) {
     if (Object.keys(json).some(key => key.startsWith(`day/template/${goal.id}/`))) continue;
     const key = `day/template/${goal.id}/${today}`;
-    const value = { v: 1, title: goal.title, days: goal.days, order: goal.order, originalId: goal.originalId };
+    const value = { v: 1, title: goal.title, days: goal.days, order: goal.order, originalId: goal.originalId,
+      type: goal.type, rest: goal.rest, auto: goal.auto };
     await core.set("hub", key, value);
     json[key] = value;
   }
-  return dayModel(json, plan);
+  return dayModel(json, plan, activity, statistics);
 }
 
 export function timeOnDay(records, date, now = Date.now()) {

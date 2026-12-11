@@ -138,12 +138,45 @@ async fn save_export(window: WebviewWindow, request: Request<'_>) -> Result<bool
         return Err("Недопустимое имя файла".into());
     }
     let InvokeBody::Raw(bytes) = request.body() else { return Err("Ожидались данные файла".into()) };
+    let open_pdf = request.headers().get("hub-open-pdf").is_some_and(|value| value == "1");
+    if open_pdf && (!name.to_lowercase().ends_with(".pdf") || bytes.len() > 32 * 1024 * 1024 || !bytes.starts_with(b"%PDF-")) {
+        return Err("Выберите файл PDF до 32 МБ".into());
+    }
     let path = pick_export(&window, name, false).await?;
     let Some(path) = path else { return Ok(false) };
     trusted_shell(&window)?;
     if window.state::<Store>().session() != session { return Err("Сеанс сохранения завершён".into()); }
-    write_export(window.app_handle(), path, &mut std::io::Cursor::new(bytes))?;
+    if open_pdf {
+        validate_pdf_export_path(&path)?;
+        write_export(window.app_handle(), path.clone(), &mut std::io::Cursor::new(bytes))?;
+        open_pdf_export(window.app_handle(), path).await?;
+    } else {
+        write_export(window.app_handle(), path, &mut std::io::Cursor::new(bytes))?;
+    }
     Ok(true)
+}
+
+fn validate_pdf_export_path(path: &tauri_plugin_dialog::FilePath) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    let valid = matches!(path, tauri_plugin_dialog::FilePath::Url(url) if url.scheme() == "content");
+    #[cfg(not(target_os = "android"))]
+    let valid = path.clone().into_path().ok().and_then(|path| path.extension()?.to_str().map(str::to_owned))
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+    if valid { Ok(()) } else { Err("Выберите место сохранения файла PDF".into()) }
+}
+
+async fn open_pdf_export(app: &AppHandle, path: tauri_plugin_dialog::FilePath) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let tauri_plugin_dialog::FilePath::Url(uri) = path else { return Err("Файл PDF недоступен".into()); };
+        system_bars::open_pdf(app, uri.as_str()).await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        let path = path.into_path().map_err(|error| error.to_string())?;
+        app.opener().open_path(path.to_string_lossy(), None::<&str>).map_err(|error| format!("Файл сохранён. Не удалось открыть PDF: {error}"))
+    }
 }
 
 async fn pick_export(window: &WebviewWindow, name: String, backup: bool) -> Result<Option<tauri_plugin_dialog::FilePath>, String> {

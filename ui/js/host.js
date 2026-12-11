@@ -4,7 +4,7 @@
    Страница собирается в srcdoc: хаб читает index.html приложения и вставляет в <head> политику CSP
    (сеть закрыта), <base> на папку приложения, токены темы, hub.css, данные приложения и hub-app.js. */
 import { core } from "./core.js";
-import { affectsStatistics, readChronosActivity, statisticsDiary, statisticsReport } from "./statistics-data.js";
+import { affectsStatistics, chronosCategories, readChronosActivity, statisticsDiary, statisticsReport } from "./statistics-data.js";
 import { metricPrefix, publishMetric, readMetrics } from "./app-metrics.js";
 import { calendarAction, reminderAction, confirmAppAlarm, checkedFiles, pickFiles } from "./app-api.js";
 import { listKnowledgeTrash, changeKnowledgeTrash } from "./knowledge-trash.js";
@@ -165,7 +165,7 @@ export class AppHost {
       (["calendar", "chronos"].includes(id) && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/activity-colors.js"></script>` : "") +
       (id === "chronos" && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/chronos-time.js"></script>` : "") +
       (id === "books" && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/book-score.js"></script>` : "") +
-      (id === "statistics" && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/statistics-model.js"></script>` : "");
+      (["statistics", "chronos"].includes(id) && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/statistics-model.js"></script>` : "");
     const frameHtml = injectPrelude(html, prelude);
     if (ticket) {
       await core.appDocument(id, ticket, frameHtml, csp);
@@ -274,6 +274,8 @@ export class AppHost {
 
   activityChanged(keys) {
     if (keys?.length && !keys.some(key => key.startsWith("records/r-") || key.startsWith(window.HubActivityColors.prefix))) return;
+    this.onPlanChange?.();
+    if (this.apps.get("chronos")?.source === "builtin") this.post("chronos", "chronos.categories-changed");
     for (const [id, event] of [["calendar", "calendar.activity-changed"], ["statistics", "stats.activity-changed"]]) {
       if (this.apps.get(id)?.source === "builtin") this.post(id, event);
     }
@@ -289,6 +291,11 @@ export class AppHost {
     const localSource = (id === "hub" || this.apps.get(id)?.source === "builtin") && affectsStatistics(id, keys);
     const metricSource = this.apps.get(id)?.manifest.permissions?.metrics === true && (!keys?.length || keys.some(key => key.startsWith(metricPrefix)));
     if (this.apps.get("statistics")?.source === "builtin" && (localSource || metricSource)) {
+      this.post("statistics", "stats.report-changed");
+    }
+    if (id === "statistics" && (!keys?.length || keys.some(key => /^(categories|category-display|activity-categories|assignments)\//.test(key)))) {
+      this.onPlanChange?.();
+      if (this.apps.get("chronos")?.source === "builtin") this.post("chronos", "chronos.categories-changed");
       this.post("statistics", "stats.report-changed");
     }
   }
@@ -729,6 +736,10 @@ export class AppHost {
             && this.apps.get("repetition")?.source !== "builtin")) throw new Error("Такой экран недоступен");
           const date = window.HubCalendar.validDate(p.date) ? p.date : undefined;
           if (p.open === "my-day") { this.onOpenMyDay?.(date); reply(true); break; }
+          if (p.open === "categories") {
+            if (this.apps.get("chronos")?.source !== "builtin") throw new Error("Хронос недоступен");
+            this.onOpenApp("chronos", { open: "categories", date }, "app.open"); reply(true); break;
+          }
           if (p.open === "inbox") { this.onOpenInbox?.(); reply(true); break; }
           const sources = { chronos: "chronos", lists: "nine-lists", knowledge: "knowledge", calendar: "calendar", books: "books" };
           if (Object.hasOwn(sources, p.open)) {
@@ -739,6 +750,47 @@ export class AppHost {
           }
           this.onOpenApp("statistics", { open: p.open, date }, "app.open");
           reply(true);
+          break;
+        }
+        case "chronos.categories": {
+          active();
+          const builtin = app => this.apps.get(app)?.source === "builtin";
+          if (id !== "chronos" || !builtin(id) || !builtin("statistics")) throw new Error("Категории доступны встроенному Хроносу");
+          const result = await chronosCategories(builtin, p.first, p.after);
+          current(); reply(result);
+          break;
+        }
+        case "chronos.category.set": {
+          active();
+          const builtin = app => this.apps.get(app)?.source === "builtin";
+          if (id !== "chronos" || !builtin(id) || !builtin("statistics")) throw new Error("Категории доступны встроенному Хроносу");
+          const key = await this.enqueue(f, async () => {
+            const { blocks, settings, records } = await chronosCategories(builtin);
+            active();
+            const { activityName, activityKey } = window.HubStatisticsModel;
+            const labels = new Map([["blocks", "Учебные блоки"], ...blocks.map(item => [item.id, item.name]),
+              ...Object.entries(settings).filter(([key, value]) => key.startsWith("categories/") && typeof value === "string")
+                .map(([key, value]) => [key.slice(11), value]), ["unassigned", "Без категории"]]);
+            let key, value;
+            if (p.kind === "add") {
+              value = typeof p.name === "string" && p.name.trim();
+              if (!value || value.length > 60 || [...labels.values()].some(name => name.toLocaleLowerCase("ru") === value.toLocaleLowerCase("ru"))) {
+                throw new Error("Укажите новое название категории до 60 знаков");
+              }
+              key = `categories/custom-${randomToken()}`;
+            } else if (p.kind === "assign" && labels.has(p.category) && typeof p.name === "string" &&
+              records.some(record => activityName(record.name) === p.name)) {
+              key = activityKey(p.name); value = { ...settings[key], [p.name]: p.category };
+            } else if (labels.has(p.category) && (p.kind === "color" && window.HubCalendar.validColor(p.value) ||
+              p.kind === "priority" && p.category !== "unassigned" && typeof p.value === "boolean")) {
+              key = `category-display/${p.category}`; value = { ...settings[key], [p.kind]: p.value };
+            } else throw new Error("Проверьте настройку категории");
+            await core.set("statistics", key, value);
+            return key;
+          });
+          this.statisticsChanged("statistics", [key]);
+          await this.refreshData("statistics", [key]);
+          current(); reply(true);
           break;
         }
         case "calendar.activity":
@@ -784,21 +836,29 @@ export class AppHost {
           active(); reply(files);
           break;
         }
+        case "files.openPdf":
         case "files.save": {
           permission("files"); active();
           const { name, blob } = p;
           if (typeof name !== "string" || !name.trim() || name.length > 200 || name === "." || name === ".." ||
             /[\\/:*?"<>|\x00-\x1f\x7f]/.test(name) || !(blob instanceof Blob)) throw new Error("Укажите файл и его имя");
-          if (core.saveExport) reply(await core.saveExport(name, blob));
+          const openPdf = m.method === "files.openPdf";
+          if (openPdf) {
+            if (id !== "knowledge" || this.apps.get(id)?.source !== "builtin" || !/\.pdf$/i.test(name) ||
+              blob.size > 32 * 1024 * 1024 || !(await blob.slice(0, 5).text()).startsWith("%PDF-")) throw new Error("Выберите файл PDF до 32 МБ");
+            active();
+          }
+          if (core.saveExport) reply(await core.saveExport(name, blob, { openPdf }));
           else {
-            const url = URL.createObjectURL(blob);
+            const url = URL.createObjectURL(openPdf ? new Blob([blob], { type: "application/pdf" }) : blob);
             const link = document.createElement("a");
             link.href = url;
-            link.download = name;
+            if (openPdf) { link.target = "_blank"; link.rel = "noopener"; }
+            else link.download = name;
             document.body.append(link);
             link.click();
             link.remove();
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            setTimeout(() => URL.revokeObjectURL(url), openPdf ? 60_000 : 1000);
             reply(true);
           }
           break;

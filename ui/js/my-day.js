@@ -1,5 +1,5 @@
 import { core } from "./core.js";
-import { dayDate, dayModel, goalStatuses, readDayModel, shiftDay } from "./my-day-data.js";
+import { dayDate, dayModel, goalStatuses, readDayModel, shiftDay, sportOptions } from "./my-day-data.js";
 
 const H = window.HubUI;
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
@@ -33,7 +33,7 @@ export function createMyDay(ctx) {
 
   async function load() {
     const own = ++reading;
-    const updated = await readDayModel(ctx.builtIn("repetition"), true);
+    const updated = await readDayModel(ctx.builtIn("repetition"), true, ctx.activity, ctx.builtIn("statistics"));
     if (own !== reading) return;
     model = updated;
     ctx.changed();
@@ -50,12 +50,13 @@ export function createMyDay(ctx) {
   function header(title) {
     return `<header class="my-day-heading">
       <h2 class="hub-dialog__title" id="my-day-title">${title}</h2>
-      ${button("close", "Закрыть", "hub-btn--quiet")}
+      <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" data-day-action="close" aria-label="Закрыть">${H.icon("x")}</button>
     </header>
-    <div class="hub-btn-row">
-      ${button("previous", "‹ Предыдущий день", "hub-btn--sm hub-btn--quiet")}
-      <label class="hub-field"><span class="hub-label">${esc(dateLabel(date))}</span><input id="my-day-date" class="hub-input" aria-label="Дата «Моего дня»" type="date" max="${dayDate()}" value="${date}"></label>
-      ${date < dayDate() ? button("next", "Следующий день ›", "hub-btn--sm hub-btn--quiet") : ""}
+    <div class="my-day-date-nav">
+      <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" data-day-action="previous" aria-label="Предыдущий день">${H.icon("chevron-left")}</button>
+      <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" data-day-action="date-picker">${esc(dateLabel(date))}</button>
+      <input id="my-day-date" class="hub-input" aria-label="Дата «Моего дня»" type="date" max="${dayDate()}" value="${date}" hidden>
+      <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" data-day-action="next" aria-label="Следующий день" ${date >= dayDate() ? "disabled" : ""}>${H.icon("chevron-right")}</button>
     </div>`;
   }
 
@@ -69,10 +70,23 @@ export function createMyDay(ctx) {
 
   function goalList() {
     const goals = model.goals(date);
-    return goals.length ? `<ul class="hub-list hub-list--divided">${goals.map(goal => `<li class="my-day-goal">
-      <span>${esc(goal.title)}</span>
-      <select class="hub-input" data-goal-status="${esc(goal.id)}" aria-label="Статус цели «${esc(goal.title)}»">
-        ${Object.entries(goalStatuses).map(([id, name]) => `<option value="${id}"${goal.status === id ? " selected" : ""}>${name}</option>`).join("")}</select></li>`).join("")}</ul>` : "";
+    return goals.length ? `<ul class="hub-list hub-list--divided my-day-goals">${goals.map(goal => {
+      const { id, title, status, value, target, type } = goal;
+      const sport = type === "choice" && (!goal.originalId || goal.originalId === "sport");
+      const measured = ["blocks", "minutes", "count"].includes(type);
+      const formatValue = n => type === "count" ? String(Math.floor(n)) : window.HubStatisticsModel.duration(n * 60000);
+      const detail = measured ? [Number.isFinite(value) ? formatValue(value) : target ? "—" : "", target ? `/ ${formatValue(target)}` : "", goal.source ? `· ${goal.source}` : ""].filter(Boolean).join(" ") : "";
+      return `<li class="my-day-goal" data-goal="${esc(id)}">
+      <div class="my-day-goal-main"><button type="button" class="hub-btn hub-btn--quiet my-day-toggle" data-goal-status="${status === "yes" ? "unset" : "yes"}"
+        aria-label="${esc(`Выполнено: ${title}`)}" aria-pressed="${status === "yes"}"><span class="my-day-check" aria-hidden="true">${status === "yes" ? H.icon("check") : status === "no" ? H.icon("x") : status === "skip" ? H.icon("minus") : ""}</span>
+        <span>${esc(title)}</span></button>
+      ${detail ? `<p class="hub-muted">${esc(detail)}</p>` : ""}
+      ${sport ? `<div class="hub-segmented my-day-sport" role="group" aria-label="${esc(title)}">${Object.entries(sportOptions).map(([choice, label]) =>
+        `<button type="button" data-goal-choice="${choice}" aria-pressed="${goal.choice === choice}">${label}</button>`).join("")}</div>` : ""}</div>
+      <details class="my-day-goal-menu"><summary class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" aria-label="${esc(`Статус цели «${title}»`)}">${H.icon("ellipsis")}</summary>
+      <div class="hub-menu">${Object.entries(goalStatuses).map(([key, name]) =>
+        `<button type="button" class="hub-menu__item" data-goal-status="${key}" aria-pressed="${status === key}">${name}</button>`).join("")}</div></details></li>`;
+    }).join("")}</ul>` : "";
   }
 
   function settings() {
@@ -100,9 +114,19 @@ export function createMyDay(ctx) {
 
   function editor() {
     const once = screen === "once";
+    const type = edited?.type || "check";
+    const measured = ["minutes", "count", "blocks"].includes(type);
+    const choices = { check: "Отметка", minutes: "Время в Хроносе", count: "Количество занятий в Хроносе", choice: "Спорт" };
+    if (edited?.originalId && type === "blocks") choices.blocks = "Учебные блоки";
+    if (edited?.auto === "cards") choices.minutes = "Время в Повторении";
     return `${header(once ? "Разовая цель" : edited ? "Изменить цель" : "Новая цель")}
       <form class="my-day-editor" data-day-form="${once ? "once" : "template"}">
         <label class="hub-field"><span class="hub-label">Название цели</span><input name="title" class="hub-input" maxlength="160" value="${esc(edited?.title)}" required autofocus></label>
+        <label class="hub-field"><span class="hub-label">Тип цели</span><select name="type" class="hub-input">${Object.entries(choices).map(([id, label]) =>
+          `<option value="${id}"${id === type ? " selected" : ""}>${label}</option>`).join("")}</select></label>
+        <label class="hub-field" data-goal-target ${measured ? "" : "hidden"}><span class="hub-label" data-target-label>${type === "count" ? "Число занятий" : "Цель в минутах"}</span><input name="target" class="hub-input" type="number" min="1" max="1440" value="${esc(edited?.target)}"${measured && !edited?.originalId ? " required" : ""}></label>
+        <label class="hub-field" data-goal-rest ${type === "choice" ? "" : "hidden"}><span class="hub-label">Считать отдых</span><select name="restRule" class="hub-input">${["skip", "yes", "unset"].map(id =>
+          `<option value="${id}"${id === edited?.restRule ? " selected" : ""}>${goalStatuses[id]}</option>`).join("")}</select></label>
         ${once ? "" : `<fieldset><legend>Выбранные дни</legend><div class="hub-btn-row">${weekInputs(edited?.days || [])}</div>
         <p class="hub-hint">Пустой выбор — ежедневно.</p></fieldset>`}
         <div class="hub-btn-row"><button type="submit" class="hub-btn hub-btn--primary">Сохранить</button>
@@ -155,7 +179,7 @@ export function createMyDay(ctx) {
     const focused = document.activeElement?.closest("#my-day-dialog");
     const control = focused ? document.activeElement : null;
     const focusQuery = control?.dataset.reviewStep ? `[data-review-step="${control.dataset.reviewStep}"]` :
-      control?.id === "my-day-date" ? "#my-day-date" : null;
+      control?.closest(".my-day-goals [data-goal]") ? `.my-day-goals [data-goal="${CSS.escape(control.closest("[data-goal]").dataset.goal)}"] .my-day-toggle` : null;
     let content;
     if (screen === "settings") content = settings();
     else if (screen === "edit" || screen === "once") content = editor();
@@ -165,6 +189,8 @@ export function createMyDay(ctx) {
       <div class="hub-btn-row">${button("once", "Добавить на этот день")}${button("settings", "Настроить цели")}
       ${button("review", atDate().closed ? "Итоги дня" : "Вечернее ревью", "hub-btn--primary")}</div>`;
     const animation = dialog.querySelector(":scope > .hub-celebration");
+    dialog.dataset.dayScreen = screen;
+    ctx.reviewTheme?.(dialog, screen === "review" || screen === "result");
     dialog.innerHTML = content + `<p role="status" class="hub-hint hub-hint--error" id="my-day-error"${error ? "" : " hidden"}>${esc(error)}</p>`;
     if (animation) dialog.append(animation);
     if (focusQuery) dialog.querySelector(focusQuery)?.focus({ preventScroll: true });
@@ -203,21 +229,35 @@ export function createMyDay(ctx) {
     dialog.addEventListener("click", event => {
       const action = event.target.closest("[data-day-action]")?.dataset.dayAction;
       const stage = event.target.closest("[data-review-step]")?.dataset.reviewStep;
+      const goalButton = event.target.closest("[data-goal-status], [data-goal-choice]");
+      if (goalButton) {
+        const id = goalButton.closest("[data-goal]").dataset.goal;
+        const choice = goalButton.dataset.goalChoice;
+        void run(async () => {
+          const goal = model.goals(date).find(candidate => candidate.id === id);
+          if (!goal) return;
+          const status = choice ? (choice === "O" ? goal.restRule || "skip" : "yes") : goalButton.dataset.goalStatus;
+          const allDone = goal.status !== "yes" && status === "yes"
+            && model.goals(date).every(item => item.id === id || ["yes", "skip"].includes(item.status));
+          await put(`goal/${date}/${id}`, { title: goal.title, order: goal.order, status, once: Boolean(goal.once),
+            type: goal.type || "check", target: goal.target, restRule: goal.restRule, choice: choice || "" });
+          if (allDone) ctx.celebrate?.("goals", dialog);
+        });
+        return;
+      }
       if (stage && !running) { void flushNote(); step = stage; render(); }
       if (action) void act(action, event.target.closest("[data-goal]")?.dataset.goal);
     });
     dialog.addEventListener("change", event => {
       const target = event.target;
       if (target.id === "my-day-date") { if (window.HubCalendar.validDate(target.value) && target.value <= dayDate()) chooseDate(target.value); else render(); }
-      const id = target.dataset.goalStatus;
-      if (id) void run(async () => {
-        const goal = model.goals(date).find(candidate => candidate.id === id);
-        if (!goal || !Object.hasOwn(goalStatuses, target.value)) return;
-        const allDone = goal.status !== "yes" && target.value === "yes"
-          && model.goals(date).every(item => item.id === id || item.status === "yes");
-        await put(`goal/${date}/${id}`, { title: goal.title, order: goal.order, status: target.value, once: Boolean(goal.once) });
-        if (allDone) ctx.celebrate?.("goals", dialog);
-      });
+      if (target.name === "type") {
+        const measured = ["minutes", "count", "blocks"].includes(target.value);
+        dialog.querySelector("[data-goal-target]").hidden = !measured;
+        dialog.querySelector('input[name="target"]').required = measured && !edited?.originalId;
+        dialog.querySelector("[data-target-label]").textContent = target.value === "count" ? "Число занятий" : "Цель в минутах";
+        dialog.querySelector("[data-goal-rest]").hidden = target.value !== "choice";
+      }
     });
     dialog.addEventListener("submit", event => {
       event.preventDefault();
@@ -230,11 +270,13 @@ export function createMyDay(ctx) {
         }
         const title = String(f.get("title") || "").trim();
         if (!title) throw Error("Укажите название цели");
+        const type = String(f.get("type")), target = ["minutes", "count", "blocks"].includes(type) ? Number(f.get("target")) || null : null;
+        const restRule = type === "choice" ? String(f.get("restRule")) : undefined;
         if (screen === "once") {
-          await put(`goal/${date}/${goalId()}`, { title, order: model.goals(date).length, status: "unset", once: true });
+          await put(`goal/${date}/${goalId()}`, { title, type, target, restRule, order: model.goals(date).length, status: "unset", once: true, autoStatus: true });
           screen = "goals";
         } else {
-          await template({ ...edited, id: edited?.id || goalId(), title, days, order: edited?.order ?? model.regular(dayDate(), true).length });
+          await template({ ...edited, id: edited?.id || goalId(), title, type, target, restRule, days, order: edited?.order ?? model.regular(dayDate(), true).length });
           screen = "settings";
         }
       });
@@ -243,7 +285,8 @@ export function createMyDay(ctx) {
 
   const put = (key, value) => core.set("hub", `day/${key}`, { ...value, v: 1 });
   const template = goal => put(`template/${goal.id}/${dayDate()}`, { title: goal.title, days: goal.days || [], order: goal.order,
-    archived: goal.archived || false });
+    archived: goal.archived || false, type: goal.type, target: goal.target, restRule: goal.restRule,
+    originalId: goal.originalId, rest: goal.rest, auto: goal.auto });
 
   async function flushNote() {
     clearTimeout(draftTimer);
@@ -314,6 +357,13 @@ export function createMyDay(ctx) {
     if (running) return;
     const goal = model.regular(dayDate(), true).find(candidate => candidate.id === id);
     if (action === "close") { await flushNote(); dialog.close(); return; }
+    if (action === "date-picker") {
+      const input = dialog.querySelector("#my-day-date");
+      input.hidden = false;
+      input.focus();
+      try { input.showPicker(); } catch { /* поле даты доступно и с клавиатуры */ }
+      return;
+    }
     if (action === "previous" || action === "next") { chooseDate(shiftDay(date, action === "next" ? 1 : -1)); return; }
     if (action === "source") {
       await flushNote();

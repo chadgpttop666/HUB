@@ -57,6 +57,19 @@
     <ul class="chronos-log" id="log"></ul>
   </section>
 </main>
+<dialog class="hub-dialog chronos-categories" id="categories-dialog" aria-labelledby="categories-title">
+  <h2 class="hub-dialog__title" id="categories-title">Категории занятий</h2>
+  <form class="hub-btn-row" id="category-form">
+    <input id="category-name" class="hub-input" aria-label="Название категории" placeholder="Название категории" maxlength="60" required>
+    <button class="hub-btn" type="submit"><i data-icon="plus"></i>Добавить</button>
+  </form>
+  <div id="category-totals"></div>
+  <label class="hub-field"><span class="hub-label">Показать занятия</span><select class="hub-input" id="category-filter"></select></label>
+  <p id="category-message" class="hub-hint" role="status" hidden></p>
+  <ul id="category-records" class="hub-list hub-list--divided"></ul>
+  <button id="category-more" type="button" class="hub-btn hub-btn--quiet" hidden>Показать ещё</button>
+  <form method="dialog" class="hub-dialog__actions"><button class="hub-btn" type="submit">Закрыть</button></form>
+</dialog>
 <dialog class="hub-dialog chronos-dialog quick-dialog" id="quick-dialog" aria-labelledby="quick-title">
   <div class="quick-header">
     <h2 class="hub-dialog__title" id="quick-title"><i data-icon="timer"></i>Быстрые занятия</h2>
@@ -116,5 +129,6 @@
   </div>
 </dialog>
 <script src="chronos.js"></script>
+<script src="categories.js"></script>
 </body>
 </html>

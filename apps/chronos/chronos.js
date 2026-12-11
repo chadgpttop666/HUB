@@ -174,7 +174,7 @@ function render() {
 
 let widgetState = "", widgetWrites = Promise.resolve();
 function updatePhoneWidget(current, precedingMs) {
-  if (!hub.chronos) return;
+  if (!hub.chronos?.widget) return;
   const timer = current ? { startedAt: current.startedAt, precedingMs } : null;
   const signature = JSON.stringify(timer);
   if (signature === widgetState) return;
@@ -206,7 +206,6 @@ $("timer-form").onsubmit = event => {
   }, "timer-error");
 };
 $("stop").onclick = () => void run(() => finish(active()), "timer-error");
-$("manage-categories").onclick = () => hub.stats.screen("categories").catch(error => showMessage("timer-error", error.message || String(error)));
 
 function resume(errorId, close = false) {
   void run(async () => {
@@ -482,6 +481,7 @@ hub.data.watch(pinsKey, async (_, { source }) => {
 hub.today.onAction(() => { selected = today(); render(); });
 hub.apps.onOpen(async action => {
   await ready;
+  if (action.open === "categories") { window.HubChronosCategories.open(action.date || selected); return; }
   if (action.open === "book-reading" && action.sourceApp === "books" && typeof action.title === "string" && idPattern.test(action.id || "")) {
     bookTarget = { id: action.id, name: "Чтение · " + action.title.trim() };
     $("activity").value = bookTarget.name;

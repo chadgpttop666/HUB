@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import androidx.core.content.FileProvider
 import app.tauri.PermissionState
 import app.tauri.annotation.Command
@@ -24,6 +25,11 @@ class BarColorArgs {
 @InvokeArg
 class BookShareArgs {
     lateinit var name: String
+}
+
+@InvokeArg
+class PdfOpenArgs {
+    lateinit var uri: String
 }
 
 @TauriPlugin(permissions = [Permission(strings = [Manifest.permission.RECORD_AUDIO], alias = "microphone")])
@@ -50,6 +56,24 @@ class SystemBars(private val activity: Activity) : Plugin(activity) {
         activity.runOnUiThread {
             (activity as HubActivity).setBarColor(Color.parseColor(color))
             invoke.resolve()
+        }
+    }
+
+    @Command
+    fun openPdf(invoke: Invoke) {
+        val uri = Uri.parse(invoke.parseArgs(PdfOpenArgs::class.java).uri)
+        if (uri.scheme != "content") {
+            invoke.reject("Файл PDF недоступен")
+            return
+        }
+        activity.runOnUiThread {
+            try {
+                val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/pdf")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                view.clipData = ClipData.newUri(activity.contentResolver, "PDF", uri)
+                activity.startActivity(view)
+                invoke.resolve()
+            } catch (_: Exception) { invoke.reject("Не найдено приложение для PDF") }
         }
     }
 
