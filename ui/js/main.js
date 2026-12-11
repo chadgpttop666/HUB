@@ -111,10 +111,10 @@ async function loadThemes() {
 }
 const cached = k => { try { return localStorage.getItem(k); } catch { return null; } };
 const allThemes = () => (unlocked ? themes.concat(state.themes || []) : themes);
-const manualThemeId = () => canonicalThemeId(unlocked ? state.settings.theme : cached("hub:theme-manual") || cached("hub:theme"));
+const manualThemeId = () => canonicalThemeId(unlocked ? state.local.theme : cached("hub:theme-manual") || cached("hub:theme"));
 function savedThemeSchedule() {
   if (!unlocked) return cachedThemeSchedule();
-  const id = manualThemeId(), schedules = state.settings.themeSchedules;
+  const id = manualThemeId(), schedules = state.local.themeSchedules;
   return schedules?.[id] ?? (id === "forest" ? schedules?.["forest-evening"] : undefined);
 }
 function selectedTheme() {
@@ -128,6 +128,8 @@ function currentTheme() {
   return themeAt(selectedTheme(), savedThemeSchedule());
 }
 let unlocked = false;
+let hubReady = false;
+const receivedDuringStartup = new Map();
 let hubDataQueue = { tail: Promise.resolve() };
 const customPhotos = new Map();   // id своей темы → blob: URL её фото
 async function loadCustomPhotos() {
@@ -416,7 +418,7 @@ function cardHTML(c) {
   </article>`;
 }
 function inboxCard() {
-  const items = state.visibleItems(), snoozed = state.items.length - items.length;
+  const items = state.visibleItems(), snoozed = state.openItems().length - items.length;
   const last = items[items.length - 1];
   const short = s => (s.length > 42 ? s.slice(0, 41).trimEnd() + "…" : s);
   if (!items.length) {
@@ -1099,8 +1101,8 @@ function renderSettings() {
     <section class="shell-section" id="settings-pc" hidden></section>
     <section class="shell-section" id="settings-data"><h2 class="hub-section-title">Данные</h2>
       <dl class="shell-kv">
-        ${mobileData ? "" : `<dt>Папка данных</dt><dd data-info="dataDir">—</dd>
-        <dt>Папка приложений</dt><dd data-info="appsDir">—</dd>`}
+        <dt>Папка данных</dt><dd class="shell-data-path" data-info="dataDir">—</dd>
+        ${mobileData ? "" : `<dt>Папка приложений</dt><dd data-info="appsDir">—</dd>`}
         <dt>Версия хаба</dt><dd data-info="version">—</dd>
       </dl>
       <p class="hub-hint" style="margin-top:var(--space-3)">${mobileData
@@ -1133,10 +1135,10 @@ function renderSettings() {
       $("#theme-schedule-status").textContent = "Укажите разное время начала и окончания.";
       return;
     }
-    const schedules = { ...state.settings.themeSchedules };
+    const schedules = { ...state.local.themeSchedules };
     schedules[cur.id] = { enabled: Boolean(enabled), start, end, ...(cur.id === "marble" ? { manual: Boolean(manual), scope } : {}) };
     if (cur.id === "forest") delete schedules["forest-evening"];
-    state.setSetting("themeSchedules", schedules);
+    state.setLocal("themeSchedules", schedules);
     toast("Расписание темы сохранено", { icon: "check" });
   };
   const nm = $("#set-name");
@@ -1315,7 +1317,7 @@ document.addEventListener("click", e => {
   }
   else if (d.act === "my-day-return") myDay.open("review");
   else if (d.act === "today-chronos" && unlocked && builtIn("chronos")) {
-    if (d.timer) host.post("chronos", "chronos.today-stop", { id: d.timer });
+    if (d.timer) host.stopChronosTimer(d.timer);
     else openApp("chronos", { open: "quick" }, "app.open");
   }
   else if (d.target) moveTo(Number(d.target));
@@ -1331,7 +1333,7 @@ document.addEventListener("click", e => {
   else if (d.tri === "open-trash") openApp("nine-lists", { open: "trash" }, "app.open");
   else if (d.tri === "skip") step(1);
   else if (d.snooze) chooseSnooze(Number(d.snooze));
-  else if (d.themeId) { state.setSetting("theme", d.themeId); }
+  else if (d.themeId) { state.setLocal("theme", d.themeId); }
   else if (d.act === "devtools" && unlocked) core.openDevTools().catch(err => toast(String(err.message || err), { tone: "danger", icon: "circle-alert" }));
   else if (d.act === "open-data") core.openDataDir().catch(err => toast(`Не открылась: ${err.message || err}`, { tone: "danger" }));
   else if (d.act === "backup-export" && unlocked) openBackupExport(toast);
@@ -1350,7 +1352,7 @@ document.addEventListener("click", async e => {
   else if (t.dataset.appRemove) { const a = host.apps.get(t.dataset.appRemove); if (a) uninstall(a, installCtx()); }
   else {
     const id = t.dataset.themeRemove;
-    if (state.settings.theme === id) state.setSetting("theme", "forest");
+    if (state.local.theme === id) state.setLocal("theme", "forest");
     await core.removeTheme(id);
     if (customPhotos.has(id)) { URL.revokeObjectURL(customPhotos.get(id)); customPhotos.delete(id); }
     await state.load();
@@ -1381,7 +1383,7 @@ function themeCtx() {
     afterSave: async id => {
       if (customPhotos.has(id)) { URL.revokeObjectURL(customPhotos.get(id)); customPhotos.delete(id); }
       await state.load(); await loadCustomPhotos();
-      if (state.settings.theme === id) applyTheme(); else state.setSetting("theme", id);
+      if (state.local.theme === id) applyTheme(); else state.setLocal("theme", id);
       if (view.name === "settings") renderSettings();
       renderHello();
       toast("Тема сохранена", { tone: "success", icon: "circle-check" });
@@ -1476,11 +1478,11 @@ let lastSnoozeCheck = Date.now();
 setInterval(() => {
   refreshScheduledTheme();
   const now = Date.now();
-  const back = state.items.some(i => i.snoozeUntil && Date.parse(i.snoozeUntil) > lastSnoozeCheck && Date.parse(i.snoozeUntil) <= now);
+  const back = state.openItems().some(i => i.snoozeUntil && Date.parse(i.snoozeUntil) > lastSnoozeCheck && Date.parse(i.snoozeUntil) <= now);
   lastSnoozeCheck = now;
   if (!unlocked) return;
   if (back) state.changed("inbox");
-  else if (view.name === "today") renderToday();
+  else if (view.name === "today") { void host?.refreshChronosCard(); renderToday(); }
   else renderHello();
 }, 30e3);
 
@@ -1499,6 +1501,7 @@ async function lockNow() {
   voiceCapture.lock();
   await myDay.flushNote();
   unlocked = false;
+  hubReady = false;
   myDay.reset();
   hubDataQueue = { tail: Promise.resolve() };
   lastMove?.close?.();
@@ -1553,8 +1556,15 @@ if (inTauri) {
   window.addEventListener("focus", reportActivity);
   window.addEventListener("online", reportActivity);
 }
-core.onDataChanged(({ namespaces = [], keys = {} } = {}) => {
-  if (!unlocked || !host) return;
+core.onDataChanged(receiveDataChanged);
+function receiveDataChanged({ namespaces = [], keys = {} } = {}) {
+  if (!hubReady) {
+    for (const ns of namespaces) {
+      if (!keys[ns]?.length || receivedDuringStartup.get(ns) === null) receivedDuringStartup.set(ns, null);
+      else receivedDuringStartup.set(ns, new Set([...(receivedDuringStartup.get(ns) || []), ...keys[ns]]));
+    }
+    return;
+  }
   if (namespaces.includes("chronos")) host.activityChanged(keys.chronos);
   if (namespaces.includes("knowledge")) host.knowledgeChanged(keys.knowledge);
   if (namespaces.includes("nine-lists")) host.migrateNotes(() => unlocked);
@@ -1571,7 +1581,7 @@ core.onDataChanged(({ namespaces = [], keys = {} } = {}) => {
   const queue = hubDataQueue;
   const active = () => unlocked && queue === hubDataQueue;
   queue.tail = queue.tail.then(() => refreshHubData(keys.hub, active)).catch(console.error);
-});
+}
 
 async function refreshHubData(keys, active) {
   if (!active()) return;
@@ -1606,7 +1616,7 @@ async function refreshHubData(keys, active) {
     host.trashChanged();
     host.projectInboxChanged();
   }
-  if (touched(/^(inbox|deliveries)\//)) host.flushAll();
+  if (touched(/^(inbox|deliveries|inbox-metrics)\//)) host.flushAll();
 }
 
 /* ───────── запуск ───────── */
@@ -1696,6 +1706,10 @@ async function start() {
 /* после пароля: данные, приложения, «Сегодня» */
 async function enterHub() {
   [, desktopKeys] = await Promise.all([state.load(), inTauri && platform !== "phone" ? core.desktopPrefs().catch(() => undefined) : undefined]);
+  if (typeof state.local.theme !== "string") {
+    state.setLocal("theme", canonicalThemeId(cached("hub:theme-manual") || state.settings.theme));
+    if (state.settings.themeSchedules) state.setLocal("themeSchedules", state.settings.themeSchedules);
+  }
   refreshShortcuts();
   unlocked = true; lastActivity = Date.now();
   // имя, введённое при настройке (до того, как появились данные), переезжает в общие настройки
@@ -1726,6 +1740,11 @@ async function enterHub() {
   try { host.setApps(await core.apps()); }
   catch (e) { console.error(e); toast(`Список приложений не прочитался: ${e.message || e}`, { tone: "danger", icon: "circle-alert" }); }
   host.startBackgroundApps();
+  hubReady = true;
+  const queued = [...receivedDuringStartup];
+  receivedDuringStartup.clear();
+  receiveDataChanged({ namespaces: queued.map(([ns]) => ns), keys: Object.fromEntries(queued.map(([ns, keys]) => [ns, keys ? [...keys] : undefined])) });
+  await host.refreshChronosCard();
   host.flushAll();
   host.migrateNotes(() => unlocked);
   if (!wired) {

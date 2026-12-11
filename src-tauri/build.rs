@@ -52,6 +52,7 @@ fn main() {
         "lock",
         "sync_status",
         "sync_now",
+        "sync_rebuild",
         "sync_activity",
         "drive_authorize",
         "drive_cancel",

@@ -70,6 +70,7 @@
     "allow-lock",
     "allow-sync-status",
     "allow-sync-now",
+    "allow-sync-rebuild",
     "allow-sync-activity",
     "allow-drive-authorize",
     "allow-drive-cancel",

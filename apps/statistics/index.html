@@ -10,9 +10,14 @@
 <main class="hub-statistics statistics">
   <header class="stats-header">
     <h1 class="hub-page-title">Статистика</h1>
-    <button id="stats-export" type="button" class="hub-btn hub-btn--primary" disabled hidden><i data-icon="download"></i> Выгрузить</button>
-    <button id="return-to-panels" class="hub-btn hub-btn--sm hub-btn--quiet" type="button" data-screen="dashboard" hidden>К панелям</button>
-    <button id="open-day-from-history" class="hub-btn hub-btn--sm hub-btn--quiet" type="button" data-screen="my-day" hidden>Мой день</button>
+    <div class="hub-segmented stats-view" role="group" aria-label="Раздел статистики">
+      <button id="return-to-panels" type="button" data-screen="dashboard" aria-pressed="true">Панели</button>
+      <button type="button" data-screen="overview" aria-pressed="false">Отчёты</button>
+    </div>
+    <div class="hub-btn-row">
+      <button class="hub-btn hub-btn--sm" type="button" data-screen="categories"><i data-icon="tag"></i>Категории</button>
+      <button id="stats-export" type="button" class="hub-btn hub-btn--sm hub-btn--primary" disabled hidden><i data-icon="download"></i>Выгрузить</button>
+    </div>
   </header>
 
   <section id="stats-dashboard" hidden aria-label="Панели статистики"></section>
@@ -33,7 +38,13 @@
   <p id="stats-state" class="hub-muted" role="status">Загружаем данные…</p>
   <button id="stats-retry" type="button" class="hub-btn hub-btn--quiet" hidden>Повторить загрузку</button>
   <div id="stats-overview" hidden>
-    <div class="stats-charts">
+    <div class="hub-segmented stats-report-nav" role="group" aria-label="Темы отчётов">
+      <button type="button" data-report-filter="all" aria-pressed="true">Все отчёты</button>
+      <button type="button" data-report-filter="time" aria-pressed="false">Занятия</button>
+      <button type="button" data-report-filter="inbox" aria-pressed="false">Записи и Корзина</button>
+      <button type="button" data-report-filter="study" aria-pressed="false">Дневник</button>
+    </div>
+    <div class="stats-charts" data-report-group="time">
       <section class="stats-panel priority-chart">
         <h2 class="hub-section-title" id="priority-heading">Время по категориям</h2>
         <p class="hub-muted" id="priority-time"></p>
@@ -50,12 +61,12 @@
         <div id="category-chart"></div>
       </section>
     </div>
-    <section class="stats-panel stats-block" aria-labelledby="creation-heading">
+    <section class="stats-panel stats-block" aria-labelledby="creation-heading" data-report-group="inbox">
       <h2 class="hub-section-title" id="creation-heading">Создано за период</h2>
       <dl class="stats-summary" id="creation-summary"></dl>
       <div id="creation-chart"></div>
     </section>
-    <details class="stats-panel stats-block" id="overall-time">
+    <details class="stats-panel stats-block" id="overall-time" data-report-group="time">
       <summary>Общее время, календарь и повторение</summary>
       <dl class="stats-summary">
         <div><dt><i data-icon="calendar"></i> Обязательства в календаре</dt><dd id="stats-plan">0</dd></div>
@@ -84,7 +95,7 @@
         </section>
       </div>
     </details>
-    <section class="stats-panel stats-block" aria-labelledby="inbox-heading">
+    <section class="stats-panel stats-block" aria-labelledby="inbox-heading" data-report-group="inbox">
       <h2 class="hub-section-title" id="inbox-heading"><i data-icon="inbox"></i> Разбор Корзины</h2>
       <dl class="stats-summary" id="inbox-summary"></dl>
       <div class="stats-charts">
@@ -99,10 +110,13 @@
       </div>
       <p class="hub-muted stats-footnote">Учёт перемещений начался в версии 0.1.23. Для ранних периодов доступна часть данных.</p>
     </section>
-    <section class="stats-panel stats-block" aria-labelledby="diary-heading">
+    <section class="stats-panel stats-block" aria-labelledby="diary-heading" data-report-group="study">
       <div class="stats-heading">
         <h2 class="hub-section-title" id="diary-heading">История дневника</h2>
-        <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" data-screen="diary-settings"><i data-icon="settings"></i> Настройки прежнего дневника</button>
+        <div class="hub-btn-row">
+          <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" data-screen="my-day">Мой день</button>
+          <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" data-screen="diary-settings"><i data-icon="settings"></i>Показатели дневника</button>
+        </div>
       </div>
       <dl class="stats-summary" id="diary-summary"></dl>
       <div id="study-chart"></div>

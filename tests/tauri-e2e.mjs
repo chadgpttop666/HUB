@@ -390,6 +390,27 @@ try {
     await pc.js(async () => window.__hubShell.core.uninstallApp("notes-template", true));
     await pc.until(async () => !(await window.__hubShell.core.apps()).some(a => a.id === "notes-template"), 5000, "приложение удалено");
   });
+  await test("Телефон: заново скачать базу, сохранив местную тему и подключение", async () => {
+    await phone.until(async () => (await window.__hubShell.core.syncStatus()).state === "idle", 30000, "завершён обычный обмен");
+    const restored = await phone.js(async () => {
+      const { core, state } = window.__hubShell;
+      const key = "inbox/local-rebuild-test";
+      await state.save("settings-local", { ...state.local, theme: "mist" });
+      await core.set("hub", key, { id: "local-rebuild-test", text: "Только местная правка" });
+      await core.syncRebuild();
+      const status = await core.syncStatus();
+      const { json } = await core.dump("hub", "inbox");
+      return {
+        connected: status.configured,
+        path: status.dataPath,
+        local: Boolean(await core.get("hub", key)),
+        remote: Object.values(json).some(item => item.text === "мысль с ПК для телефона"),
+        theme: (await core.get("hub", "settings-local")).theme,
+      };
+    });
+    assert(restored.connected && restored.remote && !restored.local, JSON.stringify(restored));
+    assert(restored.theme === "mist" && restored.path.endsWith("/data"), JSON.stringify(restored));
+  });
 } finally {
   await pc.stop(); await phone.stop();
 }

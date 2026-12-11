@@ -24,8 +24,10 @@ export function setSyncProgress(s) { syncStatus = { ...syncStatus, ...s }; }
 
 const phases = {
   prepare: "Подготовка подключения",
-  receive: "Проверка и получение данных",
+  check: "Ищем новые пакеты в облаке",
+  receive: "Получаем изменения",
   send: "Отправка местных изменений",
+  rebuild: "Скачиваем базу для восстановления",
   keys: "Отправка ключей Хаба",
   folders: "Синхронизация папки",
   snapshot: "Резервное копирование",
@@ -39,6 +41,60 @@ const problemText = st => st.problem?.message || st.message || "";
 const pendingText = count => H.plural(count, ["изменение", "изменения", "изменений"]);
 function transferText(transfer) {
   return transfer ? `${when(transfer.at, true)} · ${pendingText(transfer.count)}` : "—";
+}
+
+function drawTransfer(el, st) {
+  const transfer = st.transfer || {};
+  const total = transfer.journalsFound;
+  const progress = el.querySelector("progress");
+  const reading = st.state === "running" && ["check", "receive", "rebuild"].includes(st.phase);
+  progress.hidden = !reading || total === 0;
+  progress.max = total || 1;
+  if (total == null) progress.removeAttribute("value");
+  else progress.value = transfer.journalsApplied || 0;
+  const summary = el.querySelector("[data-transfer-summary]");
+  summary.textContent = total == null ? (reading ? "Запрашиваем список пакетов с Drive…" : "Ждём проверки облака")
+    : total === 0 ? "Новых пакетов в облаке нет"
+    : `Пакеты · найдено ${total} · скачано ${transfer.journalsDownloaded || 0} · применено ${transfer.journalsApplied || 0}`;
+  el.querySelector("[data-transfer-records]").textContent =
+    `Записи · скачано ${transfer.recordsDownloaded || 0} · обновлено ${transfer.recordsApplied || 0} · отправлено ${transfer.recordsSent || 0}`;
+  const attachment = el.querySelector("[data-transfer-attachment]");
+  attachment.hidden = !transfer.attachment || st.state !== "running";
+  const [namespace, key] = (transfer.attachment || "").split(" / ");
+  const names = { books: "Книги", knowledge: "База знаний", "nine-lists": "9 списков", chronos: "Хронос", hub: "Хаб" };
+  attachment.textContent = namespace ? `${st.phase === "send" ? "Отправляем" : "Скачиваем"} ${key?.startsWith("covers/") ? "обложку" : "вложение"} · ${names[namespace] || namespace}` : "";
+  attachment.title = transfer.attachment || "";
+}
+
+const transferMarkup = `<progress class="hub-progress" aria-label="Применённые пакеты"></progress>
+  <p data-transfer-summary></p><p class="hub-muted" data-transfer-records></p><p class="hub-hint" data-transfer-attachment></p>`;
+
+let rebuildProgress = null;
+function rebuildDialog(st) {
+  const warning = st.pending ? `Ожидают отправки: ${pendingText(st.pending)}. После замены эти правки пропадут с устройства.`
+    : "Записи, которых ещё нет на Drive, будут удалены с этого устройства.";
+  const dlg = dialog(`<h2 class="hub-dialog__title" id="rebuild-title">Заменить местную базу?</h2>
+    <p class="hub-dialog__body">Хаб скачает и проверит полную базу с Drive, затем заменит ею записи на устройстве. ${esc(warning)}</p>
+    <div class="shell-sync-transfer" data-rebuild-progress hidden>${transferMarkup}</div>
+    <p class="hub-hint hub-hint--error" role="alert"></p>
+    <form method="dialog" class="hub-dialog__actions"><button class="hub-btn hub-btn--quiet">Отмена</button>
+      <button class="hub-btn hub-btn--danger" type="button" data-rebuild-start>Скачать и заменить</button></form>`);
+  dlg.setAttribute("aria-labelledby", "rebuild-title");
+  const start = dlg.querySelector("[data-rebuild-start]");
+  dlg.addEventListener("cancel", event => { if (rebuildProgress) event.preventDefault(); });
+  start.onclick = async () => {
+    const buttons = [...dlg.querySelectorAll("button")];
+    buttons.forEach(button => { button.disabled = true; });
+    rebuildProgress = dlg.querySelector("[data-rebuild-progress]");
+    rebuildProgress.hidden = false;
+    dlg.querySelector('[role="alert"]').textContent = "";
+    drawTransfer(rebuildProgress, { state: "running", phase: "rebuild" });
+    try { await core.syncRebuild(); location.reload(); }
+    catch (error) {
+      dlg.querySelector('[role="alert"]').textContent = String(error.message || error);
+      buttons.forEach(button => { button.disabled = false; });
+    } finally { rebuildProgress = null; }
+  };
 }
 
 export function folderConflicts(st = syncStatus) { return (st.folders || []).reduce((n, f) => n + (f.conflicts || []).length, 0); }
@@ -94,9 +150,21 @@ export function renderSyncSettings(el, ctx) {
         ${driveClientFields()}
         <div class="hub-btn-row" style="margin-top:var(--space-4)"><button class="hub-btn hub-btn--primary" type="button" data-sync="connect" disabled><i data-icon="external-link"></i>Подключить Google Drive</button></div>
         <p class="hub-hint" id="sync-msg" role="status" style="margin-top:var(--space-3)"></p>` : `
+        <div class="shell-sync-transfer hub-glass">
+          <strong id="sync-state" role="status"></strong>
+          <div id="sync-transfer">${transferMarkup}</div>
+        </div>
+        <div class="hub-btn-row" style="margin-block:var(--space-3)">
+          <button class="hub-btn" type="button" data-sync="now"><i data-icon="refresh-cw"></i>Синхронизировать</button>
+          <button class="hub-btn" type="button" data-sync="rebuild"><i data-icon="download"></i>Заменить базу с Drive</button>
+        </div>
         <dl class="shell-kv">
-          <dt>Состояние</dt><dd id="sync-state" aria-live="polite"></dd>
           <dt>На отправку</dt><dd id="sync-pending"></dd>
+          <dt>Местная база</dt><dd class="shell-data-path">${esc(st.dataPath || "—")}</dd>
+        </dl>
+        <details class="shell-guide">
+        <summary>История обмена и устройство</summary>
+        <dl class="shell-kv">
           <dt>Последняя отправка</dt><dd id="sync-sent"></dd>
           <dt>Последнее получение</dt><dd id="sync-received"></dd>
           <dt>Последнее применение</dt><dd id="sync-applied"></dd>
@@ -106,16 +174,17 @@ export function renderSyncSettings(el, ctx) {
           <dt>Это устройство</dt><dd>${esc(st.device)}</dd>
         </dl>
         <div id="sync-peers"></div>
+        </details>
         <p class="hub-hint hub-hint--warning" id="sync-maintenance" hidden></p>
         <div class="hub-btn-row" style="margin-top:var(--space-4)">
-          <button class="hub-btn" type="button" data-sync="now"><i data-icon="refresh-cw"></i>Синхронизировать</button>
           ${st.kind === "drive" ? `<button class="hub-btn" type="button" data-sync="drive-client"><i data-icon="key-round"></i>Показать ключи Google Drive</button>` : ""}
           <button class="hub-btn hub-btn--quiet" type="button" data-sync="rclone"><i data-icon="key-round"></i>Пароли для rclone</button>
           <button class="hub-btn hub-btn--quiet" type="button" data-sync="disconnect">Отключить на этом устройстве</button>
         </div>
         <details class="shell-guide">
           <summary>Когда приходят изменения и что может задержать обмен</summary>
-          <p>Хаб отправляет местные правки после короткой паузы. Открытый Хаб проверяет Drive примерно раз в 30 секунд и при возвращении в окно. Время отправки на других устройствах взято из полученных журналов. Более свежие правки могут ещё оставаться на этих устройствах.</p>
+          <p>Хаб отправляет местные правки после короткой паузы. Открытый Хаб проверяет Drive примерно раз в 15 секунд и при возвращении в окно. Время отправки на других устройствах взято из полученных журналов. Более свежие правки могут ещё оставаться на этих устройствах.</p>
+          ${phone ? "<p>Местная база находится во внутренней папке приложения Android. Для повторной загрузки используйте «Заменить базу с Drive».</p>" : ""}
           <p>Когда Android приостанавливает Хаб, очередь сохраняется на телефоне. При следующем открытии отправка продолжится. Для проверки можно нажать «Синхронизировать» сначала на телефоне, а после отправки — на ПК.</p>
           <p>Сеть и таймаут требуют устойчивого соединения. Ошибка входа может означать истёкшее разрешение Google. Ошибка доступа или квоты указывает на аккаунт либо настройки Google Drive API. Для помеченных папок проверьте также доступ к файлам и сообщения стоп-крана под папкой.</p>
         </details>
@@ -159,12 +228,14 @@ export function renderSyncSettings(el, ctx) {
 }
 
 export function updateSyncSettingsStatus(el) {
+  if (rebuildProgress) drawTransfer(rebuildProgress, syncStatus);
   const status = el?.querySelector("#sync-state");
   if (!status) return;
   const st = syncStatus;
   const error = problemText(st);
+  const waiting = (st.transfer?.journalsFound || 0) > (st.transfer?.journalsApplied || 0);
   const label = {
-    idle: st.pending ? "Ждём отправки" : st.lastSync ? "Обмен завершён" : "Ожидает первой синхронизации",
+    idle: st.pending ? "Ждём отправки" : waiting ? "Часть пакетов ждёт применения" : st.lastSync ? "Обмен завершён" : "Ожидает первой синхронизации",
     running: `${phaseText(st)}…`,
     offline: "Потеряна связь с хранилищем",
     error: "Синхронизация не прошла",
@@ -173,6 +244,7 @@ export function updateSyncSettingsStatus(el) {
   const retry = failed && st.retryAt ? ` Автоповтор после ${when(st.retryAt, true)}.` : "";
   const reason = error && !/[.!?…]$/.test(error) ? `${error}.` : error;
   status.textContent = failed && reason ? `${label}${st.phase ? ` · ${phaseText(st)}` : ""}. ${reason}${retry}` : label;
+  drawTransfer(el.querySelector("#sync-transfer"), st);
   el.querySelector("#sync-pending").textContent = st.pending ? pendingText(st.pending) : "Очередь пуста";
   el.querySelector("#sync-sent").textContent = transferText(st.lastSent);
   el.querySelector("#sync-received").textContent = transferText(st.lastDownloaded);
@@ -191,6 +263,7 @@ export function updateSyncSettingsStatus(el) {
   const button = el.querySelector('[data-sync="now"]');
   button.disabled = st.state === "running";
   el.querySelector('[data-sync="disconnect"]').disabled = button.disabled;
+  el.querySelector('[data-sync="rebuild"]').disabled = button.disabled;
   if (button.disabled) button.setAttribute("aria-busy", "true");
   else button.removeAttribute("aria-busy");
 }
@@ -427,6 +500,7 @@ function wire(el, ctx) {
           await refresh();
         });
       } else if (d.sync === "now") { await core.syncNow(); toast("Запрос на синхронизацию отправлен", { icon: "refresh-cw" }); }
+      else if (d.sync === "rebuild") rebuildDialog(syncStatus);
       else if (d.sync === "disconnect") { await core.syncDisconnect(); toast("Синхронизация на этом устройстве выключена. Данные на Drive остались", { icon: "cloud-off" }); refresh(); }
       else if (d.sync === "drive-client") showDriveClient();
       else if (d.sync === "rclone") {

@@ -37,9 +37,23 @@ export async function readChronosActivity(builtIn) {
       || (endedAt !== null && (!Number.isSafeInteger(endedAt) || endedAt <= startedAt))) continue;
     const color = window.HubActivityColors.get(name, key => json[key]) ||
       (window.HubCalendar.validColor(record.color) ? record.color : undefined);
-    entries.push({ id, name, startedAt, endedAt, color, timer: record.timer === true, openedAt: record.openedAt, bookId: record.bookId });
+    entries.push({ id, name, startedAt, endedAt, color, timer: record.timer === true, openedAt: record.openedAt,
+      seriesId: record.seriesId, bookId: record.bookId });
   }
   return window.HubChronosTime.timeline(entries);
+}
+
+export async function chronosTodayCard(builtIn, now = Date.now()) {
+  const rows = await readChronosActivity(builtIn);
+  const { duration } = window.HubStatisticsModel;
+  const current = rows.find(row => row.endedAt === null);
+  const date = localDate(new Date(now)), start = +new Date(`${date}T00:00`), end = +new Date(`${shiftDay(date, 1)}T00:00`);
+  const tracked = rows.reduce((ms, row) => ms + Math.max(0, Math.min(row.endedAt ?? now, end) - Math.max(row.startedAt, start)), 0);
+  const earlier = current?.seriesId ? rows.filter(row => row.endedAt !== null && (row.id === current.seriesId || row.seriesId === current.seriesId))
+    .reduce((ms, row) => ms + row.endedAt - row.startedAt, 0) : 0;
+  return { main: current?.name || (tracked ? `Сегодня: ${duration(tracked)}` : "Таймер свободен"),
+    note: current ? `${current.seriesId ? "Всего" : "Идёт"} ${duration(earlier + now - current.startedAt)}` : "",
+    timer: current?.id ?? null, action: { label: "Открыть", open: "journal" } };
 }
 
 export async function statisticsReport(first, after, builtIn, state) {
@@ -182,7 +196,7 @@ export async function dayReviewSources(date, builtIn) {
   ]);
   const { occursOn } = window.HubCalendar;
   const all = listRecords(lists), title = record => record.text || record.title || "Без названия";
-  const tasks = all.filter(record => !["done", "projects"].includes(record.list));
+  const tasks = all.filter(record => record.list === "backlog");
   const projects = all.filter(record => record.list === "projects");
   const openSteps = new Set(Object.entries(lists).flatMap(([key, row]) =>
     key.startsWith("project-steps/") && row?.projectId && !row.completedAt ? [row.projectId] : []));

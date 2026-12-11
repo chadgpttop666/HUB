@@ -23,11 +23,11 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::crypto::{self, DataKey, KeyFile};
 use crate::rclone::{self, Rclone, Target};
-use crate::store::{now_ms, Store};
+use crate::store::{install_cloud_rebuild, now_ms, recover_cloud_rebuild, Store};
 use crate::sync::{self, FolderDef, SyncError};
 
 pub const PLATFORM: &str = if cfg!(any(target_os = "android", target_os = "ios")) { "phone" } else { "pc" };
-const FOREGROUND_SYNC_MS: u64 = 30 * 1000;
+const FOREGROUND_SYNC_MS: u64 = 15 * 1000;
 const BACKGROUND_SYNC_MS: u64 = 5 * 60 * 1000;
 const QUIET_AFTER_EDIT_MS: u64 = 2000;
 const MIN_RESUME_CHECK_MS: u64 = 5000;
@@ -99,7 +99,30 @@ pub struct SyncProgress {
     last_attempt: Option<u64>,
     retry_at: Option<u64>,
     pending: usize,
+    transfer: TransferProgress,
     peers: BTreeMap<String, sync::PeerProgress>,
+}
+
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TransferProgress {
+    journals_found: Option<usize>,
+    journals_downloaded: usize,
+    journals_applied: usize,
+    records_downloaded: usize,
+    records_applied: usize,
+    records_sent: usize,
+    attachment: Option<String>,
+}
+
+impl From<&sync::Report> for TransferProgress {
+    fn from(report: &sync::Report) -> Self {
+        Self {
+            journals_found: report.journals_found, journals_downloaded: report.journals_downloaded,
+            journals_applied: report.journals_applied, records_downloaded: report.received,
+            records_applied: report.applied, records_sent: report.pushed, attachment: report.attachment.clone(),
+        }
+    }
 }
 
 impl SyncProgress {
@@ -142,6 +165,7 @@ pub struct SyncStatus {
     progress: SyncProgress,
     pub device: String,
     pub folders: Vec<FolderStatus>,
+    data_path: String,
 }
 
 impl Hub {
@@ -315,6 +339,7 @@ impl Hub {
                 },
                 device: rt.device.clone(),
                 folders: vec![],
+                data_path: store.root().to_string_lossy().into(),
             }, rt.folders.clone())
         };
         status.folders = defs
@@ -363,17 +388,30 @@ impl Hub {
         sync::checkpoint(store, st, &self.sync_dir().join("state.json"), &key).map_err(SyncError::msg)
     }
 
+    fn emit_changes(&self, app: &AppHandle, generation: u64, report: &mut sync::Report) {
+        if report.changed.is_empty() || self.rt().generation != generation { return; }
+        let namespaces = std::mem::take(&mut report.changed);
+        let keys = std::mem::take(&mut report.changed_keys);
+        if keys.iter().any(|(ns, keys)| keys.iter().any(|key| crate::reminders::is_reminder_key(ns, key))) {
+            app.state::<crate::reminders::Reminders>().changed();
+        }
+        #[cfg(desktop)]
+        if namespaces.contains("chronos") { app.state::<crate::chronos_quick::ChronosQuick>().changed(); }
+        let _ = app.emit("hub://data-changed", json!({ "namespaces": namespaces, "keys": keys }));
+    }
+
     fn run_once(&self, app: &AppHandle, maintenance: bool) {
         let store = app.state::<Store>();
         let (generation, mut st) = {
             let mut rt = self.rt();
-            if !store.is_open() || rt.target.is_none() { return; }
+            if !store.is_open() || rt.target.is_none() || self.busy.load(Ordering::SeqCst) { return; }
             let Some(st) = rt.state.take() else { return };
             self.busy.store(true, Ordering::SeqCst);
             rt.progress.state = "running".into();
             rt.progress.problem = None;
             rt.progress.last_attempt = Some(now_ms());
             rt.progress.retry_at = None;
+            rt.progress.transfer = TransferProgress::default();
             (rt.generation, st)
         };
         let mut report = sync::Report::default();
@@ -388,24 +426,25 @@ impl Hub {
             if !st.bootstrapped {
                 sync::bootstrap(&store, &mut st).map_err(SyncError::msg)?;
             }
-            let exchange = sync::exchange(&store, &r, &mut st, &mut report, |step, st| match step {
-                sync::ExchangeStep::Receiving => {
-                    self.checkpoint(&store, generation, st)?;
-                    self.phase(app, generation, st, "receive", String::new())
+            let exchange = sync::exchange(&store, &r, &mut st, &mut report, |step, st, report| {
+                if matches!(step, sync::ExchangeStep::ReserveSequence) { return self.checkpoint(&store, generation, st); }
+                if matches!(step, sync::ExchangeStep::Receiving) { self.checkpoint(&store, generation, st)?; }
+                {
+                    let mut rt = self.rt();
+                    if rt.generation != generation { return Err(SyncError::msg("Сеанс синхронизации завершён")); }
+                    rt.progress.transfer = TransferProgress::from(&*report);
                 }
-                sync::ExchangeStep::Sending => self.phase(app, generation, st, "send", String::new()),
-                sync::ExchangeStep::ReserveSequence => self.checkpoint(&store, generation, st),
+                self.emit_changes(app, generation, report);
+                let phase = match step {
+                    sync::ExchangeStep::Receiving => "check",
+                    sync::ExchangeStep::Downloading => "receive",
+                    _ => "send",
+                };
+                self.phase(app, generation, st, phase, String::new())
             });
             // Фиксируем получение и отправку до резервного копирования, даже если успела только одна стадия.
             let checkpoint = self.checkpoint(&store, generation, &st);
-            if !report.changed.is_empty() && self.rt().generation == generation {
-                if report.changed_keys.iter().any(|(ns, keys)| keys.iter().any(|key| crate::reminders::is_reminder_key(ns, key))) {
-                    app.state::<crate::reminders::Reminders>().changed();
-                }
-                #[cfg(desktop)]
-                if report.changed.contains("chronos") { app.state::<crate::chronos_quick::ChronosQuick>().changed(); }
-                let _ = app.emit("hub://data-changed", json!({ "namespaces": report.changed, "keys": report.changed_keys }));
-            }
+            self.emit_changes(app, generation, &mut report);
             checkpoint?;
             exchange?;
 
@@ -546,7 +585,7 @@ impl Hub {
                     let interval = if foreground { FOREGROUND_SYNC_MS } else { BACKGROUND_SYNC_MS };
                     let due = wake.manual || returned || (rt.progress.retry_at.is_none_or(|retry| now >= retry)
                         && (quiet_period_done || leaving_with_edits || resumed || since_attempt >= interval));
-                    let maintenance = wake.manual || now.saturating_sub(rt.last_maintenance) >= BACKGROUND_SYNC_MS;
+                    let maintenance = wake.manual || (pending == 0 && now.saturating_sub(rt.last_maintenance) >= BACKGROUND_SYNC_MS);
                     rt.progress.pending = pending;
                     let progress = (pending != previous_pending).then(|| rt.progress.clone());
                     previous_pending = pending;
@@ -824,6 +863,100 @@ pub async fn sync_status(app: AppHandle) -> Result<SyncStatus, String> {
 #[tauri::command]
 pub fn sync_now(hub: State<'_, Hub>) {
     hub.poke();
+}
+
+#[tauri::command]
+pub async fn sync_rebuild(window: tauri::WebviewWindow) -> Result<(), String> {
+    crate::trusted_shell(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let app = window.app_handle();
+        let hub = app.state::<Hub>();
+        let store = app.state::<Store>();
+        let (target, generation) = {
+            let mut rt = hub.rt();
+            let target = rt.target.clone().ok_or("Сначала подключите облачное хранилище")?;
+            if hub.busy.swap(true, Ordering::SeqCst) { return Err("Дождитесь окончания текущего обмена".into()); }
+            rt.progress.state = "running".into();
+            rt.progress.phase = "rebuild";
+            rt.progress.detail.clear();
+            rt.progress.problem = None;
+            rt.progress.retry_at = None;
+            rt.progress.last_attempt = Some(now_ms());
+            rt.progress.transfer = TransferProgress::default();
+            (target, rt.generation)
+        };
+        let _ = app.emit("hub://sync", hub.status(&store));
+        let session = store.session();
+        let stamp = store.change_stamp();
+        let txn = hub.base.join(".cloud-rebuild");
+        let result = (|| {
+            recover_cloud_rebuild(&hub.base).map_err(|e| e.to_string())?;
+            let key = store.data_key()?;
+            let local = hub.read_keys().ok_or("Локальный файл ключей не читается")?;
+            let remote = remote_keys(&target)?.ok_or("Ключи Хаба не найдены в облаке")?;
+            if local.id != remote.id { return Err("В облаке находится другой Хаб".into()); }
+            let r = Rclone::with_crypt(&target, &key)?;
+            let staged = Store::new(txn.join("incoming/data"));
+            staged.open_with_key(key.clone(), false)?;
+            let mut state = sync::State::for_restore(PLATFORM);
+            let mut report = sync::Report::default();
+            sync::pull(&staged, &r, &mut state, &mut report, &mut |_, _, report| {
+                let progress = {
+                    let mut rt = hub.rt();
+                    if rt.generation != generation { return Err(SyncError::msg("Сеанс восстановления завершён")); }
+                    rt.progress.transfer = TransferProgress::from(&*report);
+                    rt.progress.clone()
+                };
+                let _ = app.emit("hub://sync-progress", progress);
+                Ok(())
+            }).map_err(|err| err.message)?;
+            if report.journals_found == Some(0) || Some(report.journals_applied) != report.journals_found {
+                return Err("В облаке нет полной базы для восстановления".into());
+            }
+            let at = now_ms();
+            state.last_sync = Some(at);
+            state.last_downloaded = Some(sync::Transfer { at, count: report.received });
+            state.last_received = Some(sync::Transfer { at, count: report.applied });
+            state.attach(&staged);
+            let incoming_sync = txn.join("incoming/sync");
+            fs::create_dir_all(incoming_sync.join("outbox")).map_err(|e| e.to_string())?;
+            sync::save_sealed(&incoming_sync.join("state.json"), &key, &state)?;
+            let mut rt = hub.rt();
+            if rt.generation != generation { return Err("Сеанс восстановления завершён".into()); }
+            store.install_cloud_data(session, stamp, &staged, || {
+                if let Err(error) = install_cloud_rebuild(&hub.base, &txn) {
+                    recover_cloud_rebuild(&hub.base).map_err(|rollback| format!("{error}. Возврат базы при запуске: {rollback}"))?;
+                    return Err(error);
+                }
+                Ok(())
+            })?;
+            rt.device = state.device.clone();
+            rt.state = Some(state);
+            rt.keys_pending = false;
+            rt.progress.state = "idle".into();
+            rt.progress.phase = "";
+            Ok(())
+        })();
+        if let Err(error) = &result {
+            let mut rt = hub.rt();
+            if rt.generation == generation {
+                rt.progress.state = "error".into();
+                rt.progress.problem = Some(SyncError::msg(error));
+                rt.progress.retry_at = Some(now_ms().saturating_add(RETRY_MS));
+            }
+        } else {
+            crate::clear_package_sessions(app);
+            app.state::<crate::reminders::Reminders>().changed();
+            #[cfg(desktop)]
+            app.state::<crate::chronos_quick::ChronosQuick>().changed();
+        }
+        if !txn.join("ready").exists() || txn.join("committed").exists() {
+            let _ = recover_cloud_rebuild(&hub.base);
+        }
+        hub.busy.store(false, Ordering::SeqCst);
+        let _ = app.emit("hub://sync", hub.status(&store));
+        result
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

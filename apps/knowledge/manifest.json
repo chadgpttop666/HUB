@@ -3,7 +3,7 @@
   "name": "База знаний",
   "version": "0.1.0",
   "description": "Заметки HUB с Markdown-редактором Aquilum 0.2.4",
-  "icon": "book-open",
+  "icon": "notebook-pen",
   "entry": "index.html",
   "accepts": [{ "type": "notes", "label": "Новая заметка в Базе знаний", "files": true }],
   "actions": [

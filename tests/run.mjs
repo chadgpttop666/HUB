@@ -410,10 +410,13 @@ await test("Мой день: история целей, завершение р�
     await dayPage.getByRole("button", { name: "Открыть Хаб", exact: true }).click();
     await dayPage.locator("#screen-today:not([hidden])").waitFor();
     await dayPage.evaluate(async () => {
-      await window.__hubShell.core.set("repetition", "localstorage/tb-plan", {
+      const { core } = window.__hubShell;
+      await core.set("repetition", "localstorage/tb-plan", {
         acts: [{ id: "habit", name: "Прогулка", type: "check" }],
         days: { "2026-12-08": { habit: true } },
       });
+      await core.set("nine-lists", "records/review-backlog", { id: "review-backlog", list: "backlog", text: "Дело из бэклога" });
+      await core.set("nine-lists", "records/review-someday", { id: "review-someday", list: "someday", text: "Отложенное дело" });
     });
     await dayPage.reload();
     await dayPage.locator("[data-card=my-day] [data-card-action]").click();
@@ -432,6 +435,10 @@ await test("Мой день: история целей, завершение р�
     await day.getByRole("button", { name: "Готово, следующий этап" }).click();
     for (const [current, next] of [["lists", "projects"], ["projects", "chronos"], ["chronos", "calendar"], ["calendar", "notes"]]) {
       await day.locator(`[data-review-step=${current}][aria-pressed=true]`).waitFor();
+      if (current === "lists") {
+        await day.getByText("Дело из бэклога", { exact: true }).waitFor();
+        eq(await day.getByText("Отложенное дело", { exact: true }).count(), 0);
+      }
       await day.getByRole("button", { name: "Пропустить этап" }).click();
       await day.locator(`[data-review-step=${next}][aria-pressed=true]`).waitFor();
     }
@@ -508,6 +515,67 @@ await test("Мой день: история целей, завершение р�
   } finally { await dayPage.close(); }
 });
 
+await test("Сегодня и Статистика: актуальный Хронос, сравнение дня, перетаскивание и отчёты", async () => {
+  const box = await browser.newPage({ viewport: { width: 1366, height: 860 }, timezoneId: "Europe/Moscow" });
+  box.setDefaultTimeout(10_000);
+  try {
+    await box.clock.setFixedTime(new Date("2026-12-10T12:00:00+03:00"));
+    await box.addInitScript(() => {
+      if (window !== window.top) return;
+      localStorage.setItem("hubdev-keys", "stats-test");
+      localStorage.setItem("hubdev-device-entry", "stats-test");
+    });
+    await box.goto(URL0);
+    await box.locator("#screen-today:not([hidden])").waitFor();
+    await box.evaluate(async () => {
+      const { state, core, host } = window.__hubShell;
+      for (const [id, name, start, end] of [
+        ["current", "Актуальное занятие", "2026-12-10T10:00:00+03:00", null],
+        ["previous", "Вчерашнее занятие", "2026-12-09T11:00:00+03:00", "2026-12-09T17:00:00+03:00"],
+      ]) await core.set("chronos", "records/r-" + id, { id, name, startedAt: +new Date(start), endedAt: end && +new Date(end), timer: true });
+      await core.set("hub", "cards/chronos", { main: "Старая карточка Хроноса" });
+      const moved = state.add("Старая запись с другого устройства");
+      await state.saveItem(moved);
+      const key = "inbox-metrics/move/from-phone";
+      await core.set("hub", key, { itemId: moved.id, movedAt: new Date().toISOString() });
+      await state.loadChanges([key], () => true);
+      if (state.visibleItems().length) throw Error("Обработанная мысль осталась видимой");
+      host.activityChanged(["records/r-current"]);
+    });
+    await box.locator('[data-card="chronos"]').getByText("Актуальное занятие", { exact: true }).waitFor();
+    eq(await box.locator('iframe[data-app="chronos"]').count(), 0, "карточка обновляется без открытия Хроноса");
+    await box.reload();
+    await box.locator('[data-card="chronos"]').getByText("Актуальное занятие", { exact: true }).waitFor();
+    await box.evaluate(() => window.__hubShell.openApp("statistics"));
+    const stats = box.frameLocator('iframe[data-app="statistics"]');
+    await stats.getByRole("button", { name: "День", exact: true }).click();
+    await stats.getByRole("button", { name: "Сравнить с…" }).click();
+    const compare = stats.getByRole("dialog", { name: "Сравнение периодов" });
+    await compare.getByLabel("Сравнить с").selectOption("previous");
+    await compare.getByRole("button", { name: "Сохранить", exact: true }).click();
+    const time = stats.locator('[data-card="time"]');
+    const comparison = time.locator(".dashboard-comparison");
+    await comparison.getByText("Последний день до 12:00 в обоих периодах").waitFor();
+    eq(await comparison.locator("dd").allTextContents(), ["2 ч", "1 ч", "+1 ч"]);
+    const goals = stats.locator('[data-card="goals"]');
+    const a = await time.locator(".dashboard-grip").boundingBox(), b = await goals.locator("h2").boundingBox();
+    await box.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+    await box.mouse.down();
+    await box.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 8 });
+    await box.mouse.up();
+    await stats.locator('.dashboard-card:nth-child(3)[data-card="time"]').waitFor();
+    await box.screenshot({ path: join(out, "statistics-comparison.png"), animations: "disabled" });
+    await stats.getByRole("button", { name: "Отчёты", exact: true }).click();
+    await stats.getByRole("heading", { name: "Время по категориям" }).waitFor();
+    await box.screenshot({ path: join(out, "statistics-reports.png"), animations: "disabled" });
+    await stats.getByRole("button", { name: "Записи и Корзина", exact: true }).click();
+    await stats.getByRole("heading", { name: "Разбор Корзины" }).waitFor();
+    await stats.getByRole("heading", { name: "Время по категориям" }).waitFor({ state: "hidden" });
+    await stats.getByRole("button", { name: "Категории", exact: true }).click();
+    await box.frameLocator('iframe[data-app="chronos"]').getByRole("dialog", { name: /Категории/ }).waitFor();
+  } finally { await box.close(); }
+});
+
 await test("тема: «Туман» перекрашивает хаб и приложение", async () => {
   await page.evaluate(() => window.__hubShell.go("settings"));
   await page.waitForSelector("#settings:not([hidden]) .hub-themes");
@@ -526,7 +594,7 @@ await test("тема: «Туман» перекрашивает хаб и при
   await shot("07-app-mist");
   await page.evaluate(() => window.__hubShell.go("today"));
   await shot("08-today-mist");
-  await page.evaluate(() => window.__hubShell.state.setSetting("theme", "forest"));
+  await page.evaluate(() => window.__hubShell.state.setLocal("theme", "forest"));
 });
 
 await test("Ctrl+L запирает: приложения закрыты, данные недоступны; вход ключом восстановления", async () => {
@@ -684,7 +752,7 @@ await test("своя тема из фото: основа и вуаль счит
   await page.waitForTimeout(200);
   await shot("16-theme-editor");
   await page.locator("#te-save:not([disabled])").press("Enter");
-  await waitFor(() => page.evaluate(() => window.__hubShell.state.themes.length === 1 && window.__hubShell.state.settings.theme === window.__hubShell.state.themes[0].id), 10000, "тема сохранена и выбрана");
+  await waitFor(() => page.evaluate(() => window.__hubShell.state.themes.length === 1 && window.__hubShell.state.local.theme === window.__hubShell.state.themes[0].id), 10000, "тема сохранена и выбрана");
   const r = await page.evaluate(() => ({ base: document.documentElement.dataset.theme, photo: document.documentElement.style.getPropertyValue("--hub-photo"), accent: document.documentElement.style.getPropertyValue("--accent") }));
   eq([r.base, r.photo.startsWith("url('blob:"), r.accent], ["light", true, "#1d5f8a"], "тема применена");
   eq(await appFrame().evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim()), "#1d5f8a", "акцент дошёл до приложения");
@@ -704,7 +772,7 @@ await test("своя тема из фото: основа и вуаль счит
   eq(await page.evaluate(() => localStorage.getItem("hub:greeting")), "Привет, {name}", "приветствие — и для экрана входа");
   await page.evaluate(() => window.__hubShell.go("settings"));
   await page.click("[data-theme-remove]");
-  await waitFor(() => page.evaluate(() => window.__hubShell.state.themes.length === 0 && window.__hubShell.state.settings.theme === "forest"), 4000, "тема удалена");
+  await waitFor(() => page.evaluate(() => window.__hubShell.state.themes.length === 0 && window.__hubShell.state.local.theme === "forest"), 4000, "тема удалена");
 });
 
 await test("имя в настройках и порядок приложений: ↑↓ меняют Alt+1…9", async () => {
@@ -1000,7 +1068,8 @@ await test("настройки Android видны при скрытых пане
     await native.addInitScript(() => {
       const events = {};
       const folder = { id: "notes", name: "Заметки", path: "/storage/emulated/0/Documents/Notes", started: true, mode: "two-way" };
-      const status = { configured: true, kind: "drive", state: "error", message: "Доступ к Google Drive отозван", folders: [folder] };
+      const status = { configured: true, kind: "drive", state: "error", message: "Доступ к Google Drive отозван",
+        dataPath: "/data/user/0/com.hub/files/data", device: "phone-test", folders: [folder] };
       window.__syncTest = {
         checks: 0, copied: [], colors: [],
         status: update => events["hub://sync"]({ payload: { ...status, ...update } }),
@@ -1011,7 +1080,7 @@ await test("настройки Android видны при скрытых пане
         core: {
           invoke: async (command, args) => {
             if (command === "hub_status") return { setupDone: true, unlocked: true, platform: "phone" };
-            if (command === "hub_info") return { version: "0.1.8" };
+            if (command === "hub_info") return { version: "0.1.8", dataDir: "/data/user/0/com.hub/files/data" };
             if (command === "set_system_bar_color") window.__syncTest.colors.push(args.color);
             if (command === "sync_status") return status;
             if (command === "data_dump") return { json: { settings: { name: "Тест" }, "sync-folders/notes": folder }, blobs: {} };
@@ -1038,7 +1107,7 @@ await test("настройки Android видны при скрытых пане
         && rect("navbar").bottom === innerHeight;
     });
     assert(await checkLayout(), "настройки занимают область между шапкой и нижней панелью");
-    await native.evaluate(() => window.__hubShell.state.setSetting("theme", "mist"));
+    await native.evaluate(() => window.__hubShell.state.setLocal("theme", "mist"));
     await native.waitForFunction(() => window.__syncTest.colors.at(-1) === "#ece8e0");
     await native.setViewportSize({ width: 740, height: 342 });
     assert(await checkLayout(), "в альбомной ориентации у Android остаётся мобильная раскладка");
@@ -1046,7 +1115,8 @@ await test("настройки Android видны при скрытых пане
     const data = native.locator("#settings-data");
     await data.getByText("0.1.8", { exact: true }).waitFor();
     eq(await data.getByRole("button", { name: "Открыть папку" }).count(), 0);
-    eq(await data.locator("[data-info=dataDir], [data-info=appsDir]").count(), 0);
+    eq(await data.locator("[data-info=dataDir]").textContent(), "/data/user/0/com.hub/files/data");
+    eq(await data.locator("[data-info=appsDir]").count(), 0);
     await data.getByRole("button", { name: "К настройкам синхронизации" }).click();
     await native.waitForFunction(() => {
       const area = document.querySelector("#settings").getBoundingClientRect();
@@ -1061,8 +1131,26 @@ await test("настройки Android видны при скрытых пане
     }));
     assert((await state.innerText()).includes("Отправка местных изменений"), "виден текущий этап");
     eq(await native.locator("#sync-pending").innerText(), "2 изменения", "видна очередь");
+    const history = native.getByText("История обмена и устройство", { exact: true });
+    await history.click();
     assert((await native.locator("#sync-received").innerText()).includes("3 изменения"), "видна последняя загрузка");
     assert((await native.locator("#sync-applied").innerText()).includes("1 изменение"), "видно последнее применение");
+    await history.click();
+    await native.evaluate(() => window.__syncTest.status({
+      state: "running", phase: "receive", pending: 2, transfer: {
+        journalsFound: 12, journalsDownloaded: 8, journalsApplied: 6,
+        recordsDownloaded: 143, recordsApplied: 127, recordsSent: 2, attachment: "books / covers/sample",
+      },
+    }));
+    eq(await native.locator("[data-transfer-summary]").textContent(), "Пакеты · найдено 12 · скачано 8 · применено 6");
+    assert((await native.locator("[data-transfer-records]").textContent()).includes("скачано 143"));
+    const progress = await native.getByRole("progressbar", { name: "Применённые пакеты" }).evaluate(el => [el.value, el.max]);
+    eq(progress, [6, 12]);
+    await native.screenshot({ path: join(out, "sync-progress-mobile.png"), animations: "disabled" });
+    await native.evaluate(() => window.__syncTest.status({
+      state: "running", phase: "send", peers: { "pc-test": { receivedSeq: 4, appliedSeq: 3 } },
+    }));
+    await history.click();
     const peers = await native.locator("#sync-peers").innerText();
     assert(peers.includes("получен журнал №4") && peers.includes("применён №3"), "видны оба номера журнала");
     await native.evaluate(() => window.__syncTest.status({
@@ -1077,6 +1165,10 @@ await test("настройки Android видны при скрытых пане
     }));
     await native.locator("#appbar-sync").getByText("Папки").click();
     await native.getByText("Папка недоступна", { exact: true }).waitFor();
+    await native.getByRole("button", { name: "Заменить базу с Drive" }).click();
+    const rebuild = native.getByRole("dialog", { name: "Заменить местную базу?" });
+    await rebuild.getByText(/Хаб скачает и проверит/).waitFor();
+    await rebuild.getByRole("button", { name: "Отмена" }).click();
     await native.getByRole("button", { name: "Показать ключи Google Drive" }).click();
     const dlg = native.getByRole("dialog", { name: "Сохранённые ключи Google Drive" });
     const field = dlg.locator("#saved-client-secret");
@@ -1899,7 +1991,7 @@ await test("Статистика: дела, Корзина, автоматиче
     eq((await repetition.locator("#repetition-tabs button").allTextContents()).map(text => text.trim()), ["Повторение", "База", "Плеер"]);
 
     await overview.evaluate(() => window.__hubShell.openApp("statistics", { open: "overview" }, "app.open"));
-    await stats.getByRole("button", { name: "Настройки прежнего дневника" }).click();
+    await stats.getByRole("button", { name: "Показатели дневника" }).click();
     await repetition.getByRole("heading", { name: "Дела и перенос", exact: true }).waitFor();
     await repetition.getByText("Перенос из Obsidian", { exact: true }).waitFor();
     await repetition.getByRole("button", { name: "К обзору" }).click();
@@ -2173,7 +2265,9 @@ await test("Корзина: перетаскивание, фото и Ctrl+Z д�
     await projects.press("Control+z");
     await box.getByText("Карточка вернулась в Корзину", { exact: true }).waitFor();
     await record.waitFor({ state: "hidden" });
-    eq(await box.evaluate(() => window.__hubShell.state.items[0]), item, "сохранены id, метки и метаданные вложений");
+    const { restoredAt, ...restored } = await box.evaluate(() => window.__hubShell.state.items[0]);
+    assert(Number.isFinite(Date.parse(restoredAt)), "явный возврат отличим от старой версии");
+    eq(restored, item, "сохранены id, метки и метаданные вложений");
     await projects.focus();
     await box.keyboard.press("Escape");
     await box.locator("#screen-triage").waitFor();
@@ -2378,6 +2472,15 @@ await test("9 списков: читаемый текст и восстанов�
     eq(exported, "Когда-нибудь потом\r\n\r\nСкоро станет актуальным\r\n\r\n" +
       "• Разобрать идеи\r\nСравнить варианты ёлки 🌲\r\n  Метки: идеи\r\n  Вложение: Черновик.txt\r\n\r\n" +
       "Без подраздела\r\n\r\n• Запись без подраздела\r\n");
+
+    await app.locator('[data-section="soon"]:visible').first().click();
+    await menu(app, "Выгрузить подраздел");
+    const [sectionDownload] = await Promise.all([
+      origin.waitForEvent("download"), app.locator("#confirm-action").click(),
+    ]);
+    eq(sectionDownload.suggestedFilename(), "Хаб-Когда-нибудь потом — Скоро станет актуальным.txt");
+    const sectionText = await readFile(await sectionDownload.path(), "utf8");
+    assert(sectionText.includes("Разобрать идеи") && !sectionText.includes("Запись без подраздела"));
 
     await app.getByRole("button", { name: /Сделано/ }).click();
     const december = app.locator('[data-month="2026-12"]'), november = app.locator('[data-month="2026-11"]');

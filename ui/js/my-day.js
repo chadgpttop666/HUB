@@ -5,7 +5,7 @@ const H = window.HubUI;
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
 const format = new Intl.DateTimeFormat("ru", { weekday: "long", day: "numeric", month: "long" });
 const steps = [
-  ["inbox", "Корзина"], ["goals", "Ежедневные цели"], ["lists", "Задачи и списки"],
+  ["inbox", "Корзина"], ["goals", "Ежедневные цели"], ["lists", "Бэклог"],
   ["projects", "Проекты"], ["chronos", "Хронос"], ["calendar", "Календарь на завтра"], ["notes", "Рефлексия"],
 ];
 const dayLabels = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
@@ -142,7 +142,7 @@ export function createMyDay(ctx) {
     if (step === "goals") return progress() + goalList();
     if (step === "notes") return `<label class="hub-field"><span class="hub-label">Что получилось и что изменить</span>
       <textarea class="hub-input" id="my-day-reflection" rows="5" maxlength="4000">${esc(drafts.get(date) ?? model.review(date).reflection?.text ?? "")}</textarea></label>`;
-    const labels = { lists: "Открыть 9 списков", projects: "Открыть проекты", chronos: "Открыть журнал Хроноса", calendar: "Открыть календарь на завтра" };
+    const labels = { lists: "Открыть бэклог", projects: "Открыть проекты", chronos: "Открыть журнал Хроноса", calendar: "Открыть календарь на завтра" };
     return `${data ? rows(data[step]) : '<p class="hub-muted" role="status">Загружаем данные…</p>'}${button("source", labels[step])}`;
   }
   function review() {

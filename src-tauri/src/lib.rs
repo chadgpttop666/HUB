@@ -740,6 +740,7 @@ pub fn run() {
         })
         .setup(|app| {
             let base = app.path().app_data_dir()?;
+            store::recover_cloud_rebuild(&base)?;
             let paths = Paths { data: base.join("data"), apps: base.join("apps") };
             fs::create_dir_all(&paths.data)?;
             fs::create_dir_all(&paths.apps)?;
@@ -831,6 +832,7 @@ pub fn run() {
             hubsvc::lock,
             hubsvc::sync_status,
             hubsvc::sync_now,
+            hubsvc::sync_rebuild,
             hubsvc::sync_activity,
             hubsvc::drive_authorize,
             hubsvc::drive_cancel,

@@ -4,7 +4,7 @@
    Страница собирается в srcdoc: хаб читает index.html приложения и вставляет в <head> политику CSP
    (сеть закрыта), <base> на папку приложения, токены темы, hub.css, данные приложения и hub-app.js. */
 import { core } from "./core.js";
-import { affectsStatistics, chronosCategories, readChronosActivity, statisticsDiary, statisticsReport } from "./statistics-data.js";
+import { affectsStatistics, chronosCategories, chronosTodayCard, readChronosActivity, statisticsDiary, statisticsReport } from "./statistics-data.js";
 import { metricPrefix, publishMetric, readMetrics } from "./app-metrics.js";
 import { calendarAction, reminderAction, confirmAppAlarm, checkedFiles, pickFiles } from "./app-api.js";
 import { listKnowledgeTrash, changeKnowledgeTrash } from "./knowledge-trash.js";
@@ -80,7 +80,7 @@ export class AppHost {
 
   startBackgroundApps() {
     for (const app of this.list()) {
-      if (app.id === "knowledge" && app.source === "builtin") continue;
+      if (["knowledge", "chronos"].includes(app.id) && app.source === "builtin") continue;
       if (app.manifest.card || app.manifest.accepts?.length) this.ensure(app.id);
     }
   }
@@ -186,6 +186,10 @@ export class AppHost {
         this.post(id, f.pendingAction.event, f.pendingAction.value);
         f.pendingAction = null;
       }
+      if (f.refreshAfterLoad) {
+        f.refreshAfterLoad = false;
+        void this.refreshData(id);
+      }
       void this.flushDeliveries(id);
     }, { once: true });
     if (ticket) f.iframe.src = appBase + "__document";
@@ -208,6 +212,7 @@ export class AppHost {
     this.knowledgeDeliveries = { sent: new Set() };
     clearTimeout(this.knowledgeCardTimer);
     this.knowledgeCardRequest = null;
+    this.chronosCardRequest = null;
   }
   visible(id) { const f = this.frames.get(id); return !!(f && !f.iframe.hidden); }
 
@@ -240,6 +245,12 @@ export class AppHost {
   post(id, event, payload) {
     const f = this.frames.get(id);
     if (f && f.iframe.contentWindow) f.iframe.contentWindow.postMessage({ __hub: 1, session: f.session, event, payload }, "*");
+  }
+  stopChronosTimer(id) {
+    const frame = this.ensure("chronos");
+    const event = "chronos.today-stop", value = { id };
+    if (frame.loaded) this.post("chronos", event, value);
+    else frame.pendingAction = { event, value };
   }
   broadcastTheme() { const t = this.getTheme(); for (const id of this.frames.keys()) this.post(id, "theme", t); }
   broadcastShortcuts() { const keys = this.getShortcuts(); for (const id of this.frames.keys()) this.post(id, "app.shortcuts", keys); }
@@ -275,11 +286,25 @@ export class AppHost {
   activityChanged(keys) {
     if (keys?.length && !keys.some(key => key.startsWith("records/r-") || key.startsWith(window.HubActivityColors.prefix))) return;
     this.onPlanChange?.();
+    void this.refreshChronosCard();
     if (this.apps.get("chronos")?.source === "builtin") this.post("chronos", "chronos.categories-changed");
     for (const [id, event] of [["calendar", "calendar.activity-changed"], ["statistics", "stats.activity-changed"]]) {
       if (this.apps.get(id)?.source === "builtin") this.post(id, event);
     }
     if (this.apps.get("repetition")?.source === "builtin") this.post("repetition", "stats.diary-changed");
+  }
+
+  async refreshChronosCard() {
+    if (this.apps.get("chronos")?.source !== "builtin") return;
+    const request = this.chronosCardRequest = Symbol();
+    try {
+      const card = await chronosTodayCard(id => this.apps.get(id)?.source === "builtin");
+      if (this.chronosCardRequest === request && JSON.stringify(this.state.cards.chronos) !== JSON.stringify(card)) {
+        this.state.setCard("chronos", card);
+      }
+    } catch (error) {
+      if (this.chronosCardRequest === request) console.warn("Карточка Хроноса не обновилась", error);
+    }
   }
 
   statisticsChanged(id, keys) {
@@ -309,6 +334,7 @@ export class AppHost {
   refreshData(id, keys) {
     const frame = this.frames.get(id);
     if (!frame) return;
+    if (!frame.loaded) { frame.refreshAfterLoad = true; return; }
     if (!frame.watching) return this.reload(id);
     const session = frame.session;
     const job = this.enqueue(frame, async () => {
@@ -347,7 +373,7 @@ export class AppHost {
     if (["knowledge", "nine-lists"].includes(id)) {
       const queue = this.knowledgeDeliveries;
       const current = () => this.knowledgeDeliveries === queue;
-      jobs.push(this.flushDeliveryQueue(queue, current, d => this.isKnowledgeDelivery(d), async (d, files) => {
+      jobs.push(this.flushDeliveryQueue(queue, current, d => this.isKnowledgeDelivery(d) && !this.state.accepted(d), async (d, files) => {
         const active = () => { if (!current()) throw new Error("Сеанс доставки завершён"); };
         const changed = await receiveKnowledgeDelivery(d, files, active);
         active();
@@ -359,7 +385,7 @@ export class AppHost {
         if (changed.length) void this.refreshData("knowledge", changed);
       }));
     }
-    const matches = d => d.appId === id && !this.isKnowledgeDelivery(d);
+    const matches = d => d.appId === id && !this.isKnowledgeDelivery(d) && !this.state.accepted(d);
     if (this.state.deliveries.some(matches)) {
       const frame = this.ensure(id);
       if (frame.loaded && frame.inboxReady) {
@@ -375,7 +401,7 @@ export class AppHost {
   async flushDeliveryQueue(queue, current, matches, deliver) {
     clearTimeout(queue.deliveryTimer);
     if (queue.hydrating || !current()) return;
-    const inInbox = item => this.state.items.some(entry => entry.id === item.id) || this.state.trashItems.some(entry => entry.id === item.id);
+    const inInbox = item => this.state.openItems().some(entry => entry.id === item.id) || this.state.trashItems.some(entry => entry.id === item.id);
     const canSend = d => matches(d) && !queue.sent.has(d.id) && !this.retracting.has(d.id) && !inInbox(d.item);
     const now = Date.now();
     const due = this.state.deliveries.filter(d => Date.parse(d.notBefore) <= now && canSend(d));

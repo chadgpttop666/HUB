@@ -22,6 +22,9 @@
   const periods = { day: "День", week: "Неделя", recent: "14 дней", month: "Месяц", quarter: "Квартал", year: "Год", custom: "Диапазон" };
   const dateText = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short" });
   const dateLabel = value => dateText.format(new Date(`${value}T12:00`));
+  const fullDate = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short", year: "numeric" });
+  const spanDates = span => [span.first, ...(span.first === span.through ? [] : [span.through])]
+    .map(value => fullDate.format(new Date(`${value}T12:00`))).join(" — ");
   const sizes = { small: "3 колонки", four: "4 колонки", wide: "6 колонок", eight: "8 колонок", large: "12 колонок" };
   const button = (action, label, cls = "") => `<button class="hub-btn ${cls}" type="button" data-dashboard-action="${action}">${label}</button>`;
   const option = (id, label, key) => `<option value="${esc(id)}"${id === key ? " selected" : ""}>${esc(label)}</option>`;
@@ -113,31 +116,39 @@
   async function runCard(card, config = panel()) {
     const ownPeriod = card.period !== "inherit";
     const settings = ownPeriod ? { ...config, ...card, anchor: undefined } : config;
-    const span = M.range(settings);
-    const data = await dataFor(span), result = M.series(card, data, span);
+    const now = new Date();
+    const span = M.range(settings, now);
+    const data = await dataFor(span), result = M.series(card, data, span, +now);
     if (card.metric === "minutes" && card.group !== "activity") result.categoryColors = data.categoryColors;
     let against = null;
-    let base = null;
     let reference = null;
+    let cutoff = "";
+    let compareError = "";
     if (settings.compare && settings.compare !== "off") {
-      // Для сравнения обе стороны имеют одинаковое число завершённых дней.
-      const current = span.partial ? { ...span, after: span.through, through: M.shift(span.through, -1), partial: false } : span;
-      if (current.first < current.after) {
-        reference = M.comparison(settings, current);
-        base = M.series(card, data, current);
-        if (reference) against = M.series(card, await dataFor(reference), reference);
-      }
+      try {
+        reference = M.comparison(settings, span, now);
+        const clock = new Date(`${reference.through}T00:00`);
+        clock.setHours(now.getHours(), now.getMinutes(), now.getSeconds());
+        const aligned = span.partial && M.measures[card.metric]?.source === "chronos" && !card.utc;
+        if (aligned) cutoff = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" }).format(now);
+        against = M.series(card, await dataFor(reference), reference, aligned ? +clock : +now);
+      } catch (error) { compareError = error.message || String(error); }
     }
-    return { card, result, span, against, base, reference };
+    return { card, result, span, against, reference, cutoff, compareError };
   }
 
   function chartResult(box, entry, compact = false) {
     releaseCharts(box.closest("dialog") ? dialogCharts : dashboardCharts, box);
-    const { card, result, span, against, base, reference } = entry;
+    const { card, result, span, against, reference, cutoff, compareError } = entry;
     const graphic = !["number", "table"].includes(card.chart);
-    const comparison = against && Number.isFinite(base?.value) && Number.isFinite(against.value) ?
-      `<p class="hub-muted">Сравнение полных дней · ${esc(M.format(base.value, result.unit))} и ${esc(M.format(against.value, result.unit))}
-      <br>${reference.first} — ${reference.through}</p>` : "";
+    const delta = Number.isFinite(result.value) && Number.isFinite(against?.value) ? result.value - against.value : null;
+    const change = delta == null ? "—" : (delta > 0 ? "+" : delta < 0 ? "−" : "") +
+      (result.unit === "percent" ? `${M.format(Math.abs(delta), "number")} п. п.` : M.format(Math.abs(delta), result.unit));
+    const comparison = against ? `<dl class="dashboard-comparison">
+      <div><dt><i class="swatch" style="--swatch:${esc(card.color ? `var(${card.color})` : "var(--accent)")}"></i>Выбранный период</dt><dd>${esc(M.format(result.value, result.unit))}</dd><small>${esc(spanDates(span))}${span.partial && !cutoff ? " · сегодня ещё идёт" : ""}</small></div>
+      <div><dt><i class="swatch" style="--swatch:var(--success)"></i>Период сравнения</dt><dd>${esc(M.format(against.value, result.unit))}</dd><small>${esc(spanDates(reference))}</small></div>
+      <div><dt>Изменение</dt><dd>${esc(change)}</dd>${cutoff ? `<small>Последний день до ${esc(cutoff)} в обоих периодах</small>` : ""}</div></dl>`
+      : compareError ? `<p class="hub-hint">${esc(compareError)}</p>` : "";
     const caption = result.denominator ? `<p class="hub-muted">${M.format(result.numerator, "number")} из ${M.format(result.denominator, "number")}</p>`
       : card.metric === "bookGenres" ? '<p class="hub-muted">Книга может относиться к нескольким жанрам.</p>'
       : card.chart === "ring" && ["category", "activity"].includes(card.group)
@@ -145,7 +156,9 @@
     const names = ["stacked", "percent"].includes(card.chart) ? [...new Set(result.rows.map(row => row.category))].slice(0, 7) : [];
     const legend = names.length ? `<ul class="dashboard-legend">${names.map(name =>
       `<li><i class="swatch" style="--swatch:${esc(result.categoryColors?.[name] || "var(--accent)")}"></i>${esc(name)}</li>`).join("")}</ul>` : "";
-    const chart = graphic ? `<canvas width="720" height="300" role="img" aria-label="${esc(card.title)}"></canvas>${legend}<p class="hub-hint dashboard-tooltip" aria-live="polite" hidden></p>` : "";
+    const paired = against && ["stacked", "percent"].includes(card.chart)
+      ? '<p class="hub-hint">Слева выбранный день, справа день сравнения</p>' : "";
+    const chart = graphic ? `<canvas width="720" height="300" role="img" aria-label="${esc(card.title)}"></canvas>${legend}${paired}<p class="hub-hint dashboard-tooltip" aria-live="polite" hidden></p>` : "";
     const values = table(result, card, span);
     box.innerHTML = `${card.chart === "number" ? `<strong class="dashboard-value">${esc(M.format(result.value, result.unit))}</strong>` : ""}
       ${chart}${caption}${comparison}${card.chart === "table" ? values : graphic && !compact ? `<details class="chart-data"><summary>Значения и исходные записи</summary>${values}</details>` : ""}
@@ -158,9 +171,10 @@
       const width = Math.max(260, Math.round(canvas.getBoundingClientRect().width));
       const scale = Math.min(3, devicePixelRatio || 1);
       canvas.width = width * scale; canvas.height = height * scale;
-      hits = C.draw(canvas, card, result, span, { width, height, scale, against });
+      hits = C.draw(canvas, card, result, span, { width, height, scale, against, reference });
     };
     paint();
+    void document.fonts?.ready.then(() => { if (canvas.isConnected) paint(); });
     const observer = new ResizeObserver(paint);
     observer.observe(box);
     (box.closest("dialog") ? dialogCharts : dashboardCharts).set(box, observer);
@@ -199,16 +213,17 @@
       <div class="period-nav"><button type="button" class="hub-btn hub-btn--icon hub-btn--quiet" data-dashboard-action="previous" aria-label="Предыдущий период">${H.icon("chevron-left")}</button>
         <span>${esc(dateLabel(range.first))}${range.first === range.through ? "" : ` — ${esc(dateLabel(range.through))}`}</span>
         <button type="button" class="hub-btn hub-btn--icon hub-btn--quiet" data-dashboard-action="next" aria-label="Следующий период" ${range.partial ? "disabled" : ""}>${H.icon("chevron-right")}</button>
-        <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" data-dashboard-action="compare" aria-pressed="${config.compare !== "off"}">Сравнить</button>
+        <button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" data-dashboard-action="compare" aria-pressed="${config.compare !== "off"}">${config.compare === "off" ? "Сравнить с…" : "Настроить сравнение"}</button>
       </div>
       ${range.partial ? '<p class="hub-muted dashboard-incomplete">Текущий день ещё не завершён</p>' : ""}
       ${editing ? `<div class="hub-btn-row">${button("panel-settings", "Параметры панели", "hub-btn--sm")}
       ${button("new-card", "Добавить карточку", "hub-btn--sm hub-btn--primary")}</div>` : ""}
     </div>
     <p class="hub-hint hub-hint--error" id="dashboard-message" role="status"${message ? "" : " hidden"}>${esc(message)}</p>
-    <div class="dashboard-grid">${cards.map((card, index) => `<article class="stats-panel dashboard-card" data-card="${card.id}" data-size="${esc(card.size)}" data-kind="${esc(card.chart)}"
-      ${editing ? 'draggable="true"' : ""}>
-      <div class="dashboard-card-head"><h2 class="hub-section-title">${esc(card.title || "Показатель")}</h2>
+    <div class="dashboard-grid">${cards.map((card, index) => `<article class="stats-panel dashboard-card" data-card="${card.id}" data-size="${esc(card.size)}" data-kind="${esc(card.chart)}">
+      <div class="dashboard-card-head">
+        <button type="button" class="hub-btn hub-btn--sm hub-btn--icon hub-btn--quiet dashboard-grip" title="Перетащите карточку или нажмите ↑ / ↓" aria-label="Переместить карточку ${esc(card.title)}">${H.icon("ellipsis-vertical")}</button>
+        <h2 class="hub-section-title">${esc(card.title || "Показатель")}</h2>
         <details class="dashboard-menu"><summary class="hub-btn hub-btn--sm hub-btn--icon hub-btn--quiet" aria-label="Действия карточки">${H.icon("ellipsis")}</summary>
         <div class="hub-menu">${button("zoom", "Подробнее", "hub-menu__item")}
           ${button("edit-card", "Изменить", "hub-menu__item")}
@@ -340,6 +355,36 @@
         }
       });
     });
+  }
+
+  function editComparison() {
+    const config = { ...panel(), anchor: anchors.get(panelId) };
+    const span = M.range(config);
+    const choices = { off: "Без сравнения", previous: "Предыдущий равный период", custom: "Другой период" };
+    const el = dialog("Сравнение периодов", `<form class="dashboard-editor">
+      <p class="hub-dialog__body">Выбранный период · ${esc(spanDates(span))}</p>
+      ${select("compare", "Сравнить с", choices, config.compare)}
+      <div data-custom-compare>${field("compareFrom", "Первый день второго периода", config.compareFrom, "date")}</div>
+      <p class="hub-muted" data-reference></p>${errorOutput}
+      <div class="hub-btn-row">${save}${dismiss}</div></form>`);
+    const form = el.querySelector("form");
+    const values = () => ({ compare: form.elements.compare.value, compareFrom: form.elements.compareFrom.value });
+    const describe = () => {
+      updatePeriodFields(form);
+      let reference = null;
+      try { reference = M.comparison(values(), span); } catch { /* поле ещё заполняется */ }
+      form.querySelector("[data-reference]").textContent = reference ? `Период сравнения · ${spanDates(reference)}`
+        : values().compare === "custom" ? "Длительность второго периода совпадёт с выбранным периодом." : "";
+    };
+    form.oninput = describe;
+    form.onsubmit = event => {
+      event.preventDefault();
+      void act(async () => {
+        try { M.comparison(values(), span); await updatePanel(values()); el.close(); }
+        catch (error) { showError(el, error); }
+      });
+    };
+    describe();
   }
 
   function optionsFor(card) {
@@ -587,7 +632,7 @@
     if (menu) menu.open = false;
     if (action === "edit-mode") { editing = !editing; void refresh(); }
     else if (action === "previous" || action === "next") movePeriod(action === "previous" ? -1 : 1);
-    else if (action === "compare") void act(() => updatePanel({ compare: panel().compare === "off" ? "previous" : "off" }));
+    else if (action === "compare") editComparison();
     else if (action === "library") openLibrary();
     else if (action === "new-panel" || action === "panel-settings") editPanel(action === "panel-settings" ? panel() : null);
     else if (action === "new-card" || action === "edit-card") editCard(card);
@@ -626,12 +671,8 @@
     const card = cards.find(row => row.id === el.dataset.card);
     if (!card) return;
     const start = { x: event.clientX, y: event.clientY };
-    el.draggable = false;
     handle.setPointerCapture(event.pointerId);
-    const restore = () => { el.draggable = true; };
-    handle.addEventListener("lostpointercapture", restore, { once: true });
     handle.addEventListener("pointerup", end => {
-      restore();
       const x = end.clientX - start.x, y = end.clientY - start.y;
       if (Math.max(Math.abs(x), Math.abs(y)) < 30) return;
       handle.addEventListener("click", click => { click.stopPropagation(); click.preventDefault(); }, { once: true });
@@ -639,20 +680,46 @@
       void act(() => resizeCard(card, size));
     }, { once: true });
   });
-  let dragging = "";
-  root.addEventListener("dragstart", event => {
-    if (!editing) return;
-    dragging = event.target.closest("[data-card]")?.dataset.card || "";
-    if (dragging) event.dataTransfer.setData("text/plain", dragging);
+  const cardIndex = el => cards.findIndex(card => card.id === el?.dataset.card);
+  root.addEventListener("pointerdown", event => {
+    const handle = event.target.closest(".dashboard-grip");
+    if (!handle || busy || event.pointerType !== "mouse" || event.button !== 0) return;
+    const origin = handle.closest("[data-card]");
+    const start = [event.clientX, event.clientY];
+    let target, moved = false;
+    handle.setPointerCapture(event.pointerId);
+    const drag = new AbortController();
+    const options = { signal: drag.signal };
+    handle.addEventListener("pointermove", move => {
+      if (!moved && Math.hypot(move.clientX - start[0], move.clientY - start[1]) < 5) return;
+      moved = true;
+      origin.classList.add("dashboard-dragging");
+      const over = document.elementFromPoint(move.clientX, move.clientY)?.closest("[data-card]");
+      if (over === target) return;
+      target?.removeAttribute("data-drop");
+      target = over && over !== origin ? over : null;
+      if (target) target.dataset.drop = cardIndex(target) > cardIndex(origin) ? "after" : "before";
+    }, options);
+    const clean = () => {
+      drag.abort();
+      origin.classList.remove("dashboard-dragging");
+      target?.removeAttribute("data-drop");
+    };
+    handle.addEventListener("pointerup", () => {
+      clean();
+      if (target) void act(() => reorder(cardIndex(origin), cardIndex(target)));
+    }, options);
+    handle.addEventListener("lostpointercapture", clean, options);
   });
-  root.addEventListener("dragover", event => { if (dragging && event.target.closest("[data-card]")) event.preventDefault(); });
-  root.addEventListener("dragend", () => { dragging = ""; });
-  root.addEventListener("drop", event => {
-    if (!dragging) return;
+  root.addEventListener("keydown", event => {
+    const handle = event.target.closest(".dashboard-grip");
+    if (!handle || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
     event.preventDefault();
-    const from = dragging, to = event.target.closest("[data-card]")?.dataset.card;
-    dragging = "";
-    void act(() => reorder(cards.findIndex(card => card.id === from), cards.findIndex(card => card.id === to)));
+    const card = handle.closest("[data-card]"), from = cardIndex(card);
+    void act(async () => {
+      await reorder(from, from + (event.key === "ArrowUp" ? -1 : 1));
+      root.querySelector(`[data-card="${card.dataset.card}"] .dashboard-grip`)?.focus();
+    });
   });
 
   hub.data.watch(prefix, (_, { source }) => { if (source === "external") void refresh(); });

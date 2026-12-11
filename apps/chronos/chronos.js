@@ -155,12 +155,6 @@ $("journal-week").onclick = () => {
   $("next-day").setAttribute("aria-label", weekly ? "Следующая неделя" : "Следующий день");
   renderJournal();
 };
-function card(current) {
-  const start = +startOfDay(today()), end = +startOfDay(shiftDay(today(), 1)), now = Date.now();
-  const tracked = projected().reduce((ms, r) => ms + inRange(r, start, end, now), 0);
-  const note = current ? `${current.seriesId ? "Всего" : "Идёт"} ${duration(earlierTime(current) + now - current.startedAt)}` : "";
-  void hub.today.set({ main: current?.name || (tracked ? `Сегодня: ${duration(tracked)}` : "Таймер свободен"), note, timer: current?.id, action: { label: "Открыть", open: "journal" } }).catch(console.error);
-}
 function render() {
   const current = active(), latest = lastActivity();
   displayedTimer = current;
@@ -168,7 +162,6 @@ function render() {
   updatePhoneWidget(current, precedingTime);
   renderTimer(current, latest);
   renderJournal();
-  card(current);
   if (quick.open) renderQuick(current, latest);
 }
 
@@ -508,4 +501,3 @@ setInterval(() => {
     if (!$("continue-row").hidden && !available || quick.open && !$("quick-continue").hidden && !available) render();
   }
 }, 1000);
-setInterval(() => { if (loaded) card(active()); }, 60000);

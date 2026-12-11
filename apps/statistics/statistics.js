@@ -368,8 +368,9 @@ function renderOverview(days, plans, reviews, diary, diaryColumns, inbox, creati
 function render() {
   const dashboard = screen === "dashboard";
   window.HubDashboard.show(dashboard);
-  $("return-to-panels").hidden = dashboard;
-  $("open-day-from-history").hidden = dashboard;
+  document.querySelectorAll(".stats-view [data-screen]").forEach(button => {
+    button.setAttribute("aria-pressed", String(button.dataset.screen === screen));
+  });
   $("legacy-stats-controls").hidden = dashboard;
   $("stats-export").hidden = dashboard;
   if (dashboard) {
@@ -460,6 +461,11 @@ for (const button of document.querySelectorAll("[data-period]")) button.onclick 
   period = button.dataset.period;
   document.querySelectorAll("[data-period]").forEach(el => el.setAttribute("aria-pressed", String(el === button)));
   changePeriod();
+};
+for (const button of document.querySelectorAll("[data-report-filter]")) button.onclick = () => {
+  const selected = button.dataset.reportFilter;
+  for (const filter of document.querySelectorAll("[data-report-filter]")) filter.setAttribute("aria-pressed", String(filter === button));
+  for (const group of document.querySelectorAll("[data-report-group]")) group.hidden = selected !== "all" && group.dataset.reportGroup !== selected;
 };
 for (const button of document.querySelectorAll("[data-distribution]")) button.onclick = () => {
   distribution = button.dataset.distribution;

@@ -12,12 +12,14 @@
   }
   const short = value => String(value).length > 18 ? String(value).slice(0, 17) + "…" : String(value);
   const numberOf = point => Number.isFinite(point?.value);
-  const canvasFont = (ctx, style, px, weight = "") => { ctx.font = `${weight} ${px}px ${style.fontFamily}`; };
+  const canvasFont = (ctx, style, px, weight = "400") => {
+    ctx.font = `${weight} ${px}px ${style.getPropertyValue("--font-body").trim() || style.fontFamily || "sans-serif"}`;
+  };
   const dateLabel = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short" });
   const labelOf = value => /^20\d\d-\d\d-\d\d$/.test(value) ? dateLabel.format(new Date(`${value}T12:00`)) : value;
 
   function draw(canvas, card, result, span, options = {}) {
-    const ctx = canvas.getContext("2d"), style = getComputedStyle(document.documentElement);
+    const ctx = canvas.getContext("2d"), style = getComputedStyle(document.body);
     const w = options.width ?? canvas.width, h = options.height ?? canvas.height;
     const boxes = [], left = w < 400 ? 55 : 76, right = w - 18;
     const top = options.heading ? 80 : 24, bottom = h - 46;
@@ -77,7 +79,9 @@
         if (index < 10) {
           ctx.fillStyle = text;
           const yy = top + 19 + index * 19;
-          const label = `${short(point.label)} · ${Math.round(100 * point.value / total)}%`;
+          const share = 100 * point.value / total;
+          const percent = share < 1 ? "<1" : new Intl.NumberFormat("ru", { maximumFractionDigits: 1 }).format(share);
+          const label = `${short(point.label)} · ${percent}%`;
           rect(x + radius + 16, yy - 10, 10, 10, result.categoryColors?.[point.label] || colorAt(style, index), `${point.label} · ${M.format(point.value, result.unit)}`);
           ctx.fillStyle = text;
           ctx.fillText(label, x + radius + 32, yy, right - x - radius - 30);
@@ -169,16 +173,21 @@
 
     if (["stacked", "percent"].includes(card.chart)) {
       const days = M.dates(span);
-      const kinds = [...new Set(result.rows.map(row => row.category || "Все"))];
-      const data = new Map(days.map(date => [date, new Map()]));
-      for (const row of result.rows) {
-        const items = data.get(row.date);
-        if (!items) continue;
-        const key = row.category || "Все";
-        items.set(key, (items.get(key) || 0) + row.value);
-      }
-      const totals = days.map(date => [...data.get(date).values()].reduce((a, b) => a + b, 0));
-      const percent = card.chart === "percent", max = Math.max(1, ...totals);
+      const byDay = rows => {
+        const data = new Map();
+        for (const row of rows) {
+          if (!data.has(row.date)) data.set(row.date, new Map());
+          const items = data.get(row.date), kind = row.category || "Все";
+          items.set(kind, (items.get(kind) || 0) + row.value);
+        }
+        return data;
+      };
+      const prevDates = options.reference ? M.dates(options.reference) : [];
+      const prevRows = options.against?.rows || [];
+      const kinds = [...new Set([...result.rows, ...prevRows].map(row => row.category || "Все"))];
+      const current = byDay(result.rows), previous = byDay(prevRows);
+      const total = data => data ? [...data.values()].reduce((a, b) => a + b, 0) : 0;
+      const percent = card.chart === "percent", max = Math.max(1, ...[...current.values(), ...previous.values()].map(total));
       const tick = percent ? 25 : Math.max(30, Math.ceil(max / 120) * 30);
       const upper = percent ? 100 : tick * 4;
       ctx.strokeStyle = colorAt(style, 1, .2);
@@ -189,16 +198,24 @@
         ctx.fillText(M.format(grade * tick, percent ? "percent" : result.unit), 4, y - 3, left - 8);
       }
       for (const [index, date] of days.entries()) {
-        const step = (right - left) / days.length, den = percent ? totals[index] : upper;
-        const width = Math.min(42, step * .7);
-        const x = left + index * step + (step - width) / 2;
-        let y = bottom;
-        for (const [i, kind] of kinds.entries()) {
-          const value = data.get(date).get(kind);
-          if (!value || !den) continue;
-          const height = (bottom - top) * value / den;
-          rect(x, y -= height, Math.max(1, width), height, result.categoryColors?.[kind] || colorAt(style, i),
-            `${labelOf(date)} · ${kind} · ${M.format(value, result.unit)} · ${M.format(totals[index], result.unit)} всего`);
+        const step = (right - left) / days.length;
+        const width = Math.min(42, step * (prevDates.length ? .33 : .7));
+        const center = left + (index + .5) * step;
+        const columns = [[date, current.get(date)], [prevDates[index], previous.get(prevDates[index])]];
+        for (const [side, [day, values]] of columns.entries()) {
+          if (!values) continue;
+          const sum = total(values), den = percent ? sum : upper;
+          const x = center + (prevDates.length ? side ? step * .04 : -width - step * .04 : -width / 2);
+          let y = bottom;
+          ctx.globalAlpha = side ? .55 : 1;
+          for (const [i, kind] of kinds.entries()) {
+            const value = values.get(kind);
+            if (!value || !den) continue;
+            const height = (bottom - top) * value / den;
+            rect(x, y -= height, Math.max(1, width), height, result.categoryColors?.[kind] || colorAt(style, i),
+              `${labelOf(day)} · ${kind} · ${M.format(value, result.unit)} · ${M.format(sum, result.unit)} всего`);
+          }
+          ctx.globalAlpha = 1;
         }
         if (index % Math.max(1, Math.ceil(days.length / Math.max(2, Math.floor((right - left) / 70)))) === 0) {
           ctx.fillStyle = text;
@@ -209,7 +226,8 @@
     }
 
     const unit = card.chart === "histogram" ? "count" : result.unit;
-    const comparison = ["line", "bars"].includes(card.chart) ? options.against?.points || [] : [];
+    const comparison = card.group === "day" && ["line", "bars"].includes(card.chart) ? options.against?.points || [] : [];
+    const comparisonColor = colorAt(style, 3);
     const values = [...points, ...comparison].filter(numberOf).flatMap(point => [point.value, point.trend].filter(Number.isFinite));
     const rawMax = Math.max(unit === "count" ? 2 : 1, ...values, card.target || 0), min = Math.min(0, ...values, card.target || 0);
     const max = unit === "count" && min === 0 ? Math.ceil(rawMax / 2) * 2 : rawMax;
@@ -243,15 +261,20 @@
         ctx.fillStyle = text;
         ctx.fillText(short(labelOf(point.label)), x(i) - 10, bottom + 19, Math.max(46, gap - 4));
       }
-      if (!numberOf(point)) continue;
-      const tip = `${point.label} · ${M.format(point.value, unit)}${Number.isFinite(point.trend) ? ` · среднее ${M.format(point.trend, unit)}` : ""}`;
-      const pos = y(point.value), bar = card.chart !== "line";
-      rect(bar ? x(i) - gap * .35 : x(i) - 2, bar ? Math.min(y(0), pos) : pos - 2, bar ? Math.max(1, gap * .7) : 4,
-        bar ? Math.max(1, Math.abs(pos - y(0))) : 4, accent, tip);
-      boxes.push({ x: x(i) - gap / 2, y: top, width: gap, height: bottom - top, tip });
+      const compared = comparison[i], bar = card.chart !== "line";
+      const pair = comparison.length > 0;
+      for (const [index, item] of [point, compared].entries()) {
+        if (!numberOf(item)) continue;
+        const pos = y(item.value), offset = pair ? (index ? .05 : -.35) : -.35;
+        rect(bar ? x(i) + gap * offset : x(i) - 2, bar ? Math.min(y(0), pos) : pos - 2,
+          bar ? Math.max(1, gap * (pair ? .3 : .7)) : 4, bar ? Math.max(1, Math.abs(pos - y(0))) : 4,
+          index ? comparisonColor : accent);
+      }
+      const tip = [point, compared].filter(numberOf).map(item => `${item.label} · ${M.format(item.value, unit)}`).join(" / ");
+      if (tip) boxes.push({ x: x(i) - gap / 2, y: top, width: gap, height: bottom - top, tip });
     }
     if (points.some(point => Number.isFinite(point.trend)) && ["line", "bars"].includes(card.chart)) plot(points, "trend", text, true);
-    if (comparison.some(numberOf)) plot(comparison, "value", colorAt(style, 4), true);
+    if (card.chart === "line" && comparison.some(numberOf)) plot(comparison, "value", comparisonColor, true);
     if (Number.isFinite(card.target)) {
       ctx.strokeStyle = text; ctx.setLineDash([6, 6]); ctx.beginPath();
       ctx.moveTo(left, y(card.target)); ctx.lineTo(right, y(card.target)); ctx.stroke(); ctx.setLineDash([]);

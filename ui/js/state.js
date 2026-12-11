@@ -176,19 +176,37 @@ export class HubState extends EventTarget {
     this.items.push(item);
     this.changed("inbox");
   }
+  accepted(delivery) {
+    return this.inboxMetrics.has(inboxMetricPrefix + "move/" + delivery.id);
+  }
+  movedItems() {
+    const moved = new Map();
+    const mark = (id, when) => {
+      if (id) moved.set(id, Math.max(moved.get(id) || 0, Date.parse(when) || 0));
+    };
+    for (const delivery of this.deliveries) mark(delivery.item?.id, delivery.movedAt || delivery.notBefore);
+    for (const [key, metric] of this.inboxMetrics) {
+      if (key.startsWith(inboxMetricPrefix + "move/")) mark(metric?.itemId, metric?.movedAt);
+    }
+    return moved;
+  }
+  openItems() {
+    const moved = this.movedItems();
+    return this.items.filter(item => !moved.has(item.id) || Date.parse(item.restoredAt) > moved.get(item.id));
+  }
   visibleItems(now = Date.now()) {
-    return this.items.filter(i => !i.snoozeUntil || Date.parse(i.snoozeUntil) <= now)
+    return this.openItems().filter(i => !i.snoozeUntil || Date.parse(i.snoozeUntil) <= now)
       .sort((a, b) => Date.parse(a.created) - Date.parse(b.created));
   }
   visibleCount(now = Date.now()) {
     let count = 0;
-    for (const item of this.items) {
+    for (const item of this.openItems()) {
       if (!item.snoozeUntil || Date.parse(item.snoozeUntil) <= now) count++;
     }
     return count;
   }
   nextSnoozeEnd(now = Date.now()) {
-    const t = this.items.map(i => i.snoozeUntil && Date.parse(i.snoozeUntil)).filter(x => x && x > now);
+    const t = this.openItems().map(i => i.snoozeUntil && Date.parse(i.snoozeUntil)).filter(x => x && x > now);
     return t.length ? Math.min(...t) : null;
   }
   add(text, options) {
@@ -326,7 +344,7 @@ export class HubState extends EventTarget {
       throw new Error("Сначала подтвердите происхождение записи");
     }
     const d = { id: uid(), appId: target.appId, type: target.type, label: target.label, item,
-                targetName: target.name || target.label, movedAt: new Date().toISOString(),
+                targetName: target.name || target.label, movedAt: new Date(Math.max(Date.now(), Date.parse(item.restoredAt) || 0)).toISOString(),
                 notBefore: new Date(Date.now() + delayMs).toISOString() };
     const key = `deliveries/${d.id}`;
     await this.save(key, d);
@@ -369,9 +387,10 @@ export class HubState extends EventTarget {
   }
   async restoreDeliveryItem(item) {
     if (this.trashItems.some(entry => entry.id === item.id)) throw new Error("Карточка уже в мусоре");
-    if (this.items.some(entry => entry.id === item.id)) return;
-    await this.saveItem(item);
-    if (!this.items.some(entry => entry.id === item.id)) this.items.push(item);
+    if (this.openItems().some(entry => entry.id === item.id)) return;
+    const restored = { ...item, restoredAt: new Date(Math.max(Date.now(), (this.movedItems().get(item.id) || 0) + 1)).toISOString() };
+    await this.saveItem(restored);
+    this.items = [...this.items.filter(entry => entry.id !== item.id), restored];
     this.changed("inbox");
   }
 
@@ -387,7 +406,10 @@ export class HubState extends EventTarget {
   }
   updateSettings(patch) {
     Object.assign(this.settings, patch);
-    this.save("settings", this.settings);
+    const shared = { ...this.settings };
+    delete shared.theme;
+    delete shared.themeSchedules;
+    this.save("settings", shared);
     this.changed("settings");
   }
   setLocal(key, value) {

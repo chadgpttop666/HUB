@@ -57,7 +57,7 @@ pub struct Change {
 }
 
 pub(crate) fn local_only(ns: &str, key: &str) -> bool {
-    (ns == "hub" && (key == "settings-local" || key.starts_with("device/") || key.starts_with("conflicts/causal/") || key.starts_with("cards/")))
+    (ns == "hub" && (key == "settings-local" || key.starts_with("themes/") || key.starts_with("device/") || key.starts_with("conflicts/causal/") || key.starts_with("cards/")))
         || (ns == "calendar" && key == "device/calendar-import")
         || (ns == "knowledge" && (key == "localstorage/active-vault"
             || key.starts_with("localstorage/workspace-tabs%2F")
@@ -234,6 +234,45 @@ impl Store {
     }
 
     pub fn session(&self) -> u64 { self.session.load(Ordering::SeqCst) }
+
+    pub(crate) fn change_stamp(&self) -> u64 {
+        self.last_change.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn install_cloud_data(
+        &self, session: u64, stamp: u64, staged: &Store, install: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let _mutation = self.mutation_guard();
+        let _files = self.guard();
+        if self.session() != session || self.change_stamp() != stamp {
+            return Err("Местные данные изменились во время скачивания. Запустите восстановление ещё раз.".into());
+        }
+        // Оформление и параметры устройства живут рядом с базой, но принадлежат этому устройству.
+        for key in ["themes", "settings-local"] {
+            let from = self.key_base("hub", key)?;
+            let to = staged.key_base("hub", key)?;
+            if from.is_dir() {
+                copy_data_dir(&from, &to)?;
+            }
+            let from = with_ext(&from, ".json");
+            let to = with_ext(&to, ".json");
+            if from.is_file() {
+                fs::create_dir_all(to.parent().expect("папка настроек")).map_err(|e| e.to_string())?;
+                fs::copy(from, to).map_err(|e| e.to_string())?;
+            }
+        }
+        let restore_keys = self.root.join(".restore-keys");
+        if restore_keys.is_file() {
+            fs::copy(restore_keys, staged.root.join(".restore-keys")).map_err(|e| e.to_string())?;
+        }
+        install()?;
+        self.changes.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        *self.revisions.lock().unwrap_or_else(|e| e.into_inner()) =
+            std::mem::take(&mut *staged.revisions.lock().unwrap_or_else(|e| e.into_inner()));
+        self.last_change.fetch_max(staged.change_stamp(), Ordering::Relaxed);
+        self.session.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
 
     pub fn is_open(&self) -> bool {
         self.key.read().unwrap_or_else(|e| e.into_inner()).is_some()
@@ -628,6 +667,55 @@ impl Store {
     }
 }
 
+const REBUILD_PATHS: &[&str] = &["data", "sync/state.json", "sync/outbox"];
+
+pub(crate) fn recover_cloud_rebuild(base: &Path) -> std::io::Result<()> {
+    let txn = base.join(".cloud-rebuild");
+    let cleanup = base.join(".cloud-rebuild-cleanup");
+    if cleanup.exists() { fs::remove_dir_all(&cleanup)?; }
+    if !txn.exists() { return Ok(()); }
+    if txn.join("ready").exists() && !txn.join("committed").exists() {
+        for path in REBUILD_PATHS.iter().rev() {
+            let live = base.join(path);
+            let incoming = txn.join("incoming").join(path);
+            let previous = txn.join("previous").join(path);
+            if !incoming.exists() && live.exists() { fs::rename(&live, &incoming)?; }
+            if previous.exists() { fs::rename(previous, live)?; }
+        }
+    }
+    // Удаление прежней базы может быть прервано. После переименования откат уже не запустится.
+    fs::rename(txn, &cleanup)?;
+    fs::remove_dir_all(cleanup)
+}
+
+pub(crate) fn install_cloud_rebuild(base: &Path, txn: &Path) -> Result<(), String> {
+    fs::create_dir_all(txn.join("previous/sync")).map_err(|e| e.to_string())?;
+    write_atomic(&txn.join("ready"), b"")?;
+    for path in REBUILD_PATHS {
+        let live = base.join(path);
+        if live.exists() {
+            fs::rename(&live, txn.join("previous").join(path)).map_err(|e| e.to_string())?;
+        }
+        fs::rename(txn.join("incoming").join(path), live).map_err(|e| e.to_string())?;
+    }
+    write_atomic(&txn.join("committed"), b"")
+}
+
+fn copy_data_dir(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+    for entry in fs::read_dir(src).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        let path = dst.join(entry.file_name());
+        if kind.is_dir() {
+            copy_data_dir(&entry.path(), &path)?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), path).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 fn record_context(ns: &str, key: &str, kind: &str) -> Vec<u8> {
     // JSON-массив даёт однозначное кодирование и для имён со специальными символами.
     serde_json::to_vec(&["HUB2", "store-record", ns, key, kind]).expect("строки сериализуются в JSON")
@@ -878,5 +966,43 @@ mod tests {
         s.acknowledge_changes(|_| true).unwrap();
         assert!(s.changes().is_empty());
         assert_eq!(s.namespaces(), vec!["hub".to_string()]);
+    }
+
+    #[test]
+    fn cloud_database_swap_recovers_after_interruption_and_keeps_local_theme() {
+        let profile = tempfile::tempdir().unwrap();
+        let base = profile.path();
+        let txn = base.join(".cloud-rebuild");
+        let old = Store::with_outbox(base.join("data"), base.join("sync/outbox"));
+        let key = DataKey::random();
+        old.open_with_key(key.clone(), false).unwrap();
+        old.set_json("hub", "settings-local", &serde_json::json!({"theme":"fog"})).unwrap();
+        old.set_json("hub", "inbox/local", &serde_json::json!("ожидает отправки")).unwrap();
+        write_atomic(&base.join("sync/state.json"), b"previous").unwrap();
+
+        let staged = Store::new(txn.join("incoming/data"));
+        staged.open_with_key(key, false).unwrap();
+        staged.set_json_quiet("hub", "inbox/remote", &serde_json::json!("с Drive")).unwrap();
+        fs::create_dir_all(txn.join("incoming/sync/outbox")).unwrap();
+        write_atomic(&txn.join("incoming/sync/state.json"), b"new").unwrap();
+        let (session, stamp) = (old.session(), old.change_stamp());
+        old.install_cloud_data(session, stamp, &staged, || install_cloud_rebuild(base, &txn)).unwrap();
+        recover_cloud_rebuild(base).unwrap();
+        assert_eq!(old.get_json("hub", "settings-local").unwrap().unwrap()["theme"], "fog");
+        assert_eq!(old.get_json("hub", "inbox/local").unwrap(), None);
+        assert_eq!(old.get_json("hub", "inbox/remote").unwrap(), Some(serde_json::json!("с Drive")));
+        assert_eq!(fs::read(base.join("sync/state.json")).unwrap(), b"new");
+        assert!(old.changes().is_empty());
+
+        fs::create_dir_all(txn.join("previous")).unwrap();
+        fs::create_dir_all(txn.join("incoming/data")).unwrap();
+        fs::create_dir_all(txn.join("incoming/sync/outbox")).unwrap();
+        write_atomic(&txn.join("incoming/sync/state.json"), b"another").unwrap();
+        write_atomic(&txn.join("ready"), b"").unwrap();
+        fs::rename(base.join("data"), txn.join("previous/data")).unwrap();
+        fs::rename(txn.join("incoming/data"), base.join("data")).unwrap();
+        recover_cloud_rebuild(base).unwrap();
+        assert_eq!(old.get_json("hub", "inbox/remote").unwrap(), Some(serde_json::json!("с Drive")));
+        assert_eq!(fs::read(base.join("sync/state.json")).unwrap(), b"new");
     }
 }

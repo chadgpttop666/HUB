@@ -74,6 +74,7 @@ const tauriCore = {
   driveCancel: () => T.core.invoke("drive_cancel"),
   syncStatus: () => T.core.invoke("sync_status"),
   syncNow: () => T.core.invoke("sync_now"),
+  syncRebuild: () => T.core.invoke("sync_rebuild"),
   syncActivity: (foreground, online = false) => T.core.invoke("sync_activity", { foreground, online }),
   driveAuthorize: ({ clientId = "", clientSecret = "" } = {}) => T.core.invoke("drive_authorize", { clientId, clientSecret }),
   syncConnect: target => T.core.invoke("sync_connect", { target: Object.assign({ kind: "drive", token: "", clientId: "", clientSecret: "", path: "" }, target) }),

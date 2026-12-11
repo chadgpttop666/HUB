@@ -35,6 +35,8 @@ pub struct State {
     pub seq: u64,
     /// чужие журналы: устройство → последний применённый номер
     pub seen: BTreeMap<String, u64>,
+    #[serde(default)]
+    applied_ahead: BTreeMap<String, BTreeSet<u64>>,
     /// ключ → (время, устройство) последней известной версии
     pub versions: BTreeMap<String, (u64, String)>,
     #[serde(default)]
@@ -147,6 +149,10 @@ impl Revision {
 }
 
 impl State {
+    pub(crate) fn for_restore(platform: &str) -> Self {
+        Self { device: new_device_id(platform), bootstrapped: true, ..Default::default() }
+    }
+
     fn revision(&self, id: &str) -> Option<Revision> {
         let (ts, dev) = self.versions.get(id)?;
         let mut revision = Revision { ts: *ts, dev: dev.clone(), context: self.contexts.get(id).cloned() };
@@ -238,6 +244,10 @@ pub struct Report {
     pub pushed: usize,
     pub received: usize,
     pub applied: usize,
+    pub journals_found: Option<usize>,
+    pub journals_downloaded: usize,
+    pub journals_applied: usize,
+    pub attachment: Option<String>,
     pub conflicts: usize,
     /// пространства, которые поменялись из-за чужих правок — их надо перечитать
     pub changed: BTreeSet<String>,
@@ -326,6 +336,7 @@ pub fn bootstrap(store: &Store, st: &mut State) -> Result<(), String> {
 #[derive(Clone, Copy)]
 pub enum ExchangeStep {
     Receiving,
+    Downloading,
     Sending,
     ReserveSequence,
 }
@@ -333,7 +344,7 @@ pub enum ExchangeStep {
 #[cfg(test)]
 fn sync_hub(store: &Store, r: &Rclone, st: &mut State) -> Result<Report, SyncError> {
     let mut report = Report::default();
-    exchange(store, r, st, &mut report, |step, st| {
+    exchange(store, r, st, &mut report, |step, st, _| {
         if matches!(step, ExchangeStep::ReserveSequence) {
             store.acknowledge_changes(|c| st.versions.get(&id_of(&c.ns, &c.key)).is_some_and(|(ts, dev)| *ts == c.ts && *dev == st.device)).map_err(SyncError::msg)?;
         }
@@ -347,27 +358,31 @@ pub fn exchange(
     r: &Rclone,
     st: &mut State,
     report: &mut Report,
-    mut progress: impl FnMut(ExchangeStep, &State) -> Result<(), SyncError>,
+    mut progress: impl FnMut(ExchangeStep, &State, &mut Report) -> Result<(), SyncError>,
 ) -> Result<(), SyncError> {
     let conflicts = absorb(store, st).map_err(SyncError::msg)?;
     if !conflicts.is_empty() {
         report.changed.insert("hub".into());
         report.changed_keys.entry("hub".into()).or_default().extend(conflicts);
     }
-    // Сначала публикуем свои версии, даже если после чтения они станут конфликтными.
-    let send_error = if !st.dirty.is_empty() {
-        progress(ExchangeStep::Sending, st)?;
-        let error = push(store, r, st, report, |st| progress(ExchangeStep::ReserveSequence, st)).err();
-        if report.pushed > 0 { st.last_sent = Some(Transfer { at: now_ms(), count: report.pushed }); }
-        error
-    } else { None };
-    progress(ExchangeStep::Receiving, st)?;
-    let received = pull(store, r, st, report);
+    // Отправляем записи и удаления до двоичных файлов.
+    let mut send_error = None;
+    if !st.dirty.is_empty() {
+        progress(ExchangeStep::Sending, st, report)?;
+        send_error = push(store, r, st, report, false, &mut progress).err();
+    }
+    progress(ExchangeStep::Receiving, st, report)?;
+    let received = pull(store, r, st, report, &mut progress);
     if report.received > 0 { st.last_downloaded = Some(Transfer { at: now_ms(), count: report.received }); }
     if report.applied > 0 { st.last_received = Some(Transfer { at: now_ms(), count: report.applied }); }
+    if send_error.is_none() && !st.dirty.is_empty() {
+        progress(ExchangeStep::Sending, st, report)?;
+        send_error = push(store, r, st, report, true, &mut progress).err();
+    }
+    if report.pushed > 0 { st.last_sent = Some(Transfer { at: now_ms(), count: report.pushed }); }
     received?;
     if let Some(error) = send_error {
-        progress(ExchangeStep::Sending, st)?;
+        progress(ExchangeStep::Sending, st, report)?;
         return Err(error);
     }
     st.last_sync = Some(now_ms());
@@ -432,33 +447,34 @@ impl PendingSegment<'_> {
     }
 }
 
-fn fetch_segments<'a>(r: &Rclone, batch: &[PendingSegment<'a>], deferred: &BTreeSet<&str>) -> BTreeMap<(&'a str, u64), Segment> {
-    let requested: Vec<_> = batch.iter().filter(|entry| !deferred.contains(entry.dev)).collect();
-    if requested.len() <= 1 { return BTreeMap::new(); }
-    let paths = requested.iter().map(|entry| entry.path() + "\n").collect::<String>();
+fn fetch_segments<'a>(r: &Rclone, batch: &[PendingSegment<'a>]) -> BTreeMap<(&'a str, u64), Segment> {
+    if batch.len() <= 1 { return BTreeMap::new(); }
+    let paths = batch.iter().map(|entry| entry.path() + "\n").collect::<String>();
     let output = r.run(&["cat", "--files-from-raw", "-", "--no-traverse", &crypt("hub/")], Some(paths.as_bytes()));
-    if !output.ok { return BTreeMap::new(); }
-    // rclone склеивает JSON-документы, а порядок файлов в выводе может отличаться от списка.
+    // Вывод может содержать целые журналы даже после ошибки чтения одного файла.
     let mut result = BTreeMap::new();
     for segment in serde_json::Deserializer::from_slice(&output.stdout).into_iter::<Segment>() {
-        let Ok(segment) = segment else { return BTreeMap::new() };
-        let Some(entry) = requested.iter().find(|entry| entry.matches(&segment)) else { return BTreeMap::new() };
-        if result.insert((entry.dev, entry.seq), segment).is_some() { return BTreeMap::new(); }
+        let Ok(segment) = segment else { break };
+        if let Some(entry) = batch.iter().find(|entry| entry.matches(&segment)) {
+            result.insert((entry.dev, entry.seq), segment);
+        }
     }
-    if result.len() == requested.len() { result } else { BTreeMap::new() }
+    result
 }
 
-fn pull(store: &Store, r: &Rclone, st: &mut State, rep: &mut Report) -> Result<(), SyncError> {
+pub(crate) fn pull(
+    store: &Store, r: &Rclone, st: &mut State, rep: &mut Report,
+    progress: &mut impl FnMut(ExchangeStep, &State, &mut Report) -> Result<(), SyncError>,
+) -> Result<(), SyncError> {
     let root = crypt("hub/");
     let mut args = vec!["lsf", "--recursive", "--files-only", "--format", "sp"];
     let exclude_own = format!("- /changes-{}/**", st.device);
     if crate::store::valid_ns(&st.device) { args.extend(["--filter", &exclude_own]); }
     args.extend(["--filter", "+ /changes-*/*.json", "--filter", "- /**", &root]);
     let o = r.run(&args, None);
-    if !o.ok {
-        return if o.not_found() { Ok(()) } else { Err(SyncError::from_output(&o)) };
-    }
+    if !o.ok && !o.not_found() { return Err(SyncError::from_output(&o)); }
     let listing = String::from_utf8_lossy(&o.stdout);
+    let mut listed = BTreeMap::<&str, BTreeSet<u64>>::new();
     let mut segments: Vec<_> = listing.lines().filter_map(|line| {
         let (size, path) = line.split_once(';')?;
         let (dir, file) = path.split_once('/')?;
@@ -467,11 +483,25 @@ fn pull(store: &Store, r: &Rclone, st: &mut State, rep: &mut Report) -> Result<(
         if dev == st.device || seq <= st.seen.get(dev).copied().unwrap_or(0) || !crate::store::valid_ns(dev) {
             return None;
         }
+        if !listed.entry(dev).or_default().insert(seq)
+            || st.applied_ahead.get(dev).is_some_and(|applied| applied.contains(&seq)) {
+            return None;
+        }
         Some(PendingSegment { dev, seq, size: size.parse().unwrap_or(SEGMENT_FETCH_BYTES) })
     }).collect();
-    segments.sort_unstable_by_key(|entry| (entry.dev, entry.seq));
-    segments.dedup_by_key(|entry| (entry.dev, entry.seq));
-    let mut deferred = BTreeSet::new();
+    // Берём свежие пакеты каждого устройства. Номера журналов разных устройств независимы.
+    let mut newest = BTreeMap::new();
+    segments.sort_unstable_by_key(|entry| (entry.dev, std::cmp::Reverse(entry.seq)));
+    let mut ordered: Vec<_> = segments.into_iter().map(|entry| {
+        let rank = newest.entry(entry.dev).or_insert(0usize);
+        let item = (*rank, entry);
+        *rank += 1;
+        item
+    }).collect();
+    ordered.sort_unstable_by_key(|(rank, entry)| (*rank, entry.dev));
+    let segments: Vec<_> = ordered.into_iter().map(|(_, entry)| entry).collect();
+    rep.journals_found = Some(segments.len());
+    progress(ExchangeStep::Downloading, st, rep)?;
     let mut first_error = None;
     let mut remaining = segments.as_slice();
     while !remaining.is_empty() {
@@ -482,44 +512,62 @@ fn pull(store: &Store, r: &Rclone, st: &mut State, rep: &mut Report) -> Result<(
         }).count().max(1);
         let (batch, rest) = remaining.split_at(count);
         remaining = rest;
-        let mut prefetched = fetch_segments(r, batch, &deferred);
+        let mut prefetched = fetch_segments(r, batch);
+        let mut operations = Vec::new();
+        let mut complete = BTreeMap::new();
         for entry in batch {
             let PendingSegment { dev, seq, .. } = *entry;
-            if deferred.contains(dev) { continue; }
-            // Повреждённая или неполная пачка не мешает применить журналы остальных устройств.
-            let segment = prefetched.remove(&(dev, seq)).map_or_else(|| entry.read(r), Ok);
-            let seg = match segment {
-                Ok(seg) => seg,
-                Err(error) => {
-                    deferred.insert(dev);
-                    first_error.get_or_insert(error);
-                    continue;
-                }
-            };
-            rep.received += seg.ops.len();
-            let peer = st.peers.entry(dev.into()).or_default();
-            if seq > peer.received_seq {
-                peer.received_seq = seq;
-                peer.sent_at = seg.sent_at;
-            }
-            let mut complete = true;
-            for op in seg.ops {
-                match apply(store, r, st, op, rep) {
-                    Ok(true) => {}
-                    Ok(false) => complete = false,
-                    Err(error) => {
-                        complete = false;
-                        first_error.get_or_insert(error);
+            match prefetched.remove(&(dev, seq)).map_or_else(|| entry.read(r), Ok) {
+                Ok(seg) => {
+                    rep.journals_downloaded += 1;
+                    rep.received += seg.ops.len();
+                    complete.insert((dev, seq), true);
+                    let peer = st.peers.entry(dev.into()).or_default();
+                    if seq > peer.received_seq {
+                        peer.received_seq = seq;
+                        peer.sent_at = seg.sent_at;
                     }
+                    operations.extend(seg.ops.into_iter().map(|op| ((dev, seq), op)));
+                }
+                Err(error) => { first_error.get_or_insert(error); }
+            }
+        }
+        // Более новая ревизия может сразу погасить ссылку на давно заменённое вложение.
+        operations.sort_by(|(_, a), (_, b)| a.blob.is_some().cmp(&b.blob.is_some()).then_with(|| b.stamp().cmp(&a.stamp())));
+        progress(ExchangeStep::Downloading, st, rep)?;
+        for (journal, op) in operations {
+            if op.blob.is_some() && !st.revision(&id_of(&op.ns, &op.key)).is_some_and(|rev| rev.supersedes(&op.revision())) {
+                rep.attachment = Some(format!("{} / {}", op.ns, op.key));
+                progress(ExchangeStep::Downloading, st, rep)?;
+            }
+            match apply(store, r, st, op, rep) {
+                Ok(true) => {}
+                Ok(false) => { complete.insert(journal, false); }
+                Err(error) => {
+                    complete.insert(journal, false);
+                    first_error.get_or_insert(error);
                 }
             }
-            // Перечитаем неполный сегмент. Уже применённые версии распознаются по ревизии.
-            if complete {
-                st.seen.insert(dev.into(), seq);
-                st.peers.entry(dev.into()).or_default().applied_seq = seq;
-            }
-            else { deferred.insert(dev); }
+            rep.attachment = None;
         }
+        for ((dev, seq), ok) in complete {
+            if ok {
+                rep.journals_applied += 1;
+                st.applied_ahead.entry(dev.into()).or_default().insert(seq);
+            }
+        }
+        // Продвигаем курсор только через проверенные журналы. Успехи после пропуска сохраняются отдельно.
+        for (dev, numbers) in &mut listed {
+            let Some(applied) = st.applied_ahead.get_mut(*dev) else { continue };
+            while let Some(seq) = numbers.first().copied() {
+                if !applied.remove(&seq) { break; }
+                numbers.pop_first();
+                st.seen.insert((*dev).into(), seq);
+                st.peers.entry((*dev).into()).or_default().applied_seq = seq;
+            }
+        }
+        st.applied_ahead.retain(|_, seqs| !seqs.is_empty());
+        progress(ExchangeStep::Downloading, st, rep)?;
     }
     first_error.map_or(Ok(()), Err)
 }
@@ -661,42 +709,62 @@ fn upload_blob(r: &Rclone, sha: &str, bytes: &[u8]) -> Result<(), SyncError> {
 }
 
 fn push(
-    store: &Store, r: &Rclone, st: &mut State, rep: &mut Report,
-    reserve_sequence: impl FnOnce(&State) -> Result<(), SyncError>,
+    store: &Store, r: &Rclone, st: &mut State, rep: &mut Report, blobs: bool,
+    progress: &mut impl FnMut(ExchangeStep, &State, &mut Report) -> Result<(), SyncError>,
 ) -> Result<(), SyncError> {
+    let mut first_error = None;
     let mut ops = Vec::new();
-    let mut sent = Vec::new();
-    for (id, ts) in &st.dirty {
-        let (ns, key) = split_id(id);
-        let (op, bytes) = {
+    for (id, ts) in st.dirty.clone() {
+        let (ns, key) = split_id(&id);
+        let entry = (|| {
             let _g = store.mutation_guard();
-            if store.pending_at(ns, key).is_some_and(|pending| pending != *ts) { continue; }
-            let rev = Revision { ts: *ts, dev: st.device.clone(), context: st.contexts.get(id).cloned() };
-            Op::read(store, ns, key, rev).map_err(SyncError::msg)?
+            if store.pending_at(ns, key).is_some_and(|pending| pending != ts) { return Ok(None); }
+            let stat = store.stat(ns, key)?;
+            if stat.is_some_and(|stat| stat.kind != "json") != blobs { return Ok(None); }
+            let rev = Revision { ts, dev: st.device.clone(), context: st.contexts.get(&id).cloned() };
+            Op::read(store, ns, key, rev).map(Some)
+        })();
+        let (op, bytes) = match entry {
+            Ok(Some(entry)) => entry,
+            Ok(None) => continue,
+            Err(error) => { first_error.get_or_insert_with(|| SyncError::msg(error)); continue; }
         };
         if let (Some(sha), Some(bytes)) = (&op.blob, bytes) {
             if !st.blobs.contains(sha) {
-                upload_blob(r, sha, &bytes)?;
+                rep.attachment = Some(format!("{ns} / {key}"));
+                progress(ExchangeStep::Sending, st, rep)?;
+                let result = upload_blob(r, sha, &bytes);
+                rep.attachment = None;
+                if let Err(error) = result { first_error.get_or_insert(error); continue; }
                 st.blobs.insert(sha.clone());
             }
         }
         ops.push(op);
-        sent.push(id.clone());
+        // Публикуем открываемые вложения по мере отправки.
+        if blobs && ops.len() >= 4 {
+            send_segment(r, st, rep, std::mem::take(&mut ops), progress)?;
+        }
     }
+    send_segment(r, st, rep, ops, progress)?;
+    first_error.map_or(Ok(()), Err)
+}
+
+fn send_segment(
+    r: &Rclone, st: &mut State, rep: &mut Report, ops: Vec<Op>,
+    progress: &mut impl FnMut(ExchangeStep, &State, &mut Report) -> Result<(), SyncError>,
+) -> Result<(), SyncError> {
     if ops.is_empty() { return Ok(()); }
-    // Номер резервируется на диске до отправки. После прерывания не перезапишем уже загруженный сегмент.
+    // Резервируем номер до отправки, чтобы после обрыва не перезаписать журнал.
     st.seq += 1;
-    reserve_sequence(st)?;
+    progress(ExchangeStep::ReserveSequence, st, rep)?;
     let seq = st.seq;
     let seg = Segment { v: 1, dev: st.device.clone(), seq, ops, sent_at: Some(now_ms()) };
     let bytes = serde_json::to_vec(&seg).map_err(|e| SyncError::msg(e.to_string()))?;
     let o = r.run(&["rcat", &crypt(&format!("hub/changes-{}/{seq:08}.json", st.device))], Some(&bytes));
-    if !o.ok {
-        return Err(SyncError::from_output(&o));
-    }
-    for id in sent { st.dirty.remove(&id); }
-    rep.pushed = seg.ops.len();
-    Ok(())
+    if !o.ok { return Err(SyncError::from_output(&o)); }
+    for op in &seg.ops { st.dirty.remove(&id_of(&op.ns, &op.key)); }
+    rep.pushed += seg.ops.len();
+    progress(ExchangeStep::Sending, st, rep)
 }
 
 /* ───────── снимки ───────── */
@@ -1025,7 +1093,7 @@ mod tests {
         phone.store.set_json("nine-lists", "records/edit", &json!("телефон")).unwrap();
 
         let mut report = Report::default();
-        let error = exchange(&phone.store, &r, &mut phone.st, &mut report, |step, _| {
+        let error = exchange(&phone.store, &r, &mut phone.st, &mut report, |step, _, _| {
             if matches!(step, ExchangeStep::ReserveSequence) { return Err(SyncError::msg("отправка недоступна")); }
             Ok(())
         }).unwrap_err();
@@ -1087,7 +1155,73 @@ mod tests {
     }
 
     #[test]
-    fn fetches_multiple_journals_at_once_and_applies_them_in_order() {
+    fn publishes_latest_records_while_an_older_attachment_is_missing() {
+        let drive = tempfile::tempdir().unwrap();
+        let key = DataKey::random();
+        let Some(r) = rc(drive.path(), &key) else { return };
+        let changes = |seq, ops| serde_json::to_vec(&json!({"v":1, "dev":"pc", "seq":seq, "ops":ops})).unwrap();
+        let old = changes(1, json!([
+            {"ns":"hub", "key":"inbox/processed", "ts":1, "dev":"pc", "json":{"text":"старая мысль"}},
+            {"ns":"books", "key":"covers/missing", "ts":2, "dev":"pc", "blob":"0".repeat(64)}
+        ]));
+        let latest = changes(2, json!([
+            {"ns":"hub", "key":"inbox/processed", "ts":3, "dev":"pc", "del":true},
+            {"ns":"knowledge", "key":"notes/new", "ts":4, "dev":"pc", "json":"заметка"},
+            {"ns":"books", "key":"books/new", "ts":5, "dev":"pc", "json":"книга"},
+            {"ns":"chronos", "key":"records/r-current", "ts":6, "dev":"pc", "json":"таймер"}
+        ]));
+        for (seq, content) in [(1, old), (2, latest)] {
+            assert!(r.run(&["rcat", &crypt(&format!("hub/changes-pc/{seq:08}.json"))], Some(&content)).ok);
+        }
+        let mut phone = dev("phone", &key);
+        let mut report = Report::default();
+        let mut notified_before_attachment = false;
+        let result = exchange(&phone.store, &r, &mut phone.st, &mut report, |step, _, report| {
+            if matches!(step, ExchangeStep::Downloading) {
+                assert_eq!(phone.store.get_json("hub", "inbox/processed").unwrap(), None);
+                if report.attachment.is_some() {
+                    notified_before_attachment = report.changed.contains("books")
+                        && report.changed.contains("chronos") && report.changed.contains("knowledge");
+                }
+            }
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert!(notified_before_attachment);
+        assert_eq!(report.journals_found, Some(2));
+        assert_eq!(report.journals_downloaded, 2);
+        assert_eq!(report.journals_applied, 1);
+        assert_eq!(report.applied, 4);
+        assert!(!phone.st.seen.contains_key("pc"));
+        assert_eq!(phone.st.applied_ahead["pc"], BTreeSet::from([2]));
+
+        assert!(r.run(&["rcat", &crypt("hub/changes-pc/00000001.json")], Some(&changes(1, json!([])))).ok);
+        let next = sync_hub(&phone.store, &r, &mut phone.st).unwrap();
+        assert_eq!(next.journals_found, Some(1));
+        assert_eq!(phone.st.seen["pc"], 2);
+    }
+
+    #[test]
+    fn custom_themes_and_local_selection_are_not_uploaded() {
+        let drive = tempfile::tempdir().unwrap();
+        let key = DataKey::random();
+        let Some(r) = rc(drive.path(), &key) else { return };
+        let mut pc = dev("pc", &key);
+        let mut phone = dev("phone", &key);
+        pc.store.set_json("hub", "settings-local", &json!({"theme":"custom"})).unwrap();
+        pc.store.set_json("hub", "themes/custom", &json!({"name":"Локальная тема"})).unwrap();
+        pc.store.set_blob("hub", "themes/custom/photo", "image/png", b"test").unwrap();
+        pc.store.set_json("hub", "settings", &json!({"name":"Алекс"})).unwrap();
+        bootstrap(&pc.store, &mut pc.st).unwrap();
+        assert_eq!(sync_hub(&pc.store, &r, &mut pc.st).unwrap().pushed, 1);
+        sync_hub(&phone.store, &r, &mut phone.st).unwrap();
+        let records = phone.store.dump("hub").unwrap();
+        assert_eq!(records.json.keys().collect::<Vec<_>>(), ["settings"]);
+        assert!(records.blobs.is_empty());
+    }
+
+    #[test]
+    fn fetches_multiple_journals_at_once_and_skips_superseded_versions() {
         let drive = tempfile::tempdir().unwrap();
         let key = DataKey::random();
         let Some(r) = rc(drive.path(), &key) else { return };
@@ -1104,10 +1238,10 @@ mod tests {
             PendingSegment { dev: "pc", seq: 2, size: 0 },
             PendingSegment { dev: "pc", seq: 1, size: 0 },
         ];
-        let batch = fetch_segments(&r, &requested, &BTreeSet::new());
+        let batch = fetch_segments(&r, &requested);
         assert_eq!(batch.keys().copied().collect::<Vec<_>>(), [("pc", 1), ("pc", 2), ("tablet", 1)]);
         let mut phone = dev("phone", &key);
-        assert_eq!(sync_hub(&phone.store, &r, &mut phone.st).unwrap().applied, 3);
+        assert_eq!(sync_hub(&phone.store, &r, &mut phone.st).unwrap().applied, 2);
         assert_eq!(phone.store.get_json("hub", "inbox/update").unwrap(), Some(json!(2)));
         assert_eq!(phone.store.get_json("hub", "inbox/other").unwrap(), Some(json!(3)));
         assert_eq!(phone.st.seen["pc"], 2);
@@ -1276,10 +1410,10 @@ mod tests {
 
         for device in [&mut pc, &mut phone] {
             let mut report = Report::default();
-            let err = exchange(&device.store, &r, &mut device.st, &mut report, |step, st| match step {
+            let err = exchange(&device.store, &r, &mut device.st, &mut report, |step, st, _| match step {
                 ExchangeStep::ReserveSequence => checkpoint(&device.store, st, &device._dir.path().join("state.json"), &key).map_err(SyncError::msg),
                 ExchangeStep::Receiving => Err(SyncError::msg("получение ещё не началось")),
-                ExchangeStep::Sending => Ok(()),
+                ExchangeStep::Sending | ExchangeStep::Downloading => Ok(()),
             }).unwrap_err();
             assert_eq!(err.message, "получение ещё не началось");
             assert_eq!(report.pushed, 2);
@@ -1363,7 +1497,7 @@ mod tests {
         assert_eq!(resumed.changes().len(), 1);
         let mut state = load_sealed(&state_path, &key).unwrap();
         let mut report = Report::default();
-        let interrupted = exchange(&resumed, &rclone, &mut state, &mut report, |step, st| {
+        let interrupted = exchange(&resumed, &rclone, &mut state, &mut report, |step, st, _| {
             if matches!(step, ExchangeStep::Receiving | ExchangeStep::ReserveSequence) {
                 checkpoint(&resumed, st, &state_path, &key).map_err(SyncError::msg)?;
             }

@@ -1022,12 +1022,12 @@ function openMenu(button) {
     if ([...records.values()].some(entry => !entry.trashedAt && currentRecord(entry).list === selected)) {
       actions.push(["Выбрать записи", startChoosing, "list-checks"]);
     }
-    const list = selected;
-    actions.push(["Выгрузить список", () => confirmAction("Выгрузить список в текстовый файл?",
-      "Текст записей и имена вложений будут сохранены без шифрования.", "Выгрузить", () => exportListText(list)), "download"]);
-    actions.push(["Сохранить копию с вложениями", () => confirmAction("Сохранить копию списка?",
+    const list = selected, section = mode() === "overview" ? "all" : selection(), scope = section === "all" ? "список" : "подраздел";
+    actions.push([`Выгрузить ${scope}`, () => confirmAction(`Выгрузить ${scope} в текстовый файл?`,
+      "Текст записей и имена вложений будут сохранены без шифрования.", "Выгрузить", () => exportListText(list, section)), "download"]);
+    actions.push(["Сохранить копию с вложениями", () => confirmAction(section === "all" ? "Сохранить копию списка?" : "Сохранить копию подраздела?",
       "Записи и вложения будут сохранены без шифрования. Копию можно загрузить обратно в Хаб.",
-      "Сохранить", () => exportListArchive(list)), "archive"]);
+      "Сохранить", () => exportListArchive(list, section)), "archive"]);
     actions.push(["Загрузить из файла", () => $("list-archive").click(), "upload"]);
   }
   if (type === "sort") {
@@ -1089,12 +1089,28 @@ function exportRecordText(entry) {
   return lines.join("\n");
 }
 
-async function exportListText(list) {
-  const { title } = lists[list];
+function exportScope(list, sectionId) {
   const sections = sectionsFor(list);
+  const entries = orderedCollection(list);
+  const { title } = lists[list];
+  if (sectionId === "all") return { title, entries, sections };
+  const section = sections.find(item => item.id === sectionId);
+  if (!section && sectionId !== "unassigned") throw Error("Подраздел больше не доступен");
+  return {
+    title: `${title} — ${section?.name || "Без подраздела"}`,
+    entries: entries.filter(entry => (entry.sectionId || "unassigned") === sectionId),
+    sections: section ? [section] : [],
+  };
+}
+
+const exportName = (title, extension) => `Хаб-${title.replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, "-").slice(0, 170)}.${extension}`;
+
+async function exportListText(list, sectionId) {
+  const { title, entries, sections: scoped } = exportScope(list, sectionId);
+  const sections = sectionId === "all" ? scoped : [];
   const groups = new Map(sections.map(section => [section.id, []]));
   const unassigned = [];
-  for (const entry of orderedCollection(list)) {
+  for (const entry of entries) {
     (groups.get(entry.sectionId) ?? unassigned).push(exportRecordText(entry));
   }
   const blocks = [title];
@@ -1108,11 +1124,12 @@ async function exportListText(list) {
   if (blocks.length === 1) blocks.push("Нет записей");
   // The BOM lets editors that default to a Windows code page recognize UTF-8.
   const text = `\uFEFF${blocks.join("\n\n")}\n`.replace(/\r\n?|\n/g, "\r\n");
-  await hub.files.save(`Хаб-${title}.txt`, new Blob([text], { type: "text/plain;charset=utf-8" }));
+  await hub.files.save(exportName(title, "txt"), new Blob([text], { type: "text/plain;charset=utf-8" }));
 }
 
-async function exportListArchive(list) {
-  const entries = orderedCollection(list), files = [], rows = [];
+async function exportListArchive(list, sectionId) {
+  const { title, entries, sections } = exportScope(list, sectionId);
+  const files = [], rows = [];
   for (const entry of entries) {
     const attachments = [];
     for (const [index, file] of (entry.attachments || []).entries()) {
@@ -1124,10 +1141,10 @@ async function exportListArchive(list) {
     rows.push({ entry: record, files: attachments });
   }
   const archive = HubListArchive.create({
-    list, sections: sectionsFor(list), records: rows, sort: sortingFor(list),
+    list, sections, records: rows, sort: sortingFor(list),
     steps: projects.archiveSteps(new Set(entries.map(entry => entry.id))),
   }, files);
-  await hub.files.save(`Хаб-${lists[list].title}.hub-list`, archive);
+  await hub.files.save(exportName(title, "hub-list"), archive);
 }
 
 const archiveId = id => typeof id === "string" && /^[a-z0-9._-]{1,128}$/i.test(id) && id !== "." && id !== "..";
