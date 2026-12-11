@@ -1023,7 +1023,11 @@ function openMenu(button) {
       actions.push(["Выбрать записи", startChoosing, "list-checks"]);
     }
     const list = selected;
-    actions.push(["Выгрузить список", () => void run(() => exportList(list)), "download"]);
+    actions.push(["Выгрузить список", () => confirmAction("Выгрузить список в текстовый файл?",
+      "Текст записей и имена вложений будут сохранены без шифрования.", "Выгрузить", () => exportListText(list)), "download"]);
+    actions.push(["Сохранить копию с вложениями", () => confirmAction("Сохранить копию списка?",
+      "Записи и вложения будут сохранены без шифрования. Копию можно загрузить обратно в Хаб.",
+      "Сохранить", () => exportListArchive(list)), "archive"]);
     actions.push(["Загрузить из файла", () => $("list-archive").click(), "upload"]);
   }
   if (type === "sort") {
@@ -1066,7 +1070,48 @@ function openMenu(button) {
   showMenu(button, actions);
 }
 
-async function exportList(list) {
+function exportRecordText(entry) {
+  const project = entry.list === "projects" || entry.completedFrom?.list === "projects";
+  const lines = [`• ${titleOf(entry) || "Запись"}`];
+  const fields = [
+    ["От кого ждём", entry.who], ["Результат", entry.outcome], ["Первый шаг", project ? "" : entry.nextStep],
+    ["Декомпозиция", entry.decomposition], ["Критерий завершения", entry.completionCriteria],
+    ["С кем обсудить", entry.discussionNotes], ["Метки", entry.tags?.join(", ")],
+    ["Создано", localTime(entry.created)], ["Завершено", localTime(entry.completedAt)],
+  ];
+  for (const [label, value] of fields) if (value) lines.push(`  ${label}: ${value}`);
+  if (project) {
+    for (const step of projects.stepsOf(entry)) {
+      if (step.text.trim()) lines.push(`  [${step.completed ? "x" : " "}] ${step.text}`);
+    }
+  }
+  for (const file of entry.attachments || []) lines.push(`  Вложение: ${file.name}`);
+  return lines.join("\n");
+}
+
+async function exportListText(list) {
+  const { title } = lists[list];
+  const sections = sectionsFor(list);
+  const groups = new Map(sections.map(section => [section.id, []]));
+  const unassigned = [];
+  for (const entry of orderedCollection(list)) {
+    (groups.get(entry.sectionId) ?? unassigned).push(exportRecordText(entry));
+  }
+  const blocks = [title];
+  for (const section of sections) {
+    blocks.push(`${section.name}\n\n${groups.get(section.id).join("\n\n") || "Нет записей"}`);
+  }
+  if (unassigned.length) {
+    if (sections.length) blocks.push("Без подраздела");
+    blocks.push(...unassigned);
+  }
+  if (blocks.length === 1) blocks.push("Нет записей");
+  // The BOM lets editors that default to a Windows code page recognize UTF-8.
+  const text = `\uFEFF${blocks.join("\n\n")}\n`.replace(/\r\n?|\n/g, "\r\n");
+  await hub.files.save(`Хаб-${title}.txt`, new Blob([text], { type: "text/plain;charset=utf-8" }));
+}
+
+async function exportListArchive(list) {
   const entries = orderedCollection(list), files = [], rows = [];
   for (const entry of entries) {
     const attachments = [];
