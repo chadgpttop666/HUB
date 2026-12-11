@@ -2309,7 +2309,7 @@ await test("База знаний: вставка, перетаскивание,
   } finally { await box.close(); }
 });
 
-await test("9 списков: выгрузка и загрузка записей с вложением и месяцами", async () => {
+await test("9 списков: читаемый текст и восстановление копии с вложением", async () => {
   const origin = await browser.newPage(), restored = await browser.newPage();
   const setup = async page => {
     await page.addInitScript(() => {
@@ -2336,10 +2336,33 @@ await test("9 списков: выгрузка и загрузка записе�
       ];
       await core.set("nine-lists", "attachments/fresh/0", new Blob(["archive test"], { type: "text/plain" }));
       for (const note of notes) await core.set("nine-lists", `records/${note.id}`, { ...note, list: "done", tags: ["тест"] });
+      await core.set("nine-lists", "organization", { sections: [
+        { id: "soon", list: "someday", name: "Скоро станет актуальным", icon: "clock", color: "danger" },
+      ], placements: {} });
+      await core.set("nine-lists", "records/someday-test", {
+        id: "someday-test", list: "someday", sectionId: "soon", text: "Разобрать идеи\r\nСравнить варианты ёлки 🌲", tags: ["идеи"],
+        attachments: [{ key: "attachments/someday-test/0", name: "Черновик.txt", size: 12, type: "text/plain" }],
+      });
+      await core.set("nine-lists", "records/unassigned-test", {
+        id: "unassigned-test", list: "someday", text: "Запись без подраздела",
+      });
       await host.refreshData("nine-lists");
       openApp("nine-lists");
     });
     const app = frame(origin);
+    await app.getByRole("button", { name: /Когда-нибудь потом/ }).click();
+    await menu(app, "Выгрузить список");
+    const [textDownload] = await Promise.all([
+      origin.waitForEvent("download"), app.locator("#confirm-action").click(),
+    ]);
+    eq(textDownload.suggestedFilename(), "Хаб-Когда-нибудь потом.txt");
+    const bytes = await readFile(await textDownload.path());
+    eq(bytes.subarray(0, 3).toString("hex"), "efbbbf", "метка кодировки UTF-8");
+    const exported = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    eq(exported, "Когда-нибудь потом\r\n\r\nСкоро станет актуальным\r\n\r\n" +
+      "• Разобрать идеи\r\nСравнить варианты ёлки 🌲\r\n  Метки: идеи\r\n  Вложение: Черновик.txt\r\n\r\n" +
+      "Без подраздела\r\n\r\n• Запись без подраздела\r\n");
+
     await app.getByRole("button", { name: /Сделано/ }).click();
     const december = app.locator('[data-month="2026-12"]'), november = app.locator('[data-month="2026-11"]');
     await december.waitFor();
@@ -2349,9 +2372,13 @@ await test("9 списков: выгрузка и загрузка записе�
     await app.getByRole("button", { name: "Ноябрьская запись", exact: true }).waitFor();
     await november.click();
     await app.getByRole("button", { name: "Ноябрьская запись", exact: true }).waitFor({ state: "hidden" });
-    const [download] = await Promise.all([origin.waitForEvent("download"), menu(app, "Выгрузить список")]);
+    await menu(app, "Сохранить копию с вложениями");
+    const [download] = await Promise.all([
+      origin.waitForEvent("download"), app.locator("#confirm-action").click(),
+    ]);
     eq(download.suggestedFilename(), "Хаб-Сделано.hub-list");
     const backup = await download.path();
+    eq((await readFile(backup)).subarray(0, 8).toString("ascii"), "HUBLIST\n", "заголовок прежнего формата");
     await setup(restored);
     await restored.evaluate(() => window.__hubShell.openApp("nine-lists"));
     const target = frame(restored);
