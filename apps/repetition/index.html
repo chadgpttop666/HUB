@@ -1882,7 +1882,11 @@ function renderHeader() {
   const bb = $("tab-base-badge");
   bb.textContent = db.records.length || ""; bb.classList.toggle("hidden", !db.records.length);
   const searching = typeof searchActive === "function" && searchActive();
-  for (const k of ["rep", "base", "player"]) $("tab-" + k).classList.toggle("active", !searching && activeTab === k);
+  for (const k of ["rep", "base", "player"]) {
+    const active = !searching && activeTab === k;
+    $("tab-" + k).classList.toggle("active", active);
+    $("tab-" + k).setAttribute("aria-pressed", String(active));
+  }
   for (const k of ["rep", "base", "settings", "player"]) $("section-" + k).classList.toggle("hidden", searching || activeTab !== k);
   const pb = $("tab-player-badge"), nb = db.plan.rewards.balance;
   pb.textContent = nb || ""; pb.className = "badge" + (nb ? " on" : ""); pb.classList.toggle("hidden", !nb);

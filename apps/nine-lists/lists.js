@@ -743,6 +743,7 @@ async function moveRecords(entries, list, sectionId) {
   for (const [id, placement] of placements) {
     if (records.has(id) && (placement.recordRevision ?? null) !== (records.get(id).placementRevision ?? null)) placements.delete(id);
   }
+  const moved=entries.filter(e=>placements.get(e.raw.id)!==e.placement);
   await saveOrganization({ ...organization, placements: Object.fromEntries(placements) });
   for (const entry of entries) {
     const step = projects.read(entry.entry.projectStep);
@@ -750,7 +751,22 @@ async function moveRecords(entries, list, sectionId) {
   }
   stopChoosing();
   render();
-  H.toast(entries.length === 1 ? "Запись перемещена" : "Записи перемещены", { icon: "check" });
+  const undoable=moved.filter(e=>!e.entry.projectStep);
+  const undo=()=>run(async()=>{
+    const restored=new Map(Object.entries(organization.placements));
+    let count=0;
+    for(const entry of undoable) {
+      const id=entry.raw.id;
+      if(!sameData(records.get(id),entry.raw) || !sameData(restored.get(id),placements.get(id))) continue;
+      if(entry.placement) restored.set(id,entry.placement); else restored.delete(id);
+      count++;
+    }
+    if(count) await saveOrganization({...organization,placements:Object.fromEntries(restored)});
+    H.toast(`Возвращено записей — ${count} из ${moved.length}. Поздние изменения и шаги проектов сохранены.`);
+  });
+  H.toast(entries.length===1?"Запись перемещена":`Перемещено записей — ${moved.length}`,{
+    icon:"check",...(entries.length>1 && undoable.length ? {action:"Отменить",onAction:undo,timeout:10000}:{}),
+  });
   if (list === "done" && entries.some(entry => entry.entry.list !== "done")) {
     void hub.achievements.show(entries.some(entry => entry.entry.list === "projects") ? "project" : "task").catch(() => {});
   }

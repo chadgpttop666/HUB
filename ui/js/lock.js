@@ -97,12 +97,14 @@ export function runSetup(status) {
           <h1 class="t-display" style="margin:0">Как к вам обращаться?</h1>
           <p class="hub-muted" style="margin:var(--space-2) 0 var(--space-5)">Так хаб будет здороваться на экране входа. Можно оставить пустым.</p>
           <input class="hub-input hub-input--lg" id="su-name" value="${esc(s.name)}" aria-label="Имя" maxlength="40" autocomplete="off">
+          <p class="hub-hint">Запишите мысль на «Сегодня». В Корзине она ждёт разбора. Отправьте её в «9 списков», чтобы сделать задачей. Удалённое хранится в Мусоре. Копии доступны в Настройках → Данные.</p>
+          <label class="hub-check"><input type="checkbox" id="su-layout"${s.customize?" checked":""}> Настроить расположение при первом входе</label>
           <p id="su-local-error" class="hub-hint hub-hint--error" role="status"></p>
           ${bar(true, s.mode === "local" ? "Открыть Хаб" : "Дальше")}</div></form>`);
       } else if (s.step === 1) {
         el.innerHTML = card(`<form>${stepper(1)}<div class="shell-setup__body">
           <h1 class="t-display" style="margin:0">Придумайте пароль</h1>
-          <p class="hub-muted" style="margin:var(--space-2) 0 var(--space-5)">Лучше длинная фраза, чем «цифра и символ»: «лес на рассвете у реки». Пароль нигде не хранится и не восстанавливается — только ключом с бумаги, который будет на следующем шаге.</p>
+          <p class="hub-muted" style="margin:var(--space-2) 0 var(--space-5)">Лучше длинная фраза, чем «цифра и символ»: «лес на рассвете у реки». Сохраните ключ восстановления, который появится дальше. Если включить биометрию, Android сохранит защищённую копию пароля на устройстве.</p>
           <div style="display:grid;gap:var(--space-4)">
             <label class="hub-field"><span class="hub-label">Пароль</span><input class="hub-input hub-input--lg hub-input--secret" type="password" id="su-p1" autocomplete="new-password"></label>
             <label class="hub-field"><span class="hub-label">Ещё раз</span><input class="hub-input hub-input--lg hub-input--secret" type="password" id="su-p2" autocomplete="new-password"><span class="hub-hint" id="su-hint"></span></label>
@@ -155,6 +157,8 @@ export function runSetup(status) {
     function wire() {
       bindScanner(el);
       const form = el.querySelector("form");
+      const layoutChoice=el.querySelector("#su-layout");
+      if (layoutChoice) layoutChoice.onchange=()=>{s.customize=layoutChoice.checked;};
       el.querySelectorAll("[data-choose]").forEach(b => b.addEventListener("click", () => { s.mode = b.dataset.choose; s.step = 0; draw(); }));
       el.querySelectorAll("[data-step]").forEach(b => b.addEventListener("click", () => act(b.dataset.step, b)));
       if (s.step === 1 && s.mode === "new") {
@@ -249,7 +253,7 @@ export function runSetup(status) {
           next.disabled = back.disabled = true;
           try {
             await core.setupCreate(null);
-            close(); resolve({ name: s.name, passwordOptional: true });
+            close(); resolve({ customize:s.customize, name: s.name, passwordOptional: true });
           } catch (error) {
             $("#su-local-error").textContent = String(error.message || error);
             next.disabled = back.disabled = false;
@@ -275,7 +279,7 @@ export function runSetup(status) {
         return draw();
       }
       if (s.step === 3) {
-        if (what === "skip") { close(); return resolve({ name: s.name }); }
+        if (what === "skip") { close(); return resolve({ customize:s.customize, name: s.name }); }
         if (what === "drive") {
           const skip = el.querySelector('[data-step="skip"]');
           skip.disabled = true;
@@ -284,7 +288,7 @@ export function runSetup(status) {
               Object.assign(s, client);
               $("#su-drive-msg").textContent = "Проверяем доступ к папке «Hub»…";
               await core.syncConnect({ kind: "drive", token, ...client });
-              close(); resolve({ name: s.name, drive: true });
+              close(); resolve({ customize:s.customize, name: s.name, drive: true });
             });
           } finally { skip.disabled = false; }
         }
@@ -412,9 +416,11 @@ export function runLock() {
             <button class="hub-btn hub-btn--quiet hub-btn--sm" type="button" data-act="recover" hidden>Войти ключом восстановления</button>
           </form>
         </main>
+        <button class="hub-btn hub-btn--quiet" type="button" data-safe>${localStorage.getItem("hub:safe-boot")==="1"?"Вернуть обычный запуск":"Войти без сторонних приложений"}</button>
         <p class="hub-lock__hint">${mode === "lock" ? "Нажмите любую клавишу" : "Хаб откроется после ввода пароля · Esc — назад"}</p>`;
       applyBrand();
       H.icons(el);
+      el.querySelector("[data-safe]").onclick=()=>{if(localStorage.getItem("hub:safe-boot")==="1") localStorage.removeItem("hub:safe-boot"); else localStorage.setItem("hub:safe-boot","1");location.reload();};
       const form = el.querySelector("form"), input = form.querySelector("input");
       const button = form.querySelector(".hub-lock__go");
       const message = form.querySelector(".hub-lock__msg");

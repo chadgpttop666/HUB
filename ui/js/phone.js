@@ -11,6 +11,16 @@ export function phoneLifecycle({ready,lock,show,report}) {
       finally { external--; }
     };
   }
+  let picking=false;
+  document.addEventListener("click",event=>{
+    const file=event.target.closest?.('input[type="file"]');
+    if (!file) return;
+    picking=true;
+    const finish=()=>{picking=false;};
+    file.addEventListener("change",finish,{once:true});
+    file.addEventListener("cancel",finish,{once:true});
+    setTimeout(finish,60000);
+  },true);
   let pending=false;
   async function check() {
     if (!ready() || pending || document.hidden) return;
@@ -22,8 +32,8 @@ export function phoneLifecycle({ready,lock,show,report}) {
     finally {pending=false;}
   }
   document.addEventListener("visibilitychange",()=>{
-    if (!document.hidden) void check();
-    else if (!external && ready() && localStorage.getItem("hub:lock-background")==="yes") void lock();
+    if (!document.hidden) { picking=false;void check(); }
+    else if (!external && !picking && ready() && localStorage.getItem("hub:lock-background")==="yes") void lock();
   });
   window.addEventListener("focus",check);
   window.addEventListener("hub-ready",check);

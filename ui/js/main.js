@@ -1,5 +1,6 @@
 /* main.js — оболочка хаба: «Сегодня», строка ввода, разбор корзины, панель приложений, настройки, клавиши. */
 import { core, inTauri } from "./core.js";
+import { settingsSearch } from "./settings-search.js";
 import { phoneLifecycle } from "./phone.js";
 import { arrange, editLayout } from "./layout-editor.js";
 import { HubState, captureNeedsReview, tagsOf, setDevice, DEVICE } from "./state.js";
@@ -1044,6 +1045,8 @@ function renderSettings() {
   el.innerHTML = `
     <div><h1 class="hub-page-title">Настройки</h1>
       <p class="hub-muted" id="settings-sync-description" style="margin:var(--space-1) 0 0">${settingsSyncDescription()}</p></div>
+    <label class="hub-field"><span class="hub-label">Поиск по настройкам</span><input id="settings-find" type="search" class="hub-input" placeholder="Например, пароль или автокопии"></label>
+    <div class="hub-btn-row" id="settings-matches" aria-live="polite"></div>
     <section class="shell-section"><h2 class="hub-section-title">Вы</h2>
       <label class="hub-field" style="max-width:360px"><span class="hub-label">Как к вам обращаться</span>
         <input class="hub-input" id="set-name" maxlength="40" value="${esc(userName())}" placeholder="Имя для приветствия"></label>
@@ -1107,6 +1110,8 @@ function renderSettings() {
     </section>
     <section class="shell-section" id="settings-pc" hidden></section>
     <section class="shell-section" id="settings-data"><h2 class="hub-section-title">Данные</h2>
+      <button class="hub-btn" id="safe-boot" type="button">${safeBoot?"Вернуть сторонние приложения":"Перезапустить без сторонних приложений"}</button>
+      <p class="hub-hint">Данные приложений сохранятся. Перед перезапуском сохраните открытые черновики.</p>
       <dl class="shell-kv">
         <dt>Папка данных</dt><dd class="shell-data-path" data-info="dataDir">—</dd>
         ${mobileData ? "" : `<dt>Папка приложений</dt><dd data-info="appsDir">—</dd>`}
@@ -1134,6 +1139,11 @@ function renderSettings() {
     </section>` : ""}
     ${platform !== "phone" ? renderShortcuts(desktopKeys) : ""}`;
   bindStorage(el);
+  settingsSearch(el);
+  $("#safe-boot").onclick=()=>{
+    if(safeBoot) {localStorage.removeItem("hub:safe-boot");history.replaceState(null,"",location.pathname);} else localStorage.setItem("hub:safe-boot","1");
+    location.reload();
+  };
   renderBrand($("#settings-brand"), toast, platform);
   el.querySelectorAll(".shell-shortcut-group").forEach((group, i) => { group.open = !!openGroups[i]; });
   $("#settings-shortcuts")?.addEventListener("click", event => {
@@ -1456,10 +1466,12 @@ function installCtx() {
   };
 }
 /* список приложений поменялся: установка, удаление, синхронизация с другого устройства */
+const safeBoot=localStorage.getItem("hub:safe-boot")==="1" || location.hash==="#safe";
+const availableApps=list=>safeBoot?list.filter(a=>a.source==="builtin"):list;
 async function reloadApps(updatedId, active = () => unlocked) {
   if (!host) return;
   let list = [];
-  try { list = await core.apps(); } catch (e) { console.error(e); return; }
+  try { list = availableApps(await core.apps()); } catch (e) { console.error(e); return; }
   if (!active()) return;
   const ids = new Set(list.map(a => a.id));
   for (const id of host.frames.keys()) if (!ids.has(id)) host.remove(id);
@@ -1765,6 +1777,11 @@ async function start() {
   if (!st.setupDone) {
     const setup = await runSetup(st);
     setPasswordOptional(setup?.passwordOptional);
+    if (setup?.customize) {
+      await enterHub();
+      openLayoutEditor();
+      return;
+    }
   } else if (!st.unlocked) {
     if (passwordOptional) await core.unlock(null);
     else {
@@ -1825,7 +1842,7 @@ async function enterHub() {
   }
   host.reset();
   host.apps.clear();
-  host.setApps(apps);
+  host.setApps(availableApps(apps));
   hubReady = true;
   window.dispatchEvent(new Event("hub-ready"));
   if (!wired) {

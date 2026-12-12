@@ -19,7 +19,7 @@ class HubActivity : TauriActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         shield(getSharedPreferences("privacy", MODE_PRIVATE).getBoolean("shield", true))
-        if (intent.action == Intent.ACTION_SEND && savedInstanceState == null) incoming = intent
+        if (intent.action == Intent.ACTION_SEND && savedInstanceState == null && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) incoming = intent
         if (openLegacyChronos(intent)) {
             finish()
             return

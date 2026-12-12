@@ -1,7 +1,7 @@
 {
   "name": "hub",
   "private": true,
-  "version": "0.9.8",
+  "version": "0.9.9",
   "description": "Личный хаб: оболочка, корзина, приложения в песочницах",
   "type": "module",
   "scripts": {

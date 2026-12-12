@@ -420,6 +420,7 @@ $("import-btn").onclick = () => {
     '<p class="hub-hint">На этой неделе нет записей для запроса.</p>';
   $("import-zone").textContent = "Часовой пояс · " + zone;
   $("import-undo").hidden = !lastImport?.length;
+  if (lastImport?.length) $("import-undo").textContent=`Отменить последний импорт (${lastImport.length})`;
   invalidatePreview();
   $("import-dialog").showModal();
 };
@@ -449,6 +450,10 @@ $("import-pick").onclick = async () => {
     await loadImportFile(file);
   } catch (error) { $("import-status").textContent = error.message; }
 };
+// Порядок полей JSON может измениться при чтении через Rust.
+const eventSnapshot = event => JSON.stringify(event, (_, value) =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
 $("import-apply").onclick = async () => {
   const selectedRows = picked();
   if (!selectedRows.length || importing || invalidImport()) return;
@@ -465,14 +470,14 @@ $("import-apply").onclick = async () => {
     });
     for (const { event, before } of batch) {
       await save(event);
-      changes.push({ id: event.id, before, revised: event.revised });
+      changes.push({ id: event.id, before, revised: event.revised, after: eventSnapshot(event) });
     }
   } catch (err) {
     problem = String(err.message || err);
     for (const change of changes.slice().reverse()) {
       try {
         const current = events.get(change.id);
-        if (current?.revised !== change.revised) continue;
+        if (!current || current.revised !== change.revised || (change.after && eventSnapshot(current)!==change.after)) continue;
         if (change.before) await save(change.before); else await remove(current);
         changes.splice(changes.indexOf(change), 1);
       } catch {
@@ -484,6 +489,7 @@ $("import-apply").onclick = async () => {
     lastImport = changes;
     try { await hub.data.set("device/calendar-import", changes); }
     catch (err) { problem ||= String(err.message || err); }
+    $("import-undo").textContent=`Отменить последний импорт (${changes.length})`;
     $("import-undo").hidden = false;
     choose(events.get(changes[0].id).date);
   }
@@ -506,7 +512,7 @@ $("import-undo").onclick = async () => {
   try {
     while (remaining.length) {
       const change = remaining.at(-1), current = events.get(change.id);
-      if (current?.revised !== change.revised) edited++;
+      if (!current || current.revised !== change.revised || (change.after && eventSnapshot(current)!==change.after)) edited++;
       else {
         if (change.before) await save(change.before); else await remove(current);
         restored++;

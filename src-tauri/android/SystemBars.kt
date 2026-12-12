@@ -64,7 +64,7 @@ class SystemBars(private val activity: Activity) : Plugin(activity) {
                     val uri = item.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
                     if (uri != null) {
                         require(uri.scheme == "content" && uri.authority?.startsWith(activity.packageName) == false)
-                        require(item.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+                        require((item.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
                         val bytes = java.io.ByteArrayOutputStream()
                         activity.contentResolver.openInputStream(uri)!!.use { input ->
                             val buffer = ByteArray(16384)
