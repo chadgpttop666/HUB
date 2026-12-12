@@ -2137,7 +2137,11 @@ const navTop = () => nav[nav.length - 1];
 // откуда пришли в «Базу» из «Повторения»: туда вернёт последний шаг «Назад»
 let navOrigin = null;
 function navTo(screen) {
-  if (activeTab === "base" && navTop().kind === "grid") gridState.scroll = window.scrollY;
+  if (activeTab === "base" && navTop().kind === "grid") {
+    gridState.scroll = window.scrollY;
+    gridState.showMore = $("topic-more")?.classList.contains("hidden") === false;
+    gridState.focusId = screen.kind === "rec" ? screen.id : null;
+  }
   if (activeTab !== "base") {
     nav = [{ kind: "grid" }];
     navOrigin = activeTab === "rep" && !searchActive()
@@ -2179,6 +2183,11 @@ function navBack() {
     return;
   }
   render();
+  // Восстановить высоту панели до прокрутки, пока ResizeObserver ещё не сработал.
+  if (navTop().kind === "grid" && gridState.showMore) $("topic-more")?.classList.remove("hidden");
+  if (navTop().kind === "grid" && gridState.focusId) {
+    $("section-base").querySelector(`[data-card="${CSS.escape(gridState.focusId)}"]`)?.focus({ preventScroll: true });
+  }
   window.scrollTo(0, navTop().kind === "grid" ? gridState.scroll : 0);
 }
 function showGrid(filters) {
@@ -2255,13 +2264,28 @@ function cardHTML(r, t) {
   let kr = st === "heard" ? "" : plainText(kratkoOf(r.body));
   if (kr.length > lim) kr = kr.slice(0, lim - 1).trimEnd() + "…";
   const topic = r.topics[0] || (r.disciplines[0] ? cap(r.disciplines[0]) : "");
-  return `<div class="rcard${st === "heard" ? " heard" : ""}" tabindex="0" role="link" data-card="${r.id}">
+  return `<div class="rcard${st === "heard" ? " heard" : ""}" tabindex="0" role="link" data-card="${esc(r.id)}">
       <div class="rc-title">${esc(r.title)}</div>
       ${by ? `<div class="rc-by">${esc(by)}</div>` : ""}
       ${kr ? `<div class="rc-kr">${esc(kr)}</div>` : ""}
       <div class="rc-foot"><span class="rc-topic">${esc(topic)}</span>${stagePill(r, t)}</div></div>`;
 }
-const gridOf = (list, t) => `<div class="rgrid">${list.map(r => cardHTML(r, t)).join("")}</div>`;
+const PAGE_SIZE = 60;
+function gridOf(list, t) {
+  // Страница принадлежит экрану в стеке навигации. Полный список остаётся доступен поиску.
+  const owner = navTop(), { disc, stage, topics, sort } = gridState;
+  const filter = JSON.stringify([disc, stage, topics, sort]);
+  if (owner.filter !== filter) { owner.filter = filter; owner.page = 0; }
+  const last = Math.ceil(list.length / PAGE_SIZE) - 1;
+  owner.page = Math.max(0, Math.min(last, owner.page || 0));
+  const start = owner.page * PAGE_SIZE;
+  const page = list.slice(start, start + PAGE_SIZE);
+  const pager = last <= 0 ? "" : `<div class="filters">
+    <button class="btn btn-ghost btn-sm" data-grid-page="-1" ${owner.page ? "" : "disabled"}>← Назад</button>
+    <span class="hint" role="status">${start + 1}–${start + page.length} из ${list.length}</span>
+    <button class="btn btn-ghost btn-sm" data-grid-page="1" ${owner.page === last ? "disabled" : ""}>Далее →</button></div>`;
+  return pager + `<div class="rgrid">${page.map(r => cardHTML(r, t)).join("")}</div>` + pager;
+}
 function gridHTML() {
   const t = todayISO(), g = gridState, all = db.records;
   const addBtn = `<button class="btn btn-primary btn-sm" data-add-open="one">+ Запись</button>`;
@@ -2279,8 +2303,12 @@ function gridHTML() {
   // темы: только у записей, прошедших остальные фильтры; число — сколько останется, если добавить тему
   // порядок: выбранные, потом самые частые; свёрнуто — две строки, остальное за кнопкой «ещё»
   const pool = applyFilters(all, true);
-  const topicList = [...new Set(pool.flatMap(r => r.topics))].map(tp => ({ tp, on: g.topics.includes(tp),
-      n: pool.filter(r => r.topics.includes(tp) && g.topics.every(x => x === tp || r.topics.includes(x))).length }))
+  const counts = new Map();
+  for (const r of pool) {
+    const matches = g.topics.every(tp => r.topics.includes(tp));
+    for (const tp of new Set(r.topics)) counts.set(tp, (counts.get(tp) || 0) + Number(matches));
+  }
+  const topicList = Array.from(counts, ([tp, n]) => ({ tp, on: g.topics.includes(tp), n }))
     .filter(x => x.on || x.n)
     .sort((a, b) => b.on - a.on || b.n - a.n || a.tp.localeCompare(b.tp, "ru"));
   const chips = topicList.map(({ tp, on, n }) =>
@@ -2306,7 +2334,7 @@ function gridHTML() {
     <div class="divider"></div>
     ${list.length ? gridOf(list, t)
       : `<div class="empty">Под эти фильтры ничего не подходит. <button class="btn btn-ghost btn-sm" data-reset-filters="1">Сбросить фильтры</button></div>`}
-    ${filtered && list.length ? `<div class="hint" style="margin-top:12px">Показано ${list.length} из ${all.length}. <button class="btn btn-ghost btn-sm" data-reset-filters="1">Сбросить фильтры</button></div>` : ""}`;
+    ${filtered && list.length ? `<div class="hint" style="margin-top:12px">Подходит ${list.length} из ${all.length}. <button class="btn btn-ghost btn-sm" data-reset-filters="1">Сбросить фильтры</button></div>` : ""}`;
 }
 
 // ---------- «Теоретики» и «Школы» вместо записей ----------
@@ -2972,7 +3000,8 @@ function renderSearch() {
       <select id="sf-stage" aria-label="Стадия"><option value="">Все стадии</option>${stageOpts}</select>
       ${topicChips}<span style="flex:1"></span><span class="hint">↑↓ — выбор, Enter — открыть, Esc — закрыть</span></div>`;
   if (!res) { el.innerHTML = filters + `<div class="empty">Набери хотя бы две буквы.</div>`; searchFlat = []; return; }
-  const recs = applyFilters(res.recs.map(h => h.d.ent)).map(r => res.recs.find(h => h.d.ent === r));
+  const included = new Set(applyFilters(res.recs.map(h => h.d.ent)));
+  const recs = res.recs.filter(h => included.has(h.d.ent));
   const groups = [["Записи", recs, "rec"], ["Теоретики", res.people, "person"], ["Школы", res.schools, "school"]];
   searchFlat = groups.flatMap(([, list, kind]) => list.slice(0, 30).map(h => `${kind}:${h.d.ent.id}`));
   if (searchSel >= searchFlat.length) searchSel = Math.max(0, searchFlat.length - 1);
@@ -3659,6 +3688,15 @@ window.addEventListener("scroll", () => { if (tipFor) hideTip(); }, { passive: t
 document.body.addEventListener("click", e => {
   const lk = e.target.closest("[data-link]");
   if (lk) { e.preventDefault(); followLink(lk.dataset.link); return; }
+  const pager = e.target.closest("[data-grid-page]");
+  if (pager) {
+    navTop().page += Number(pager.dataset.gridPage);
+    render();
+    const first = $("section-base").querySelector(".rgrid [data-card]");
+    first?.focus({ preventScroll: true });
+    first?.scrollIntoView({ block: "center" });
+    return;
+  }
   const card = e.target.closest("[data-card]");
   if (card && !e.target.closest("button")) { openRecord(card.dataset.card); return; }
   const ecard = e.target.closest("[data-ecard]");

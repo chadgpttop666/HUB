@@ -143,7 +143,7 @@ fn linked_record(record: &Record) -> bool {
 
 #[derive(Default,Serialize)]
 pub(crate) struct Usage {
-    pub records:usize, pub files:usize, pub bytes:u64, pub duplicates:usize,
+    pub records:usize, pub files:usize, pub bytes:u64, pub duplicates:usize, pub unlinked:usize,
 }
 
 #[derive(Default,Serialize)]
@@ -161,6 +161,18 @@ pub(crate) fn inspect(store:&Store)->Result<Inventory,String>{
         for ns in namespaces {
             let dump=store.backup_inventory(&ns)?;
             let usage=result.modules.entry(ns.clone()).or_default();
+            // Отсутствие родителя может быть временным при обмене. Только сообщаем.
+            for path in dump.blobs.keys() {
+                let mut parts = path.split('/');
+                let parent = match (ns.as_str(), parts.next(), parts.next(), parts.next()) {
+                    ("books",Some("material-files"),Some(book),Some(material)) => Some(format!("materials/{book}/{material}")),
+                    ("books",Some("covers"),Some(book),_) => Some(format!("books/{book}")),
+                    ("knowledge",Some("attachments"),Some(note),Some(id)) => Some(format!("attachments/{note}/{id}/meta")),
+                    ("nine-lists",Some("attachments"),Some(id),_) => Some(format!("records/{id}")),
+                    _ => None,
+                };
+                if parent.is_some_and(|p| !dump.json.contains_key(&p)) { usage.unlinked += 1; }
+            }
             for (key,value) in dump.json {
                 if dump.blobs.contains_key(&key){return Err("Дублирование записи и файла".into());}
                 let record=Record{namespace:ns.clone(),key:key.clone(),mime:None};
@@ -401,7 +413,11 @@ mod tests {
         db.set_blob("hub","apps/test/files/index.html","",b"entry").unwrap();
         assert!(inspect(&db).is_err());
         db.set_blob("hub","apps/test/files/style.css","",b"css").unwrap();
-        assert_eq!(inspect(&db).unwrap().modules["books"].files,1);
+        db.set_blob("books","material-files/b/other/0","",b"epub").unwrap();
+        let stats=inspect(&db).unwrap();
+        assert_eq!(stats.modules["books"].files,2);
+        assert_eq!(stats.modules["books"].duplicates,1);
+        assert_eq!(stats.modules["books"].unlinked,1);
         verified_archive(temp.path(),&db,PASSWORD,|_|{}).unwrap();
     }
 

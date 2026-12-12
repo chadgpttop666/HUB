@@ -3,6 +3,8 @@
 
 mod backup;
 mod checkpoint;
+#[cfg(test)]
+mod load_test;
 mod automatic;
 mod profile;
 mod branding;

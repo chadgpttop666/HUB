@@ -86,6 +86,12 @@ export function bindStorage(el) {
         const line = document.createElement("div");
         line.textContent = `${id} · записей — ${info.records}, файлов — ${info.files}, объём — ${info.bytes.toLocaleString("ru")} Б, совпадений по содержимому — ${info.duplicates}`;
         output.append(line);
+        if (info.unlinked) {
+          const warning = document.createElement("p");
+          warning.className = "hub-hint";
+          warning.textContent = `Файлов без связанной записи — ${info.unlinked}. Возможно, обмен ещё идёт. Повторите проверку после синхронизации. Файлы сохранены.`;
+          output.append(warning);
+        }
       }
       output.append("Проверены расшифровка и известные связи. Для старых пакетов проверен входной файл. Внутренние связи сторонних форматов не проверялись.");
     } catch (error) { output.textContent = String(error.message || error); }

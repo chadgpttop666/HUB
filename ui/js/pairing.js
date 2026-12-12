@@ -85,7 +85,7 @@ export async function scanPair(panel) {
       ctx.drawImage(video,0,0,frame.width,frame.height);
       const found=jsQR(ctx.getImageData(0,0,frame.width,frame.height).data,frame.width,frame.height);
       if(found?.data.startsWith(prefix)) return found.data;
-      await new Promise(resolve=>setTimeout(resolve,200));
+      await new Promise(resolve=>void setTimeout(resolve,200));
     }
   } finally {stream?.getTracks().forEach(track=>track.stop());video.srcObject=null;video.remove();}
 }

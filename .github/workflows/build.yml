@@ -27,7 +27,6 @@ jobs:
 
       - name: Playwright и Chromium
         run: |
-          npm install --no-save playwright@1.49.1
           npx playwright install --with-deps chromium
 
       - name: Согласованность версии
@@ -36,7 +35,8 @@ jobs:
           import { readFileSync } from "node:fs";
           const config = JSON.parse(readFileSync("src-tauri/tauri.conf.json"));
           const version = readFileSync("src-tauri/Cargo.toml", "utf8").match(/^version = "([^"]+)"/m)?.[1];
-          if (config.version !== version) throw new Error("Версии Tauri и Cargo различаются");
+          const pkg = JSON.parse(readFileSync("package.json"));
+          if (config.version !== version || pkg.version !== version) throw new Error("Версии Tauri, npm и Cargo различаются");
           if (process.env.GITHUB_REF_TYPE === "tag" && process.env.GITHUB_REF_NAME !== `v${version}`) {
             throw new Error("Номер тега отличается от версии приложения");
           }
@@ -46,7 +46,10 @@ jobs:
         run: node scripts/app-spec.mjs --check
 
       - name: Сквозные тесты оболочки
-        run: npm test
+        run: |
+          npm run lint
+          npm test
+          npm run bench
 
       - name: Библиотеки Tauri для Linux
         run: |
@@ -61,6 +64,8 @@ jobs:
           command -v WebKitWebDriver
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -75,7 +80,11 @@ jobs:
       - name: Тесты ядра (шифрование, хранилище, синхронизация с настоящим rclone)
         run: |
           node scripts/build-ui.mjs
-          cd src-tauri && HUB_RCLONE=$PWD/binaries/rclone-x86_64-unknown-linux-gnu cargo test
+          node scripts/load-profile.mjs "$RUNNER_TEMP/fixture" --mb=1
+          cd src-tauri
+          cargo clippy --locked --all-targets
+          HUB_RCLONE=$PWD/binaries/rclone-x86_64-unknown-linux-gnu cargo test --locked
+          HUB_FIXTURE="$RUNNER_TEMP/fixture" cargo test --locked generated_profile -- --ignored --nocapture
 
       - name: Два окна Tauri через WebDriver
         run: |

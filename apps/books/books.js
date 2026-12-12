@@ -48,20 +48,54 @@ async function coverUrl(id) {
   if (!covers.has(id)) covers.set(id, URL.createObjectURL(file));
   return covers.get(id);
 }
-function refreshCovers() {
-  for (const img of document.querySelectorAll("img[data-book-cover]")) {
+// Для большого каталога загружаем только обложки вблизи экрана.
+// URL может одновременно использоваться в списке и в открытой книге.
+const visible = new Set();
+function releaseUnused() {
+  const used = new Set(Array.from(visible, img => img.dataset.bookCover));
+  for (const [id, url] of covers) if (!used.has(id)) {
+    URL.revokeObjectURL(url);
+    covers.delete(id);
+  }
+}
+function hideCover(img) {
+  visible.delete(img);
+  img.onload = img.onerror = null;
+  img.hidden = true;
+  img.removeAttribute("src");
+  if (img.nextElementSibling) img.nextElementSibling.hidden = false;
+}
+const coverObserver = new IntersectionObserver(entries => {
+  for (const entry of entries) {
+    const img = entry.target.querySelector("img[data-book-cover]");
+    if (!img || !img.isConnected) continue;
+    if (!entry.isIntersecting) { hideCover(img); continue; }
+    visible.add(img);
     void coverUrl(img.dataset.bookCover).then(url => {
-      if (!url || !img.isConnected) return;
+      if (!url || !visible.has(img) || !img.isConnected) { releaseUnused(); return; }
       img.onload = () => {
         if (!img.isConnected) return;
         img.hidden = false;
         img.nextElementSibling.hidden = true;
       };
-      img.onerror = () => { img.hidden = true; img.nextElementSibling.hidden = false; };
+      img.onerror = () => { hideCover(img); releaseUnused(); };
       img.src = url;
     }).catch(() => {});
   }
+  releaseUnused();
+}, {rootMargin: "400px"});
+function refreshCovers() {
+  coverObserver.disconnect();
+  for (const img of visible) if (!img.isConnected) hideCover(img);
+  releaseUnused();
+  for (const img of document.querySelectorAll("img[data-book-cover]")) coverObserver.observe(img.parentElement);
 }
+window.addEventListener("pagehide", () => {
+  coverObserver.disconnect();
+  for (const img of visible) hideCover(img);
+  releaseUnused();
+});
+window.addEventListener("pageshow", e => { if (e.persisted) refreshCovers(); });
 function library() {
   const filter = $("book-filter").value, query = $("book-search").value.trim().toLocaleLowerCase("ru"), sort = $("book-sort").value;
   const list = [...rows.values()].filter(book => (!filter || book.status === filter)

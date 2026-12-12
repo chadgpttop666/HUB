@@ -27,12 +27,14 @@ try {
       .map(args=>readPair(...args).then(()=>false,()=>true)));
     const mock={state:"error",lastAttempt:123,problem:{kind:"my-secret",message:"test-token"},path:"/private/title",pending:3,transfer:{attachment:"mail@example.com"}};
     recordFailure(mock);
+    recordFailure({...mock,lastAttempt:124,problem:{code:"space",kind:"error"}});
     return {good,failed,log:diagnostics(mock),plain:qr.includes("test-token")||qr.includes(code)};
   });
   assert.deepEqual(results.good,{clientId:"test.apps.googleusercontent.com",clientSecret:"test-token"});
   assert(results.failed.every(Boolean) && !results.plain);
   assert(!/my-secret|test-token|private|title|@/.test(results.log));
   assert.equal(JSON.parse(results.log).errors[0].kind,"other");
+  assert.equal(JSON.parse(results.log).errors[1].kind,"space");
   await page.getByRole("button",{name:/Подключить к существующему/}).click();
   await page.locator("[data-scan]").click();
   await page.getByText(/Камера недоступна/).waitFor();

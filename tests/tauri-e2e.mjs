@@ -40,9 +40,13 @@ function device(name, port) {
       mkdirSync(this.dataDir, { recursive: true });
       writeFileSync(join(this.dataDir, "prefs.json"), JSON.stringify({ closeToTray: false, trayHintShown: true }));
       for (let i = 0; i < 50; i++) { try { await fetch(`${base}/status`); break; } catch { await sleep(200); } }
+      const launch = performance.now();
       const s = await wd("POST", "/session", { capabilities: { alwaysMatch: { "tauri:options": { application: app } } } });
       sid = s.sessionId;
-      await sleep(2500);
+      if (process.env.HUB_TAURI_BENCH && name === "pc") {
+        await this.until(has, 15000, "экран настройки", ".shell-setup");
+        console.log("Tauri до первого экрана, мс", Math.round(performance.now()-launch));
+      } else await sleep(2500);
     },
     js(fn, ...args) { return wd("POST", `/session/${sid}/execute/async`, { script: `const done = arguments[arguments.length - 1]; (${fn})(...Array.from(arguments).slice(0, -1)).then(v => done({ ok: v }), e => done({ err: String(e && e.message || e) }));`, args })
       .then(r => { if (r && r.err) throw new Error(r.err); return r && r.ok; }); },
@@ -92,6 +96,32 @@ try {
     await pc.until(has, 20000, "«Сегодня»", "#screen-today:not([hidden])");
     for (let i = 0; i < 50 && !existsSync(join(W, "drive", "keys.json")); i++) await sleep(300);
     assert(existsSync(join(W, "drive", "keys.json")), "keys.json на «Drive»");
+  });
+
+  if (process.env.HUB_TAURI_BENCH) await test("Tauri, 20 разблокировок", async () => {
+    const times = [];
+    for (let i=0; i<20; i++) {
+      await pc.js(async () => { window.__hubShell.lockNow(); return true; });
+      await pc.until(has, 10000, "замок", ".hub-lock");
+      await pc.js(click, ".shell-lock");
+      await pc.until(has, 5000, "поле пароля", ".hub-lock__form:not([hidden]) input");
+      times.push(await pc.js(async password => {
+        const input = document.querySelector(".hub-lock__form input");
+        const start = performance.now();
+        input.focus();
+        input.value = password;
+        input.form.requestSubmit();
+        while (!window.__hubShell.unlocked || !document.querySelector("#screen-today:not([hidden])")) {
+          if (input.getAttribute("aria-invalid")==="true") throw Error("Ошибка входа");
+          if (performance.now()-start>25000) throw Error("Нет главного экрана");
+          await new Promise(resolve=>setTimeout(resolve,30));
+        }
+        return performance.now()-start;
+      }, PW));
+      if ((i+1)%5===0) console.log("Пройдено разблокировок",i+1);
+    }
+    times.sort((a,b)=>a-b);
+    console.log("Tauri вход, медиана и p95, мс", Math.round((times[9]+times[10])/2),Math.round(times[18]));
   });
 
   await test("ПК: карточка Базы знаний готова до открытия нативного iframe", async () => {

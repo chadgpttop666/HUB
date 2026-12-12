@@ -1183,11 +1183,13 @@ await test("настройки Android видны при скрытых пане
     await native.evaluate(() => window.__syncTest.status({
       state: "running", phase: "receive", pending: 2, transfer: {
         journalsFound: 12, journalsDownloaded: 8, journalsApplied: 6,
-        recordsDownloaded: 143, recordsApplied: 127, recordsSent: 2, attachment: "books / covers/sample",
+        recordsDownloaded: 143, filesReceived: 3, recordsApplied: 127, recordsSent: 2, filesSent: 1, attachment: "books / covers/sample",
       },
     }));
     eq(await native.locator("[data-transfer-summary]").textContent(), "Пакеты · найдено 12 · скачано 8 · применено 6");
-    assert((await native.locator("[data-transfer-records]").textContent()).includes("скачано 143"));
+    const transfer = await native.locator("[data-transfer-records]").textContent();
+    assert(transfer.includes("Записи · получено 140 · отправлено 1"));
+    assert(transfer.includes("Вложения · ссылок получено 3 · отправлено 1"));
     const progress = await native.getByRole("progressbar", { name: "Применённые пакеты" }).evaluate(el => [el.value, el.max]);
     eq(progress, [6, 12]);
     await native.screenshot({ path: join(out, "sync-progress-mobile.png"), animations: "disabled" });
@@ -1211,8 +1213,9 @@ await test("настройки Android видны при скрытых пане
     await native.getByText("Папка недоступна", { exact: true }).waitFor();
     await native.getByText("Управление синхронизацией", { exact: true }).click();
     await native.getByRole("button", { name: "Заменить базу с Drive" }).click();
-    const rebuild = native.getByRole("dialog", { name: "Заменить местную базу?" });
-    await rebuild.getByText(/Хаб скачает и проверит/).waitFor();
+    const rebuild = native.getByRole("dialog", { name: "Сравнить с Drive" });
+    await rebuild.getByText(/Хаб сохранит прежнюю базу и очередь на 7 дней/).waitFor();
+    await rebuild.getByRole("button", { name: "Сравнить", exact: true }).waitFor();
     await rebuild.getByRole("button", { name: "Отмена" }).click();
     await native.getByRole("button", { name: "Показать ключи Google Drive" }).click();
     const dlg = native.getByRole("dialog", { name: "Сохранённые ключи Google Drive" });

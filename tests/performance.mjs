@@ -1,0 +1,122 @@
+import { chromium } from "playwright";
+import { spawn } from "node:child_process";
+import assert from "node:assert/strict";
+import { cards, fixture } from "../scripts/load-profile.mjs";
+
+const baseline = process.env.HUB_BENCH_ROOT;
+const full = process.argv.includes("--full");
+const n = full ? 10000 : 100;
+const port = 6500 + process.pid % 1000;
+const server = spawn(process.execPath, ["scripts/dev-server.mjs"], {
+  cwd:baseline, env:{...process.env,PORT:String(port)}, stdio:["ignore","pipe","inherit"]
+});
+const results = {};
+const sample = (name, value) => (results[name] ??= []).push(value);
+const home = "#screen-today:not([hidden])";
+const password = "тестовая фраза";
+let browser;
+try {
+  for await (const line of server.stdout) { if (line.toString().includes("http://localhost:")) break; }
+  assert.equal(server.exitCode,null,"Сервер остановлен");
+  browser = await chromium.launch();
+  console.log(browser.version(), n);
+  const page = await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  page.setDefaultTimeout(15000);
+  const start = performance.now();
+  await page.goto("http://localhost:"+port);
+  await page.locator('[data-choose="new"]').waitFor();
+  sample("firstScreen",performance.now()-start);
+  await page.click('[data-choose="new"]');
+  await page.fill("#su-name","Тест");
+  await page.keyboard.press("Enter");
+  await page.fill("#su-p1",password);
+  await page.fill("#su-p2",password);
+  await page.keyboard.press("Enter");
+  await page.check("#su-saved");
+  await page.click('.shell-setup [type="submit"]');
+  await page.click('[data-step="skip"]');
+  await page.waitForSelector(home);
+  // Для Chromium сохраняем малый профиль, увеличивая только массив карточек.
+  const data = [...fixture()];
+  data[0][2] = cards(n);
+  await page.evaluate(async rows => {
+    for (const row of rows) await window.__hubShell.core.set(...row);
+  },data);
+  for(let i=0;i<20;i++) {
+    await page.reload();
+    await page.getByText("Нажмите любую клавишу").waitFor();
+    await page.keyboard.press("Space");
+    await page.locator(".hub-lock__form input").waitFor();
+    const t = performance.now();
+    await page.fill(".hub-lock__form input",password);
+    await page.waitForSelector(home);
+    sample("unlock",performance.now()-t);
+  }
+  await page.evaluate(()=>window.__hubShell.openApp("repetition"));
+  const rep = page.frameLocator('iframe[data-app="repetition"]');
+  await rep.locator("#tab-rep").waitFor();
+  await page.waitForTimeout(600);
+  const metrics = await rep.locator("#tab-base").evaluate(async (btn,n)=>{
+    const $ = sel => document.querySelector(sel);
+    const paint = ()=>new Promise(resolve=>void requestAnimationFrame(()=>void requestAnimationFrame(resolve)));
+    const times = {grid:[],input:[],search:[]};
+    const input = q=>{
+      $("#q").value=q;
+      $("#q").dispatchEvent(new Event("input",{bubbles:true}));
+    };
+    const measure = async (name,action)=>{
+      const t=performance.now(); action(); await paint();
+      times[name].push(performance.now()-t);
+    };
+    let count;
+    for(let i=0;i<20;i++) {
+      $("#tab-rep").click(); await paint();
+      await measure("grid",()=>btn.click());
+      count=document.querySelectorAll(".rgrid [data-card]").length;
+      await measure("input",()=>input("З"));
+      await measure("search",()=>input("Занятие"));
+      input(""); await paint();
+    }
+    const last=String(n-1).padStart(5,"0");
+    input(last); await paint();
+    const found=$("#section-search").textContent.includes(last);
+    input(""); await paint();
+    return {times,count,found};
+  },n,{timeout:180000});
+  Object.assign(results,metrics.times);
+  console.log("cards",metrics.count,metrics.found);
+  assert(metrics.found && metrics.count>0);
+  if (!baseline) {
+    assert(metrics.count<=60);
+    await rep.locator("[data-grid-page]").last().click();
+    const card = rep.locator(".rgrid [data-card]").nth(20);
+    const id = await card.getAttribute("data-card");
+    await card.focus();
+    await card.scrollIntoViewIfNeeded();
+    const scroll = await card.evaluate(()=>window.scrollY);
+    await card.press("Enter");
+    await rep.locator("[data-back]").first().click();
+    assert.equal(await card.evaluate(el=>document.activeElement===el),true);
+    assert.equal(await card.getAttribute("data-card"),id);
+    await card.evaluate(()=>new Promise(r=>void requestAnimationFrame(()=>requestAnimationFrame(r))));
+    assert(Math.abs(await card.evaluate(()=>window.scrollY)-scroll)<3);
+  }
+  await page.evaluate(()=>window.__hubShell.openApp("statistics"));
+  const stats = page.frameLocator('iframe[data-app="statistics"]');
+  await stats.locator(".dashboard-card").first().waitFor();
+  for(let i=0;i<20;i++) {
+    const button = stats.locator('[data-dashboard-action="'+(i%2?"next":"previous")+'"]');
+    const t = performance.now();
+    await button.first().evaluate(b=>b.click());
+    await stats.locator(".dashboard-card").first().waitFor();
+    await stats.locator("body").evaluate(()=>new Promise(r=>void requestAnimationFrame(()=>void requestAnimationFrame(r))));
+    sample("stats",performance.now()-t);
+  }
+} finally {
+  for(const [name,list] of Object.entries(results)) {
+    list.sort((a,b)=>a-b);
+    console.log(name,list.length,Math.round((list[Math.floor((list.length-1)/2)]+list[Math.floor(list.length/2)])/2),Math.round(list[Math.ceil(list.length*.95)-1]));
+  }
+  await browser?.close();
+  server.kill();
+}

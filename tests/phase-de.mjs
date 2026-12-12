@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { zipSync, strToU8 } from "fflate";
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const root = process.env.HUB_BENCH_ROOT || resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const port = 5900 + Math.floor(Math.random() * 400);
 const server = spawn(process.execPath, [join(root, "scripts", "dev-server.mjs")],
   { cwd: root, env: { ...process.env, PORT: String(port) }, stdio: ["ignore", "pipe", "inherit"] });
@@ -149,6 +149,27 @@ try {
     openApp("knowledge", { open: "note", id: note.id }, "app.open");
   }, { pdf: pdfData(32).toString("base64"), xlsx: xlsxData().toString("base64"), largePdf: pdfData(305).toString("base64"),
     noTextPdf: pdfData(1, false).toString("base64") });
+
+  if (process.env.HUB_PDF_STRESS === "1") await test("30 открытий PDF с проверкой освобождения холста", async () => {
+    const cdp = await page.context().newCDPSession(page);
+    const heap = async () => {
+      await cdp.send("HeapProfiler.collectGarbage");
+      return (await cdp.send("Runtime.getHeapUsage")).usedSize;
+    };
+    const open = knowledge.locator('.tree-file[title="Конспект.pdf"]');
+    await open.waitFor();
+    const samples = [await heap()];
+    for (let i=1; i<=30; i++) {
+      await open.click();
+      const canvas = knowledge.locator(".pdf-page canvas");
+      await canvas.first().waitFor();
+      await knowledge.getByRole("button", { name: "Закрыть вкладку «Конспект.pdf»" }).click();
+      await canvas.first().waitFor({state:"detached"});
+      if (i%10===0) samples.push(await heap());
+    }
+    await cdp.detach();
+    console.log("JS heap (байт) после 0, 10, 20, 30 циклов",samples);
+  });
 
   await test("PDF открывается, увеличивается и ищет в текстовом слое", async () => {
     await knowledge.locator('.tree-file[title="Конспект.pdf"]').click();

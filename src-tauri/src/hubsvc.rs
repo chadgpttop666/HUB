@@ -980,15 +980,11 @@ pub async fn sync_rebuild(
                 .state
                 .clone()
                 .ok_or("Состояние синхронизации недоступно")?;
-            let state = if let Some(id) = point {
+            let mut state = if let Some(id) = point {
                 let mut saved = crate::checkpoint::stage(&hub.base, id, &key, &incoming)?;
                 staged.open_with_key(key.clone(), false)?;
                 staged.load_outbox()?;
                 sync::absorb(&staged, &mut saved)?;
-                // После возврата не перезаписываем уже опубликованные номера.
-                if saved.device == previous.device {
-                    saved.seq = saved.seq.max(previous.seq);
-                }
                 saved.key_upload_pending = false;
                 saved
             } else {
@@ -1061,6 +1057,7 @@ pub async fn sync_rebuild(
                     None => staged.remove_quiet("hub", RECOVERY_UPDATE)?,
                 }
             }
+            state.retain_sequences(&previous);
             state.attach(&staged);
             let incoming_sync = txn.join("incoming/sync");
             fs::create_dir_all(incoming_sync.join("outbox")).map_err(|e| e.to_string())?;
@@ -1179,12 +1176,13 @@ fn remote_keys(t: &Target) -> Result<Option<KeyFile>, String> {
         }
         return Err(o.err());
     }
-    serde_json::from_slice(&o.stdout).map(Some).map_err(|e| format!("keys.json на Drive не читается: {e}"))
+    crate::profile::parse(&o.stdout).map(Some).map_err(|e| format!("Файл ключей на Drive не читается. {e}"))
 }
 
 /// Подключить синхронизацию на настроенном хабе. Если на Drive хаба ещё нет — это первое устройство.
 #[tauri::command]
 pub async fn sync_connect(hub: State<'_, Hub>, store: State<'_, Store>, target: Target) -> Result<String, String> {
+    let session = store.session();
     let target = test_target(target);
     let key = store.data_key()?;
     let local = hub.read_keys().ok_or("Хаб ещё не настроен")?;
@@ -1192,7 +1190,7 @@ pub async fn sync_connect(hub: State<'_, Hub>, store: State<'_, Store>, target: 
     let first = match remote_keys(&target)? {
         None => true,
         Some(kf) if kf.id == local.id => false,
-        Some(_) => return Err("На этом Drive уже есть другой хаб. Чтобы работать с ним, переустановите хаб на этом устройстве и выберите «Подключить к существующему».".into()),
+        Some(_) => return Err("На этом Drive уже есть другой хаб. Сохраните местную базу и используйте отдельный чистый профиль. Выберите «Подключить к существующему».".into()),
     };
     // проверка, что crypt работает (и rclone на месте), до сохранения
     let r = Rclone::with_crypt(&target, &key)?;
@@ -1202,6 +1200,9 @@ pub async fn sync_connect(hub: State<'_, Hub>, store: State<'_, Store>, target: 
     }
     {
         let mut rt = hub.rt();
+        if hub.busy.load(Ordering::SeqCst) || store.session() != session {
+            return Err("Сеанс изменился или идёт обмен. Повторите подключение.".into());
+        }
         rt.target = Some(target);
         rt.rclone = Some(r);
         rt.keys_pending = first;

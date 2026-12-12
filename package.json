@@ -1,17 +1,22 @@
 {
   "name": "hub",
   "private": true,
-  "version": "0.9.6",
+  "version": "0.9.7",
   "description": "Личный хаб: оболочка, корзина, приложения в песочницах",
   "type": "module",
   "scripts": {
     "build:ui": "node scripts/build-ui.mjs",
     "dev": "node scripts/dev-server.mjs",
-    "test": "node tests/run.mjs && node tests/phase-de.mjs",
+    "test": "node tests/run.mjs && node tests/phase-de.mjs && node tests/safety.mjs",
+    "bench": "node tests/performance.mjs",
+    "fixture": "node scripts/load-profile.mjs",
+    "lint": "eslint ui/js/pairing.js ui/js/diagnostics.js scripts/load-profile.mjs tests/performance.mjs tests/safety.mjs",
     "tauri": "tauri"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.9.0"
+    "@tauri-apps/cli": "^2.9.0",
+    "eslint": "10.17.0",
+    "playwright": "1.66.0"
   },
   "dependencies": {
     "fflate": "0.8.4",

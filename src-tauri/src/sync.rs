@@ -35,6 +35,9 @@ pub struct State {
     pub device: String,
     /// номер последнего отправленного куска своего журнала
     pub seq: u64,
+    // Сохраняем резерв даже при нескольких переключениях между старыми точками.
+    #[serde(default)]
+    reserved: BTreeMap<String, u64>,
     /// чужие журналы: устройство → последний применённый номер
     pub seen: BTreeMap<String, u64>,
     #[serde(default)]
@@ -151,6 +154,15 @@ impl Revision {
 }
 
 impl State {
+    pub(crate) fn retain_sequences(&mut self, previous: &Self) {
+        for (dev, n) in previous.reserved.iter().chain(previous.seen.iter())
+            .chain(std::iter::once((&previous.device, &previous.seq))) {
+            let last = self.reserved.entry(dev.clone()).or_default();
+            *last = (*last).max(*n);
+        }
+        self.seq = self.seq.max(self.reserved.get(&self.device).copied().unwrap_or(0));
+    }
+
     pub(crate) fn check_against(&self, local: &Self) -> Result<(), String> {
         // Номер резервируется до загрузки. Проверяем известные пакеты и версии, без требования сплошной нумерации.
         let missing = |dev: &String, n: &u64| self.seen.get(dev).copied().unwrap_or(0) < *n
@@ -1061,6 +1073,12 @@ mod tests {
     fn rebuild_checks_confirmed_revisions_not_reserved_numbers() {
         let mut local = State::for_restore("pc");
         local.seq = 10;
+        let mut first_return = State::for_restore("phone");
+        first_return.retain_sequences(&local);
+        let mut second_return = local.clone();
+        second_return.seq = 2;
+        second_return.retain_sequences(&first_return);
+        assert_eq!(second_return.seq, 10);
         let mut cloud = State::for_restore("phone");
         let k = id_of("knowledge", "notes/1");
         local.versions.insert(k.clone(), (2, "pc".into()));
