@@ -173,3 +173,7 @@ body { padding: clamp(var(--space-3), 2vw, var(--space-6)); }
   .dashboard-period { flex-wrap: wrap; }
   .dashboard-card-editor { grid-template-columns: minmax(0, 1fr); }
 }
+/* The drag handle and menu need room beside the card title. */
+@media (max-width: 380px) {
+  .dashboard-grid .dashboard-card[data-kind="number"][data-size="small"] { grid-column: 1 / -1; }
+}

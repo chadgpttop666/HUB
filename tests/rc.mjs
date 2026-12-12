@@ -78,6 +78,11 @@ try {
       await body.evaluate(async el=>{await el.ownerDocument.fonts.ready;});
       for(const width of [320,360,390,1366,1920]) {
         await page.setViewportSize({width,height:width<400?800:900});
+        if (id==="statistics" && width===320) {
+          const card=frame.locator('.dashboard-card[data-kind="number"][data-size="small"]').first();
+          await card.waitFor();
+          assert(await card.evaluate(el=>el.clientWidth>el.parentElement.clientWidth*0.9),"Слишком узкая карточка статистики");
+        }
         await capture(page,theme+"-"+id+"-"+width);
         const overflow=await body.evaluate(el=>el.ownerDocument.documentElement.scrollWidth-el.ownerDocument.documentElement.clientWidth);
         if(overflow>1) report.push({theme,screen:id,width,overflow});

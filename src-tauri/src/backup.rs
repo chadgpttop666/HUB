@@ -339,6 +339,31 @@ mod tests {
     const PASSWORD: &str = "тестовая копия";
 
     #[test]
+    fn failed_archive_write_never_modifies_source() {
+        struct FullDisk(Cursor<Vec<u8>>);
+        impl Seek for FullDisk {
+            fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+                self.0.seek(pos)
+            }
+        }
+        impl Write for FullDisk {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                let left = 96usize.saturating_sub(self.0.position() as usize);
+                if left == 0 {return Err(std::io::ErrorKind::StorageFull.into());}
+                self.0.write(&data[..left.min(data.len())])
+            }
+            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+        }
+        let temp=tempfile::tempdir().unwrap();
+        let db=Store::new(temp.path().join("data"));
+        db.open_with_key(DataKey::random(),true).unwrap();
+        db.set_json("knowledge","notes/1",&json!({"title":"test"})).unwrap();
+        let before=inspect(&db).unwrap().hashes;
+        assert!(write(FullDisk(Cursor::new(vec![])),&db,PASSWORD,|_|{}).is_err());
+        assert_eq!(inspect(&db).unwrap().hashes,before);
+    }
+
+    #[test]
     fn encrypted_roundtrip_preserves_records_and_attachments() {
         let dir = tempfile::tempdir().unwrap();
         let source = Store::new(dir.path().join("source"));
