@@ -156,6 +156,7 @@ await test("копия на Android: несогласованный пароль
     await phone.getByLabel("Я записал ключ и убрал бумагу").check();
     await phone.getByRole("button", { name: "Дальше" }).click();
     await phone.locator('#navbar [data-go="settings"]').click();
+    await phone.locator("#settings-data summary").click();
     await phone.getByRole("button", { name: "Сохранить резервную копию", exact: true }).click();
     const dialog = phone.getByRole("dialog", { name: "Резервная копия Хаба" });
     await dialog.getByLabel("Пароль для архива").fill("пароль архива");
@@ -1035,6 +1036,33 @@ await test("настройки открывают DevTools и проверяют
   } finally { await native.close(); }
 });
 
+await test("«Сегодня» открывается, пока настройки синхронизации ждут ядро", async () => {
+  const box = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    await box.addInitScript(() => {
+      window.__startupCalls = [];
+      window.__TAURI__ = {
+        event: { listen: async () => {} },
+        core: { invoke: async (command, args) => {
+          window.__startupCalls.push([command, args?.ns]);
+          if (command === "hub_status") return { setupDone: true, unlocked: true, platform: "phone" };
+          if (command === "data_dump") return { json: {}, blobs: {} };
+          if (command === "apps_list") return [{ id: "nine-lists", source: "builtin", manifest: { name: "9 списков", accepts: [{ type: "backlog" }] } }];
+          if (command === "sync_status") return new Promise(resolve => { window.__finishSyncStatus = resolve; });
+          if (command === "hub_info") return { version: "0.9.4" };
+        } },
+      };
+    });
+    await box.goto(URL0);
+    await box.waitForSelector("#screen-today:visible", { timeout: 8000 });
+    await box.waitForFunction(() => window.__finishSyncStatus);
+    assert(await box.evaluate(() => !window.__startupCalls.some(([cmd, ns]) => cmd === "data_dump" && ns === "nine-lists")));
+    await box.locator('#navbar [data-go="settings"]').click();
+    await box.locator("#settings:visible").waitFor();
+    await box.evaluate(() => window.__finishSyncStatus({ configured: false, device: "phone-test", folders: [] }));
+  } finally { await box.close(); }
+});
+
 await test("окно 540×360 сохраняет кнопки Windows и обновляет Хаб одним нажатием", async () => {
   const native = await browser.newPage({ viewport: { width: 540, height: 360 } });
   try {
@@ -1181,6 +1209,7 @@ await test("настройки Android видны при скрытых пане
     }));
     await native.locator("#appbar-sync").getByText("Папки").click();
     await native.getByText("Папка недоступна", { exact: true }).waitFor();
+    await native.getByText("Управление синхронизацией", { exact: true }).click();
     await native.getByRole("button", { name: "Заменить базу с Drive" }).click();
     const rebuild = native.getByRole("dialog", { name: "Заменить местную базу?" });
     await rebuild.getByText(/Хаб скачает и проверит/).waitFor();
@@ -2498,6 +2527,46 @@ await test("9 списков: читаемый текст и восстанов�
     const sectionText = await readFile(await sectionDownload.path(), "utf8");
     assert(sectionText.includes("Разобрать идеи") && !sectionText.includes("Запись без подраздела"));
 
+    await app.getByRole("button", { name: "Обмен с ИИ" }).click();
+    const [jsonDownload] = await Promise.all([
+      origin.waitForEvent("download"), app.getByRole("button", { name: "Выгрузить JSON" }).click(),
+    ]);
+    const file = JSON.parse(await readFile(await jsonDownload.path(), "utf8"));
+    eq(file.scope, { list: "someday", section: "soon" });
+    eq(file.items.map(row => row.id), ["someday-test"]);
+    assert(!JSON.stringify(file).includes("Черновик.txt"), "JSON не содержит вложений");
+    file.items[0].text = "Разобрать идеи и сравнить варианты";
+    file.items.push({ id: null, text: "Новая запись", sectionId: null });
+    await app.locator("#exchange-input").fill(JSON.stringify(file));
+    await app.locator("#exchange-review").click();
+    await app.getByText("Переименовать — 1, добавить — 1, в мусор — 0.").waitFor();
+    await app.locator("#exchange-apply").click();
+    await app.getByRole("button", { name: "Разобрать идеи и сравнить варианты" }).waitFor();
+    await app.getByRole("button", { name: "Новая запись", exact: true }).waitFor();
+    const data = await origin.evaluate(async () => (await window.__hubShell.core.dump("nine-lists", "records")).json);
+    eq(data["records/someday-test"].attachments[0].name, "Черновик.txt");
+    eq(data["records/unassigned-test"].text, "Запись без подраздела");
+    eq(Object.values(data).find(row => row.text === "Новая запись").sectionId, "soon");
+
+    await app.getByRole("button", { name: "Обмен с ИИ" }).click();
+    await app.locator("#exchange-input").fill(JSON.stringify(file));
+    await app.locator("#exchange-review").click();
+    await app.getByText("Выгрузите свежий JSON", { exact: false }).waitFor();
+    assert(await app.locator("#exchange-apply").isHidden());
+    const [nextJson] = await Promise.all([
+      origin.waitForEvent("download"), app.getByRole("button", { name: "Выгрузить JSON" }).click(),
+    ]);
+    const next = JSON.parse(await readFile(await nextJson.path(), "utf8"));
+    next.items = next.items.filter(row => row.id === "someday-test");
+    await app.locator("#exchange-file").setInputFiles({ name: nextJson.suggestedFilename(),
+      mimeType: "application/json", buffer: Buffer.from(JSON.stringify(next)) });
+    await app.getByText("Переименовать — 0, добавить — 0, в мусор — 1.").waitFor();
+    await origin.screenshot({ path: join(out, "list-ai-preview.png") });
+    await app.locator("#exchange-apply").click();
+    await app.getByRole("button", { name: "Новая запись", exact: true }).waitFor({ state: "hidden" });
+    assert(await origin.evaluate(async () => Object.values((await window.__hubShell.core.dump("nine-lists", "records")).json)
+      .find(row => row.text === "Новая запись").trashedAt));
+
     await app.getByRole("button", { name: /Сделано/ }).click();
     const december = app.locator('[data-month="2026-12"]'), november = app.locator('[data-month="2026-11"]');
     await december.waitFor();
@@ -2517,10 +2586,10 @@ await test("9 списков: читаемый текст и восстанов�
     await setup(restored);
     await restored.evaluate(() => window.__hubShell.openApp("nine-lists"));
     const target = frame(restored);
-    await menu(target, "Импортировать TXT, Markdown или копию");
+    await menu(target, "Добавить из TXT, Markdown или копии");
     await target.locator("#list-archive").setInputFiles(backup);
     await target.locator('[data-month="2026-12"]').waitFor();
-    await menu(target, "Импортировать TXT, Markdown или копию");
+    await menu(target, "Добавить из TXT, Markdown или копии");
     await target.locator("#list-archive").setInputFiles(backup);
     await target.getByText("Записи из файла уже есть в Хабе", { exact: true }).waitFor();
     eq(await restored.evaluate(async () => Object.keys((await window.__hubShell.core.dump("nine-lists", "records")).json).length), 2);
@@ -2532,12 +2601,14 @@ await test("9 списков: читаемый текст и восстанов�
     eq(attachment, "archive test");
     await target.locator('[data-month="2026-11"]').waitFor();
     await target.getByRole("button", { name: /Когда-нибудь потом/ }).click();
-    await menu(target, "Импортировать TXT, Markdown или копию");
+    await menu(target, "Добавить из TXT, Markdown или копии");
     await target.locator("#list-archive").setInputFiles({ name: textDownload.suggestedFilename(), mimeType: "text/plain", buffer: bytes });
     await target.getByRole("button", { name: "Запись без подраздела", exact: true }).waitFor();
     await target.getByRole("button", { name: /Разобрать идеи/ }).waitFor();
-    await target.getByRole("button", { name: "Ручной порядок" }).click();
-    eq(await target.getByRole("button", { name: "Ручной порядок" }).getAttribute("aria-pressed"), "true");
+    await target.getByRole("button", { name: "Сортировка" }).click();
+    await target.getByRole("button", { name: "Вручную", exact: true }).click();
+    await target.getByRole("button", { name: "Сортировка" }).click();
+    assert(await target.getByRole("button", { name: "Вручную", exact: true }).getAttribute("aria-pressed") === "true");
 
   } finally { await Promise.all([origin.close(), restored.close()]); }
 });

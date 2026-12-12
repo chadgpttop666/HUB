@@ -1,6 +1,7 @@
 package local.hub.mobile
 
 import android.app.Activity
+import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
@@ -22,6 +23,7 @@ class UpdateFileProvider : FileProvider()
 @InvokeArg
 class UpdateInstallArgs {
     lateinit var filename: String
+    lateinit var stage: String
 }
 
 @TauriPlugin
@@ -52,25 +54,7 @@ class UpdateInstaller(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
-    fun install(invoke: Invoke) {
-        val filename = invoke.parseArgs(UpdateInstallArgs::class.java).filename
-        if (!Regex("^Hub-[0-9]+\\.[0-9]+\\.[0-9]+-android-arm64\\.apk$").matches(filename)) {
-            invoke.reject("Неожиданное имя APK")
-            return
-        }
-        val apk = File(activity.cacheDir, "hub-updates/$filename")
-        if (!apk.isFile) {
-            invoke.reject("Скачанный APK не найден")
-            return
-        }
-
-        try {
-            validate(apk)
-        } catch (e: Exception) {
-            invoke.reject(e.message ?: "Не удалось проверить APK")
-            return
-        }
-
+    fun requestPermission(invoke: Invoke) {
         activity.runOnUiThread {
             try {
                 val permission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
@@ -78,17 +62,42 @@ class UpdateInstaller(private val activity: Activity) : Plugin(activity) {
                 if (permission) {
                     val packageUri = Uri.parse("package:" + activity.packageName)
                     activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, packageUri))
-                } else {
-                    val uri = FileProvider.getUriForFile(activity, activity.packageName + ".update-files", apk)
-                    activity.startActivity(Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, "application/vnd.android.package-archive")
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    })
                 }
                 invoke.resolve(JSObject().put("permission", permission))
             } catch (e: Exception) {
-                invoke.reject(e.message ?: "Не удалось открыть установщик Android")
+                invoke.reject(e.message ?: "Не удалось открыть разрешения Android")
             }
+        }
+    }
+
+    @Command
+    fun install(invoke: Invoke) {
+        val args = invoke.parseArgs(UpdateInstallArgs::class.java)
+        if (!Regex("""Hub-[0-9]+\.[0-9]+\.[0-9]+-android-arm64\.apk""").matches(args.filename) ||
+            !Regex("apk-[a-zA-Z0-9]{16}").matches(args.stage)) {
+            invoke.reject("Неожиданный путь к APK")
+            return
+        }
+        try {
+            val root = File(activity.cacheDir, "hub-updates").canonicalFile
+            val apk = File(root, "${args.stage}/${args.filename}")
+            require(apk.canonicalFile == apk && apk.isFile) { "Скачанный APK не найден" }
+            validate(apk)
+            activity.runOnUiThread {
+                try {
+                    val uri = FileProvider.getUriForFile(activity, activity.packageName + ".update-files", apk)
+                    activity.startActivity(Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "application/vnd.android.package-archive")
+                        clipData = ClipData.newRawUri("Обновление Хаба", uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    })
+                    invoke.resolve(JSObject())
+                } catch (e: Exception) {
+                    invoke.reject(e.message ?: "Не удалось открыть установщик Android")
+                }
+            }
+        } catch (e: Exception) {
+            invoke.reject(e.message ?: "Не удалось проверить APK")
         }
     }
 }

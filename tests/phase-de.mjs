@@ -273,7 +273,7 @@ try {
       return book.id;
     }, pdfData().toString("base64"));
     await open("books", { open: "book", id: bookId });
-    await books.getByRole("button", { name: "Цитаты", exact: true }).click();
+    await books.getByRole("button", { name: "Файлы и цитаты", exact: true }).click();
     await books.getByRole("button", { name: /Читать · Конспект для книги/ }).click();
     const reader = books.getByRole("region", { name: "Просмотр PDF" });
     await reader.getByText("Страница 1 из 1").waitFor();

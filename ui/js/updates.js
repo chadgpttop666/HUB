@@ -8,21 +8,12 @@ let failed = false;
 
 function refresh() {
   if (!panel?.isConnected) return;
-  const check = panel.querySelector("[data-update=check]");
-  const install = panel.querySelector("[data-update=install]");
+  const button = panel.querySelector("[data-update]");
   const status = panel.querySelector("[role=status]");
-  if (check) check.disabled = busy;
-  if (install) {
-    install.disabled = busy;
-    install.hidden = !available;
-    install.textContent = available ? `Установить ${available.version}` : "";
-  }
-  const apply = panel.querySelector("[data-update=apply]");
-  if (apply) {
-    apply.disabled = busy;
-    if (busy) apply.setAttribute("aria-busy", "true");
-    else apply.removeAttribute("aria-busy");
-  }
+  const windows = button.dataset.update === "windows";
+  button.disabled = busy;
+  button.textContent = windows ? "Обновить Хаб" : available ? `Установить ${available.version}` : "Проверить обновления";
+  button.toggleAttribute("aria-busy", busy);
   status.textContent = message;
   status.classList.toggle("hub-hint--error", failed);
 }
@@ -32,20 +23,26 @@ export function renderUpdates(el, currentVersion, mode) {
   panel = el;
   panel.hidden = false;
   panel.innerHTML = `<h2 class="hub-section-title">Обновления Хаба</h2>
-    <p class="hub-muted">Установленная версия <span data-current-version></span>. Новые версии скачиваются из GitHub Releases.</p>
+    <p class="hub-muted">Установленная версия <span data-current-version></span>.</p>
     <div class="hub-btn-row">
-      ${windows ? '<button class="hub-btn hub-btn--primary" type="button" data-update="apply">Обновить Хаб</button>' : `
-        <button class="hub-btn" type="button" data-update="check">Проверить обновления</button>
-        <button class="hub-btn hub-btn--primary" type="button" data-update="install" hidden></button>`}
+      <button class="hub-btn hub-btn--primary" type="button" data-update="${windows ? "windows" : "android"}"></button>
     </div>
-    <p class="hub-hint" role="status"></p>`;
+    <p class="hub-hint" role="status"></p>
+    <details class="shell-guide">
+      <summary>Ручная установка</summary>
+      <button class="hub-btn" type="button" data-update-releases>Открыть выпуски на GitHub</button>
+    </details>`;
   panel.querySelector("[data-current-version]").textContent = currentVersion;
   panel.addEventListener("click", async e => {
+    if (e.target.closest("[data-update-releases]")) {
+      try { await core.openUrl("https://github.com/chadgpttop666/HUB/releases"); }
+      catch (error) { message = String(error.message || error); failed = true; refresh(); }
+      return;
+    }
     const button = e.target.closest("[data-update]");
     if (!button || busy) return;
-    const apply = button.dataset.update === "apply";
-    const checking = apply || button.dataset.update === "check";
-    if (!checking && !available) return;
+    const apply = button.dataset.update === "windows";
+    const checking = apply || !available;
     busy = true;
     failed = false;
     if (checking) available = null;

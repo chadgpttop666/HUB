@@ -37,7 +37,7 @@
           <button class="hub-btn hub-btn--sm hub-btn--icon" data-mode="overview" type="button" aria-label="Обзор" title="Обзор" aria-pressed="false"><i data-icon="layout-grid"></i></button>
         </div>
         <button class="hub-btn hub-btn--primary hub-btn--sm" id="add" type="button" data-action="add"><i data-icon="plus"></i>Добавить</button>
-        <button class="hub-btn hub-btn--sm hub-btn--quiet" id="import-list" type="button" data-action="import-list"><i data-icon="upload"></i>Импорт</button>
+        <button class="hub-btn hub-btn--sm hub-btn--quiet" id="list-exchange" type="button" data-action="list-exchange"><i data-icon="file-text"></i>Обмен с ИИ</button>
         <button class="hub-btn hub-btn--quiet hub-btn--sm hub-btn--icon" id="list-menu" type="button" data-menu="list" aria-label="Действия списка" aria-expanded="false"><i data-icon="ellipsis"></i></button>
       </div>
     </header>
@@ -104,7 +104,6 @@
           <h3 id="content-title" tabindex="-1"></h3>
           <div class="lists-controls">
             <button class="hub-btn hub-btn--sm hub-btn--quiet" id="distribute" type="button" data-action="select-records" hidden>Распределить записи</button>
-            <button class="hub-btn hub-btn--sm" id="manual-order" type="button" data-action="manual-order" aria-pressed="false"><i data-icon="ellipsis-vertical"></i>Ручной порядок</button>
             <button class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" id="sort" type="button" data-menu="sort" aria-label="Сортировка" title="Сортировка" aria-expanded="false"><i data-icon="sliders-horizontal"></i></button>
             <button class="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon" id="content-menu" type="button" data-menu="section" aria-label="Действия подраздела" aria-expanded="false"><i data-icon="ellipsis"></i></button>
           </div>
@@ -123,6 +122,27 @@
 </main>
 <input id="list-archive" type="file" accept=".hub-list,.txt,.md,.markdown,text/plain,text/markdown,application/octet-stream" hidden aria-label="Файл списка Хаба">
 <div class="hub-menu lists-popover" id="menu" hidden></div>
+<dialog class="hub-dialog lists-dialog" id="exchange" aria-labelledby="exchange-title">
+  <h2 class="hub-dialog__title" id="exchange-title">Обмен с ИИ</h2>
+  <p class="hub-muted" id="exchange-scope"></p>
+  <p>Выгрузите JSON, передайте его нейросети вместе с задачей и загрузите получившийся файл или вставьте ответ. Хаб покажет изменения перед применением.</p>
+  <div class="hub-dialog__actions">
+    <button class="hub-btn hub-btn--sm" type="button" id="exchange-export"><i data-icon="download"></i>Выгрузить JSON</button>
+    <button class="hub-btn hub-btn--sm" type="button" id="exchange-pick"><i data-icon="upload"></i>Загрузить JSON</button>
+  </div>
+  <input id="exchange-file" type="file" accept=".json,application/json" hidden aria-label="JSON для обмена с ИИ">
+  <label class="hub-field" id="exchange-input-field"><span class="hub-label">Или вставьте JSON</span><textarea class="hub-input hub-textarea" id="exchange-input" rows="3" spellcheck="false"></textarea></label>
+  <div id="exchange-preview" hidden>
+    <p id="exchange-summary" role="status"></p>
+    <ul class="lists-exchange-changes" id="exchange-changes"></ul>
+  </div>
+  <p class="hub-hint hub-hint--error" id="exchange-error" role="alert" hidden></p>
+  <div class="hub-dialog__actions">
+    <button class="hub-btn hub-btn--quiet" type="button" data-close="exchange">Закрыть</button>
+    <button class="hub-btn" type="button" id="exchange-review">Проверить изменения</button>
+    <button class="hub-btn hub-btn--primary" type="button" id="exchange-apply" hidden>Применить изменения</button>
+  </div>
+</dialog>
 <dialog class="hub-dialog lists-dialog" id="editor" aria-labelledby="editor-title">
   <form id="edit-form">
     <h2 class="hub-dialog__title" id="editor-title">Новая запись</h2>

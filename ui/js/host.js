@@ -79,10 +79,16 @@ export class AppHost {
   name(id) { const a = this.apps.get(id); return a ? a.manifest.name || id : id; }
 
   startBackgroundApps() {
-    for (const app of this.list()) {
-      if (["knowledge", "chronos"].includes(app.id) && app.source === "builtin") continue;
-      if (app.manifest.card || app.manifest.accepts?.length) this.ensure(app.id);
-    }
+    clearTimeout(this.backgroundTimer);
+    const apps = this.list().filter(app => app.manifest.card &&
+      !(app.source === "builtin" && ["knowledge", "chronos"].includes(app.id)));
+    const next = () => {
+      const app = apps.shift();
+      if (!app) return;
+      if (this.apps.get(app.id) === app && !this.frames.has(app.id)) this.ensure(app.id);
+      if (apps.length) this.backgroundTimer = setTimeout(next, 400);
+    };
+    if (apps.length) this.backgroundTimer = setTimeout(next, 250);
   }
 
   /* все «куда перенести» из манифестов: [{ appId, type, label, name, icon }] */
@@ -134,14 +140,12 @@ export class AppHost {
     const ticket = nativeFrames ? randomToken() : null;
     const appBase = ticket ? `${base}_frames/${ticket}/` : `${base}${encodeURIComponent(id)}/`;
     const entry = app.manifest.entry || "index.html";
-    const html = ticket ? await core.appEntry(id, entry) : await fetch(appBase + entry).then(response => {
+    const entryHtml = ticket ? core.appEntry(id, entry) : fetch(appBase + entry).then(response => {
       if (!response.ok) throw new Error(`нет файла ${entry} (${response.status})`);
       return response.text();
     });
     const current = () => this.frames.get(id) === f && f.load === load;
-    if (!current()) return;
-    await f.queue;
-    const dump = await core.dump(id);
+    const [html, dump] = await Promise.all([entryHtml, f.queue.then(() => current() ? core.dump(id) : null)]);
     if (!current()) return;
     const session = f.session = randomToken();
     f.basis = new Map(Object.entries(dump.basis || {}));
@@ -207,6 +211,8 @@ export class AppHost {
 
   /* замок: страницы приложений держат расшифрованные данные в памяти — убрать их целиком */
   reset() {
+    clearTimeout(this.backgroundTimer);
+    clearTimeout(this.chronosWidgetTimer);
     for (const id of this.frames.keys()) this.remove(id);
     clearTimeout(this.knowledgeDeliveries.deliveryTimer);
     this.knowledgeDeliveries = { sent: new Set() };
@@ -283,7 +289,17 @@ export class AppHost {
     if (this.active === "nine-lists" && this.apps.get("nine-lists")?.source === "builtin") this.post("nine-lists", "inbox.project-step-changed");
   }
 
+  refreshPhoneChronos() {
+    if (document.documentElement.dataset.platform !== "phone" ||
+        this.apps.get("chronos")?.source !== "builtin" || !core.chronosWidgetRefresh) return;
+    clearTimeout(this.chronosWidgetTimer);
+    this.chronosWidgetTimer = setTimeout(() => {
+      void core.chronosWidgetRefresh().catch(error => console.warn("Виджет Хроноса не обновился", error));
+    }, 120);
+  }
+
   activityChanged(keys) {
+    if (!keys?.length || keys.some(key => key.startsWith("records/r-") || key === "settings/pinned")) this.refreshPhoneChronos();
     if (keys?.length && !keys.some(key => key.startsWith("records/r-") || key.startsWith(window.HubActivityColors.prefix))) return;
     this.onPlanChange?.();
     void this.refreshChronosCard();

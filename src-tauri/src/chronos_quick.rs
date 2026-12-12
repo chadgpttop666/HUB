@@ -1,16 +1,24 @@
 //! Проекция таймера и очередь отдельного окна для работы при запертом Хабе.
 use std::collections::BTreeMap;
+#[cfg(desktop)]
 use std::fs;
+#[cfg(desktop)]
 use std::path::{Path, PathBuf};
+#[cfg(desktop)]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(desktop)]
 use std::sync::Mutex;
 
+#[cfg(desktop)]
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+#[cfg(desktop)]
 use tauri::{Emitter, Manager, State, WebviewWindow};
 
-use crate::store::{now_ms, write_atomic, Store};
+use crate::store::{now_ms, Store};
+#[cfg(desktop)]
+use crate::store::write_atomic;
 use crate::sync::Clock;
 
 const APP: &str = "chronos";
@@ -83,6 +91,7 @@ struct Local {
     pending: BTreeMap<String, Edit>,
 }
 
+#[cfg(desktop)]
 pub struct ChronosQuick {
     file: PathBuf,
     state: Mutex<Option<Local>>,
@@ -109,6 +118,7 @@ fn name(value: String) -> Result<String, String> {
     Ok(value.into())
 }
 
+#[cfg(desktop)]
 fn new_id() -> String {
     let mut random = [0; 16];
     rand::rngs::OsRng.fill_bytes(&mut random);
@@ -204,6 +214,7 @@ fn projection(store: &Store) -> Result<Local, String> {
     })
 }
 
+#[cfg(desktop)]
 impl ChronosQuick {
     pub fn new(base: &Path) -> Self {
         Self {
@@ -302,6 +313,7 @@ impl ChronosQuick {
     }
 }
 
+#[cfg(desktop)]
 #[derive(Deserialize)]
 #[serde(
     tag = "type",
@@ -341,7 +353,12 @@ impl Local {
         true
     }
 
+    #[cfg(desktop)]
     fn begin(&mut self, value: String, resume: Option<Timer>, now: u64) -> bool {
+        self.begin_with_id(new_id(), value, resume, now)
+    }
+
+    fn begin_with_id(&mut self, id: String, value: String, resume: Option<Timer>, now: u64) -> bool {
         if self
             .view
             .active
@@ -367,7 +384,7 @@ impl Local {
             None => (None, 0, 0, None, None),
         };
         let record = Record {
-            id: new_id(),
+            id,
             name: value,
             started_at: now.max(earliest_start),
             ended_at: None,
@@ -386,6 +403,7 @@ impl Local {
         true
     }
 
+    #[cfg(desktop)]
     fn apply(&mut self, action: Action, now: u64) -> Result<bool, String> {
         match action {
             Action::Start { name: value } => {
@@ -502,11 +520,12 @@ pub(crate) fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(all(desktop, not(windows)))]
 fn protect(bytes: &[u8], _: bool) -> Result<Vec<u8>, String> {
     Ok(bytes.to_vec())
 }
 
+#[cfg(desktop)]
 fn popup(window: &WebviewWindow) -> Result<(), String> {
     if window.label() == crate::desktop::CHRONOS_POPUP {
         Ok(())
@@ -515,6 +534,7 @@ fn popup(window: &WebviewWindow) -> Result<(), String> {
     }
 }
 
+#[cfg(desktop)]
 fn quick_access(window: &WebviewWindow, store: &Store) -> Result<(), String> {
     popup(window)?;
     if !store.is_open() && !window.state::<crate::desktop::Desktop>().chronos_when_locked() {
@@ -523,6 +543,7 @@ fn quick_access(window: &WebviewWindow, store: &Store) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn chronos_quick_view(
     window: WebviewWindow,
@@ -533,6 +554,7 @@ pub async fn chronos_quick_view(
     quick.view(&store)
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn chronos_quick_action(
     window: WebviewWindow,
@@ -552,7 +574,68 @@ pub async fn chronos_quick_action(
     Ok(view)
 }
 
-#[cfg(test)]
+#[cfg(any(target_os = "android", test))]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WidgetAction {
+    pub id: String,
+    kind: String,
+    at: u64,
+    expected: Option<String>,
+    resume_id: Option<String>,
+    name: Option<String>,
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn apply_widget_actions(store: &Store, actions: &[WidgetAction], session: u64) -> Result<(QuickView, Vec<String>), String> {
+    let mut local = projection(store)?;
+    let mut changed = Vec::new();
+    for action in actions {
+        if store.session() != session { return Err("Сеанс Хаба завершён".into()); }
+        if !valid_id(&action.id) || action.at == 0 || action.at > 32_503_680_000_000 {
+            return Err("Не удалось прочитать действие виджета".into());
+        }
+        let matches = local.view.active.as_ref().map(|timer| &timer.record.id) == action.expected.as_ref();
+        match action.kind.as_str() {
+            "stop" => {
+                // A stale widget must never stop a different timer.
+                if matches { local.finish(action.at); }
+            }
+            "start" => {
+                let key = record_key(&action.id);
+                if store.get_json(APP, &key)?.is_some() { continue; }
+                let title = name(action.name.clone().unwrap_or_default())?;
+                if !matches { local.view.active = None; }
+                let resume = local.view.latest.clone().filter(|timer| {
+                    action.resume_id.as_ref() == Some(&timer.record.id) && can_resume(timer, action.at)
+                });
+                local.begin_with_id(action.id.clone(), title, resume, action.at);
+            }
+            _ => return Err("Неизвестное действие виджета".into()),
+        }
+        for (key, edit) in std::mem::take(&mut local.pending) {
+            let value = match store.get_json(APP, &key)? {
+                Some(mut existing) if existing["endedAt"].is_null() && !edit.value["endedAt"].is_null() => {
+                    // Preserve fields owned by the full app when a quick action stops a timer.
+                    existing["endedAt"] = edit.value["endedAt"].clone();
+                    existing["timer"] = json!(true);
+                    existing
+                }
+                Some(_) => continue,
+                None => edit.value,
+            };
+            if store.session() != session { return Err("Сеанс Хаба завершён".into()); }
+            if let Some(clock) = store.set_json_from(APP, &key, &value, Some(edit.basis))? {
+                local.basis.insert(key.clone(), clock);
+            }
+            changed.push(key);
+        }
+    }
+    let view = if changed.is_empty() && actions.is_empty() { local.view } else { projection(store)?.view };
+    Ok((view, changed))
+}
+
+#[cfg(all(desktop, test))]
 mod tests {
     use super::*;
     use crate::crypto::DataKey;
@@ -678,5 +761,40 @@ mod tests {
         assert_eq!(active.id, second.id);
         assert_eq!(active.started_at, 1_000);
         assert_eq!(active.opened_at, Some(3_000));
+    }
+}
+
+#[cfg(test)]
+mod widget_tests {
+    use super::*;
+    use crate::crypto::DataKey;
+
+    #[test]
+    fn offline_widget_actions_preserve_timer_history_and_ignore_stale_stops() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().into());
+        store.set_key(Some(DataKey::random()));
+        let t = now_ms() - 12_000;
+        store.set_json(APP, &record_key("reading"), &json!({
+            "id": "reading", "name": "Чтение", "startedAt": t, "openedAt": t,
+            "endedAt": null, "timer": true, "custom": "keep"
+        })).unwrap();
+        let actions: Vec<WidgetAction> = serde_json::from_value(json!([
+            { "id": "stop-offline", "kind": "stop", "at": t + 2000, "expected": "reading" },
+            { "id": "resume-offline", "kind": "start", "at": t + 6000, "name": "Чтение", "resumeId": "reading" },
+            { "id": "stale-stop", "kind": "stop", "at": t + 7000, "expected": "reading" }
+        ])).unwrap();
+        let (view, changed) = apply_widget_actions(&store, &actions, store.session()).unwrap();
+        assert_eq!(changed.len(), 2);
+        let active = view.active.unwrap();
+        assert_eq!(active.record.id, "resume-offline");
+        assert_eq!(active.record.series_id.as_deref(), Some("reading"));
+        assert_eq!(active.preceding_ms, 2000);
+        let original = store.get_json(APP, &record_key("reading")).unwrap().unwrap();
+        assert_eq!(original["endedAt"], t + 2000);
+        assert_eq!(original["custom"], "keep");
+        let (replayed, changed) = apply_widget_actions(&store, &actions, store.session()).unwrap();
+        assert!(changed.is_empty());
+        assert_eq!(replayed.active.unwrap().record.id, "resume-offline");
     }
 }

@@ -3,7 +3,7 @@
 
 mod backup;
 mod branding;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 mod chronos_quick;
 pub mod crypto;
 #[cfg(desktop)]
@@ -42,17 +42,21 @@ struct Paths {
 /* ───────── данные ───────── */
 
 #[tauri::command]
-async fn data_dump(store: State<'_, Store>, ns: String, prefix: Option<String>) -> Result<Dump, String> {
-    match prefix {
-        Some(prefix) => store.dump_prefix(&ns, &prefix),
-        None => store.dump(&ns),
-    }
+async fn data_dump(app: AppHandle, ns: String, prefix: Option<String>) -> Result<Dump, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<Store>();
+        match prefix {
+            Some(prefix) => store.dump_prefix(&ns, &prefix),
+            None => store.dump(&ns),
+        }
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-async fn data_dump_keys(store: State<'_, Store>, ns: String, keys: Vec<String>) -> Result<Dump, String> {
+async fn data_dump_keys(app: AppHandle, ns: String, keys: Vec<String>) -> Result<Dump, String> {
     if keys.len() > 256 { return Err("Слишком много ключей в одном запросе".into()); }
-    store.dump_keys(&ns, &keys)
+    tauri::async_runtime::spawn_blocking(move || app.state::<Store>().dump_keys(&ns, &keys))
+        .await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -795,6 +799,8 @@ pub fn run() {
             system_bars::request_microphone,
             #[cfg(target_os = "android")]
             system_bars::share_book_image,
+            #[cfg(target_os = "android")]
+            chronos_widget::chronos_widget_refresh,
             #[cfg(target_os = "android")]
             chronos_widget::chronos_widget_set,
             #[cfg(target_os = "android")]

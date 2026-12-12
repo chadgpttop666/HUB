@@ -12,6 +12,10 @@ import androidx.core.view.WindowInsetsCompat
 class HubActivity : TauriActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (openLegacyChronos(intent)) {
+            finish()
+            return
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         @Suppress("DEPRECATION")
         window.statusBarColor = Color.TRANSPARENT
@@ -37,8 +41,17 @@ class HubActivity : TauriActivity() {
     }
 
     override fun onNewIntent(intent: Intent) {
-        if (intent.action == OPEN_CHRONOS_WIDGET || intent.action == OPEN_INBOX_WIDGET) setIntent(intent)
+        if (intent.action == OPEN_INBOX_WIDGET) setIntent(intent)
         super.onNewIntent(intent)
+        openLegacyChronos(intent)
+    }
+
+    private fun openLegacyChronos(intent: Intent): Boolean {
+        if (intent.action != OPEN_CHRONOS_WIDGET) return false
+        intent.action = null
+        ChronosWidget.refresh(this)
+        startActivity(ChronosWidget.quickIntent(this))
+        return true
     }
 
     fun setBarColor(color: Int) {

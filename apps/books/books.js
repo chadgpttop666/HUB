@@ -24,7 +24,7 @@ const dateNow = () => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 const readings = new Map(), materials = new Map();
-const tabs = { evaluation: "Оценивание", review: "Рецензия", quotes: "Цитаты", info: "Информация" };
+const tabs = { evaluation: "Оценивание", review: "Рецензия", quotes: "Файлы и цитаты", info: "Информация" };
 
 function updateKey(key, value) {
   const id = key.slice(key.indexOf("/") + 1);
@@ -128,7 +128,7 @@ function detail() {
   if (!book) return;
   const overall = normalizeEvaluation(read("evaluation", book.id)).overallScore;
   $("book-detail").innerHTML = `<div class="book-title">${button("← Библиотека", "back")}<div class="hub-btn-row">
-    ${button("Файлы для чтения", "reading-files")}${button("Изменить книгу", "edit")}${button("Поделиться", "share")}</div></div>
+    ${button("Изменить книгу", "edit")}${button("Поделиться", "share")}</div></div>
     <div class="book-detail-top">${coverHtml(book)}<div class="book-detail-copy"><h2 class="hub-section-title">${esc(book.title)}</h2>
     <p class="book-meta">${esc([book.author, book.year, bookStatuses[book.status], overall == null ? "" : overall + " / 10"].filter(Boolean).join(" · "))}</p></div></div>
     <nav class="hub-segmented book-tabs" aria-label="Раздел книги">${Object.entries(tabs).map(([id,name]) =>
@@ -276,7 +276,6 @@ async function storeMaterial(item) {
 async function action(element) {
   const { bookAction: action, item, file } = element.dataset;
   const book = rows.get(active);
-  if (action === "reading-files" && book) { tab = "quotes"; render(); return; }
   if (action === "close") { if (!writing) formDialog.close(); return; }
   if (action === "back") { active = ""; render(); return; }
   if (action === "edit" && book) { bookForm(book); return; }

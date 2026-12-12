@@ -17,6 +17,7 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import org.json.JSONArray
 
 internal const val OPEN_CHRONOS_WIDGET = "local.hub.mobile.OPEN_CHRONOS_WIDGET"
 
@@ -36,8 +37,33 @@ class ChronosWidgetPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun setTimer(invoke: Invoke) {
         val timer = invoke.parseArgs(WidgetTimerArgs::class.java).timer
-        ChronosWidget.store(activity, timer)
-        invoke.resolve()
+        try {
+            QuickChronos.legacyTicker(activity, timer)
+            invoke.resolve()
+        } catch (e: Exception) {
+            invoke.reject(e.message ?: "Не удалось обновить виджет")
+        }
+    }
+
+    @Command
+    fun readQuick(invoke: Invoke) {
+        try {
+            invoke.resolve(JSObject().put("enabled", QuickChronos.enabled(activity))
+                .put("actions", QuickChronos.queue(activity)))
+        } catch (e: Exception) {
+            invoke.reject(e.message ?: "Не удалось прочитать действия виджета")
+        }
+    }
+
+    @Command
+    fun publishQuick(invoke: Invoke) {
+        try {
+            val args = invoke.getArgs()
+            QuickChronos.publish(activity, args.getJSONObject("view"), args.optJSONArray("ack") ?: JSONArray())
+            invoke.resolve()
+        } catch (e: Exception) {
+            invoke.reject(e.message ?: "Не удалось сохранить данные виджета")
+        }
     }
 
     @Command
@@ -91,7 +117,10 @@ class ChronosWidget : AppWidgetProvider() {
             refresh(context)
         }
 
-        private fun refresh(context: Context) {
+        internal fun quickIntent(context: Context) = Intent(context, ChronosQuickActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+
+        internal fun refresh(context: Context) {
             val manager = AppWidgetManager.getInstance(context)
             update(context, manager, manager.getAppWidgetIds(ComponentName(context, ChronosWidget::class.java)))
         }
@@ -103,9 +132,7 @@ class ChronosWidget : AppWidgetProvider() {
             val running = started > 0
             val elapsed = if (running) prefs.getLong("preceding", 0) +
                 (System.currentTimeMillis() - started).coerceAtLeast(0) else 0
-            val intent = Intent(context, HubActivity::class.java).setAction(OPEN_CHRONOS_WIDGET)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            val open = PendingIntent.getActivity(context, 528, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val open = PendingIntent.getActivity(context, 528, quickIntent(context), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val view = RemoteViews(context.packageName, R.layout.hub_chronos_widget)
             view.setTextViewText(R.id.hub_widget_status,
                 context.getText(if (running) R.string.hub_widget_running else R.string.hub_widget_idle))

@@ -16,8 +16,13 @@ pub fn open(path: &Path, directory: bool) -> io::Result<File> {
 
 #[cfg(unix)]
 fn open_path(path: &Path, directory: bool) -> io::Result<File> {
+    let parent = File::open(if path.is_absolute() { "/" } else { "." })?;
+    open_below(parent, path, directory)
+}
+
+#[cfg(unix)]
+fn open_below(mut parent: File, path: &Path, directory: bool) -> io::Result<File> {
     use rustix::fs::{openat, Mode, OFlags};
-    let mut parent = File::open(if path.is_absolute() { "/" } else { "." })?;
     let mut parts = path.components().filter(|c| !matches!(c, Component::RootDir | Component::CurDir)).peekable();
     while let Some(part) = parts.next() {
         let Component::Normal(name) = part else { return Err(invalid()); };
@@ -68,4 +73,16 @@ pub fn bounded_read(mut reader: impl io::Read, budget: u64) -> Result<Vec<u8>, S
     reader.by_ref().take(budget + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     if bytes.len() as u64 > budget { return Err("Превышен допустимый размер данных".into()); }
     Ok(bytes)
+}
+
+// Android grants traversal through system-owned parents of the app cache,
+// but opening those parents for reading fails. Anchor at the private cache instead.
+#[cfg(target_os = "android")]
+pub fn open_cached(cache: &Path, relative: &Path) -> io::Result<File> {
+    if relative.as_os_str().is_empty() || relative.components().any(|c| !matches!(c, Component::Normal(_))) {
+        return Err(invalid());
+    }
+    let file = open_below(File::open(cache)?, relative, false)?;
+    if !file.metadata()?.is_file() { return Err(invalid()); }
+    Ok(file)
 }

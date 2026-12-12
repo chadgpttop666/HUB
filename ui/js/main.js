@@ -102,11 +102,10 @@ state.onError = e => toast(`Не сохранилось: ${e.message || e}`, { t
 /* ───────── темы ───────── */
 const THEME_IDS = ["forest", "mist", "solid", "empire", "marble"];
 async function loadThemes() {
-  themes = [];
-  for (const id of THEME_IDS) {
-    try { themes.push(await (await fetch(`hub/themes/${id}/theme.json`)).json()); }
-    catch (e) { console.warn("тема не загрузилась", id, e); }
-  }
+  themes = (await Promise.all(THEME_IDS.map(async id => {
+    try { return await (await fetch(`hub/themes/${id}/theme.json`)).json(); }
+    catch (e) { console.warn("тема не загрузилась", id, e); return null; }
+  }))).filter(Boolean);
   if (!themes.length) themes.push({ id: "forest", name: "Лес", base: "dark", photo: null, tokens: {} });
 }
 const cached = k => { try { return localStorage.getItem(k); } catch { return null; } };
@@ -1026,6 +1025,10 @@ function openLayoutEditor() {
   });
 }
 
+const settingsSyncDescription = () => syncStatus.configured
+  ? "данные зашифрованы · синхронизация настроена"
+  : "данные зашифрованы · только на этом устройстве";
+
 function renderSettings() {
   const el = $("#settings");
   const mobileData = inTauri && platform === "phone";
@@ -1037,7 +1040,7 @@ function renderSettings() {
   const openGroups = [...el.querySelectorAll(".shell-shortcut-group")].map(group => group.open);
   el.innerHTML = `
     <div><h1 class="hub-page-title">Настройки</h1>
-      <p class="hub-muted" style="margin:var(--space-1) 0 0">${syncStatus.configured ? "данные зашифрованы · синхронизация с Google Drive" : "данные зашифрованы · только на этом устройстве"}</p></div>
+      <p class="hub-muted" id="settings-sync-description" style="margin:var(--space-1) 0 0">${settingsSyncDescription()}</p></div>
     <section class="shell-section"><h2 class="hub-section-title">Вы</h2>
       <label class="hub-field" style="max-width:360px"><span class="hub-label">Как к вам обращаться</span>
         <input class="hub-input" id="set-name" maxlength="40" value="${esc(userName())}" placeholder="Имя для приветствия"></label>
@@ -1104,7 +1107,7 @@ function renderSettings() {
       <dl class="shell-kv">
         <dt>Папка данных</dt><dd class="shell-data-path" data-info="dataDir">—</dd>
         ${mobileData ? "" : `<dt>Папка приложений</dt><dd data-info="appsDir">—</dd>`}
-        <dt>Версия хаба</dt><dd data-info="version">—</dd>
+        <dt data-version-row>Версия хаба</dt><dd data-info="version" data-version-row>—</dd>
       </dl>
       <p class="hub-hint" style="margin-top:var(--space-3)">${mobileData
         ? "Записи зашифрованы и хранятся во внутреннем хранилище приложения."
@@ -1112,7 +1115,10 @@ function renderSettings() {
       ${inTauri ? `<div class="hub-btn-row" style="margin-top:var(--space-4)">${mobileData
         ? '<button class="hub-btn" type="button" data-go="sync"><i data-icon="cloud"></i>К настройкам синхронизации</button>'
         : '<button class="hub-btn" type="button" data-act="open-data"><i data-icon="folder"></i>Открыть папку</button>'}
-        <button class="hub-btn" type="button" data-act="backup-export"><i data-icon="file-archive"></i>Сохранить резервную копию</button></div>` : ""}
+      </div>
+      <details class="shell-guide"><summary>Резервная копия</summary>
+        <button class="hub-btn" type="button" data-act="backup-export"><i data-icon="file-archive"></i>Сохранить резервную копию</button>
+      </details>` : ""}
     </section>
     <section class="shell-section" id="settings-updates" hidden></section>
     ${inTauri && platform !== "phone" ? `<section class="shell-section" id="settings-devtools">
@@ -1181,7 +1187,10 @@ function renderSettings() {
   const updates = $("#settings-updates");
   core.info().then(info => {
     for (const field of infoFields) field.textContent = info[field.dataset.info] || "—";
-    if (updates.isConnected && info.updatesSupported) renderUpdates(updates, info.version, info.updateMode);
+    if (updates.isConnected && info.updatesSupported) {
+      for (const row of el.querySelectorAll("[data-version-row]")) row.hidden = true;
+      renderUpdates(updates, info.version, info.updateMode);
+    }
   }).catch(() => {});
   if (inTauri && platform !== "phone") {
     const pc = $("#settings-pc");
@@ -1564,17 +1573,25 @@ core.onQuickCapture?.(capture => {
 });
 
 /* синхронизация: статус и чужие правки */
-core.onSync(st => {
-  const previousFolders = syncStatus.folders;
+function applySyncStatus(st) {
+  if (!st) return;
+  const previous = syncStatus;
   setSyncStatus(st);
   if (!unlocked) return;
+  setDevice(st.device || platform);
   renderSyncPills();
+  if (view.name !== "settings") return;
   const panel = $("#settings-sync");
-  updateSyncSettingsStatus(panel);
-  if (view.name === "settings" && JSON.stringify(previousFolders) !== JSON.stringify(syncStatus.folders)) {
-    updateSyncFolderList(panel, state.folders);
+  const description = $("#settings-sync-description");
+  if (description) description.textContent = settingsSyncDescription();
+  if (previous.configured !== st.configured || previous.kind !== st.kind || previous.dataPath !== st.dataPath) {
+    if (panel && (st.configured || !panel.querySelector("#gc-id"))) renderSyncSettings(panel, syncCtx());
+  } else {
+    updateSyncSettingsStatus(panel);
+    if (JSON.stringify(previous.folders) !== JSON.stringify(st.folders)) updateSyncFolderList(panel, state.folders);
   }
-});
+}
+core.onSync(applySyncStatus);
 if (inTauri) {
   core.onSyncProgress(progress => {
     if (!unlocked || !syncStatus.configured) return;
@@ -1688,6 +1705,7 @@ function showWidgetCapture() {
 
 async function openFromWidget() {
   if (!inTauri || platform !== "phone" || !widgetsReady || checkingWidget) return;
+  if (hubReady) host.refreshPhoneChronos();
   checkingWidget = true;
   try {
     if (await core.inboxWidgetTakeOpen()) {
@@ -1705,9 +1723,8 @@ async function start() {
   watchSecrets();
   core.onHotkey(handleHotkey);
   core.onChronosActivity?.(touch);
-  await loadThemes();
+  const [st] = await Promise.all([core.status(), loadThemes()]);
   applyTheme();
-  const st = await core.status();
   platform = st.platform || "pc";
   html.dataset.platform = platform;
   updatePhoneLayout();
@@ -1736,7 +1753,16 @@ async function start() {
 
 /* после пароля: данные, приложения, «Сегодня» */
 async function enterHub() {
-  [, desktopKeys] = await Promise.all([state.load(), inTauri && platform !== "phone" ? core.desktopPrefs().catch(() => undefined) : undefined]);
+  let apps;
+  [, desktopKeys, apps] = await Promise.all([
+    state.load(),
+    inTauri && platform !== "phone" ? core.desktopPrefs().catch(() => undefined) : undefined,
+    core.apps().catch(error => {
+      console.error(error);
+      toast(`Список приложений не прочитался: ${error.message || error}`, { tone: "danger", icon: "circle-alert" });
+      return [];
+    }),
+  ]);
   if (typeof state.local.theme !== "string") {
     state.setLocal("theme", canonicalThemeId(cached("hub:theme-manual") || state.settings.theme));
     if (state.settings.themeSchedules) state.setLocal("themeSchedules", state.settings.themeSchedules);
@@ -1745,8 +1771,6 @@ async function enterHub() {
   unlocked = true; lastActivity = Date.now();
   // имя, введённое при настройке (до того, как появились данные), переезжает в общие настройки
   if (typeof state.settings.name !== "string") { let n = ""; try { n = localStorage.getItem("hub:name") || ""; } catch { /* нет */ } state.setSetting("name", n); }
-  await loadCustomPhotos();
-  setSyncStatus(await core.syncStatus().catch(() => null));
   setDevice(syncStatus.device || (platform === "phone" ? "phone" : "pc"));
   applyTheme();
   if (!host) {
@@ -1768,16 +1792,8 @@ async function enterHub() {
   }
   host.reset();
   host.apps.clear();
-  try { host.setApps(await core.apps()); }
-  catch (e) { console.error(e); toast(`Список приложений не прочитался: ${e.message || e}`, { tone: "danger", icon: "circle-alert" }); }
-  host.startBackgroundApps();
+  host.setApps(apps);
   hubReady = true;
-  const queued = [...receivedDuringStartup];
-  receivedDuringStartup.clear();
-  receiveDataChanged({ namespaces: queued.map(([ns]) => ns), keys: Object.fromEntries(queued.map(([ns, keys]) => [ns, keys ? [...keys] : undefined])) });
-  await host.refreshChronosCard();
-  host.flushAll();
-  host.migrateNotes(() => unlocked);
   if (!wired) {
     wired = true;
     setupCapture($("#capture-main"));
@@ -1787,12 +1803,29 @@ async function enterHub() {
     history.replaceState({ v: "today", app: null }, "");
   }
   phoneCapture();
-  await refreshMyDay();
   document.querySelector(".hub-backdrop").setAttribute("data-scene", "open");
   go("today");
-  host.refreshKnowledgeCard();
   widgetsReady = true;
   void openFromWidget();
+  const session = hubDataQueue;
+  const active = () => unlocked && session === hubDataQueue;
+  // Let Today paint before reading encrypted app data or initializing hidden frames.
+  requestAnimationFrame(() => setTimeout(() => {
+    if (!active()) return;
+    const queued = [...receivedDuringStartup];
+    receivedDuringStartup.clear();
+    receiveDataChanged({ namespaces: queued.map(([ns]) => ns), keys: Object.fromEntries(queued.map(([ns, keys]) => [ns, keys ? [...keys] : undefined])) });
+    void core.syncStatus().then(status => {
+      if (active()) applySyncStatus(status);
+    }).catch(() => {});
+    void loadCustomPhotos().then(() => { if (active() && selectedTheme().custom) applyTheme(); });
+    void host.refreshChronosCard();
+    void refreshMyDay();
+    host.refreshKnowledgeCard();
+    host.startBackgroundApps();
+    host.flushAll();
+    host.migrateNotes(active);
+  }, 0));
 }
 start().catch(e => {
   console.error(e);

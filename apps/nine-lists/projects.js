@@ -8,12 +8,24 @@ window.HubProjects = function createProjects(api) {
   const fields = [...panel.querySelectorAll("[data-project-field]")];
   const keyOf = (projectId, stepId) => `project-steps/${projectId}/${stepId}`;
   const snapshot = new Map(), writes = new Map(), drafts = new Map(), nodes = new Map();
-  const inputTails = new Map();
+  const inputTails = new Map(), byProject = new Map();
   let selected, currentRows = [], inbox = new Set(), request = 0, drag = null;
 
   function accept(key, value) {
-    if (value?.id && key === keyOf(value.projectId, value.id)) snapshot.set(key, value);
-    else snapshot.delete(key);
+    const previous = snapshot.get(key);
+    if (previous) {
+      const steps = byProject.get(previous.projectId);
+      steps?.delete(key);
+      if (steps?.size === 0) byProject.delete(previous.projectId);
+    }
+    if (!value?.id || key !== keyOf(value.projectId, value.id)) {
+      snapshot.delete(key);
+      return;
+    }
+    snapshot.set(key, value);
+    if (value.deleted) return;
+    if (!byProject.has(value.projectId)) byProject.set(value.projectId, new Map());
+    byProject.get(value.projectId).set(key, value);
   }
 
   function read(link) {
@@ -23,7 +35,7 @@ window.HubProjects = function createProjects(api) {
   }
 
   function stepsOf(project) {
-    const steps = [...snapshot.values()].filter(step => step.projectId === project.id && !step.deleted);
+    const steps = [...(byProject.get(project.id)?.values() || [])];
     if (project.nextStep && !snapshot.has(keyOf(project.id, "first"))) {
       steps.push({ id: "first", projectId: project.id, text: project.nextStep, order: 0, completed: false });
     }
@@ -50,7 +62,7 @@ window.HubProjects = function createProjects(api) {
       if (existing.deleted) throw new Error("Шаг уже удалён");
       const next = { ...existing, ...patch };
       await hub.data.set(key, next);
-      snapshot.set(key, next);
+      accept(key, next);
       api.render();
       return next;
     });
@@ -82,7 +94,7 @@ window.HubProjects = function createProjects(api) {
     const serial = ++request;
     try {
       const items = await hub.inbox.projectStep.list();
-      if (serial === request) { inbox = new Set(items); draw(); }
+      if (serial === request && (items.length !== inbox.size || items.some(id => !inbox.has(id)))) { inbox = new Set(items); draw(); }
     } catch (error) { if (hub.visible && !panel.hidden) api.error(error); }
   }
 

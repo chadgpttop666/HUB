@@ -64,6 +64,7 @@ const tauriCore = {
   unlockWithRecovery: (code, newPassword) => T.core.invoke("unlock_with_recovery", { code, newPassword }),
   changePassword: (oldPassword, newPassword) => T.core.invoke("change_password", { oldPassword, newPassword }),
   rotateRecovery: password => T.core.invoke("rotate_recovery", { password }),
+  chronosWidgetRefresh: () => T.core.invoke("chronos_widget_refresh"),
   chronosWidgetSet: timer => T.core.invoke("chronos_widget_set", { timer }),
   chronosWidgetTakeOpen: () => T.core.invoke("chronos_widget_take_open"),
   inboxWidgetTakeOpen: () => T.core.invoke("inbox_widget_take_open"),

@@ -13,6 +13,9 @@
       "allow": [
         {
           "url": "https://console.cloud.google.com/**"
+        },
+        {
+          "url": "https://github.com/chadgpttop666/HUB/releases"
         }
       ]
     },
@@ -42,6 +45,7 @@
     "allow-request-microphone",
     "allow-share-book-image",
     "allow-chronos-widget-set",
+    "allow-chronos-widget-refresh",
     "allow-chronos-widget-take-open",
     "allow-update-check",
     "allow-update-install",

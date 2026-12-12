@@ -362,9 +362,9 @@ function render() {
   const trashEntries = isTrash() ? ownTrash.concat(sharedTrash) : [];
   const unfiltered = isTrash() ? trashEntries : searching ? globalEntries : activeSection;
   const query = searching ? words : localWords;
-  const rows = sorted(query.length ? unfiltered.filter(entry => matchesSearch(entry, query, searching)) : [...unfiltered],
-    searching ? "default" : sortingFor(selected));
   const projectWorkspace = loaded && selected === "projects" && !searching && !manageProjectList;
+  const rows = projectWorkspace ? [] : sorted(query.length ? unfiltered.filter(entry => matchesSearch(entry, query, searching)) : [...unfiltered],
+    searching ? "default" : sortingFor(selected));
   const byMonth = selected === "done" && !searching;
   const canAdd = loaded && !searching && supportsSections(selected);
 
@@ -384,7 +384,7 @@ function render() {
   $("add").hidden = !canAdd;
   $("first-section").hidden = !canAdd || !!sections.length;
   $("list-menu").hidden = !loaded || searching || isTrash();
-  $("import-list").hidden = $("list-menu").hidden;
+  $("list-exchange").hidden = $("list-menu").hidden;
   $("modes").hidden = !loaded || searching || !sections.length;
   for (const button of $("modes").children) button.setAttribute("aria-pressed", String(button.dataset.mode === mode()));
   $("local-search-box").hidden = searching || isTrash() || !localSearchOpen;
@@ -403,8 +403,6 @@ function render() {
   $("section-nav").innerHTML = $("sidebar").hidden ? "" : sectionNav(sections, groups, listEntries.length, localMatches, localWords);
 
   $("content-header").hidden = !loaded || searching;
-  $("manual-order").hidden = isTrash() || choosing || byMonth;
-  $("manual-order").setAttribute("aria-pressed", String(sortingFor(selected) === "manual"));
   $("content-title").textContent = sections.length ? `${sectionName(section)} · ${localWords.length ? `найдено ${rows.length} из ${unfiltered.length}` : unfiltered.length}`
     : localWords.length ? `Найдено ${rows.length} из ${unfiltered.length}` : "";
   $("content-title").hidden = !$("content-title").textContent;
@@ -1031,12 +1029,22 @@ function openMenu(button) {
     actions.push(["Сохранить копию с вложениями", () => confirmAction(section === "all" ? "Сохранить копию списка?" : "Сохранить копию подраздела?",
       "Записи и вложения будут сохранены без шифрования. Копию можно загрузить обратно в Хаб.",
       "Сохранить", () => exportListArchive(list, section)), "archive"]);
-    actions.push(["Импортировать TXT, Markdown или копию", () => $("list-archive").click(), "upload"]);
+    actions.push(["Добавить из TXT, Markdown или копии", () => $("list-archive").click(), "upload"]);
   }
   if (type === "sort") {
     for (const [id, label] of Object.entries(sortOptions)) {
       if (id === "manual" && isTrash()) continue;
-      actions.push([label, () => { remember({ sort: id }); resetRows(); render(); }, sortIcons[id], id === sortingFor(selected)]);
+      actions.push([label, () => void run(async () => {
+        if (id === sortingFor(selected)) return;
+        if (id === "manual") {
+          const order = orderedCollection(selected).map(entry => entry.id);
+          await hub.data.set(orderPrefix + selected, order);
+          orders.set(selected, order);
+        }
+        remember({ sort: id });
+        resetRows();
+        render();
+      }), sortIcons[id], id === sortingFor(selected)]);
     }
   }
   if (type === "section") {
@@ -1086,6 +1094,186 @@ function exportScope(list, sectionId) {
 }
 
 const exportName = (title, extension) => `Хаб-${title.replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, "-").slice(0, 170)}.${extension}`;
+
+const exchangeFormat = "hub-list-ai";
+const exchangeLimit = 5000;
+const exchangeBytes = 12 * 1024 * 1024;
+const exchangeInstructions = "Выполни задачу пользователя, меняя только массив items. Для переименования измени text и сохрани id. Для удаления дубликата убери его объект из items. Для новой записи используй id: null и sectionId: null (или идентификатор подраздела из sections). Оставь format, version, scope и base без изменений. Верни целый JSON.";
+let exchangeScope, exchangeDocument, exchangeBusy = false;
+
+function openExchange() {
+  exchangeScope = { list: selected, section: mode() === "overview" ? "all" : selection() };
+  const { title } = exportScope(exchangeScope.list, exchangeScope.section);
+  $("exchange-scope").textContent = title;
+  $("exchange-input").value = "";
+  resetExchangePreview();
+  message("exchange-error");
+  $("exchange").showModal();
+}
+
+function resetExchangePreview() {
+  exchangeDocument = null;
+  $("exchange-preview").hidden = $("exchange-apply").hidden = true;
+  $("exchange-changes").replaceChildren();
+}
+
+const exchangeRows = entries => entries.map(({ id, text, sectionId }) => ({ id, text: text || "", sectionId: sectionId || null }));
+
+async function exportExchange() {
+  const { list, section } = exchangeScope;
+  const { title, entries, sections } = exportScope(list, section);
+  if (entries.length > exchangeLimit) throw new Error("Для обмена выберите подраздел с числом записей до 5000");
+  const items = exchangeRows(entries);
+  const document = { format: exchangeFormat, version: 1, scope: exchangeScope, instructions: exchangeInstructions,
+    sections: sections.map(({ id, name }) => ({ id, name })), base: items, items };
+  const blob = new Blob([JSON.stringify(document, null, 2)], { type: "application/json" });
+  if (blob.size > exchangeBytes) throw new Error("Выберите меньший подраздел для обмена");
+  await hub.files.save(exportName(title, "json"), blob);
+}
+
+function exchangeChanges(data) {
+  const { list, section } = exchangeScope;
+  const { entries, sections } = exportScope(list, section);
+  const invalid = () => new Error("Ожидается JSON из «Обмена с ИИ». Проверьте, что нейросеть вернула файл целиком");
+  if (data?.format !== exchangeFormat || data.version !== 1 || !Array.isArray(data.base) ||
+      !Array.isArray(data.items) || data.items.length > exchangeLimit || data.base.length > exchangeLimit) throw invalid();
+  if (data.scope?.list !== list || data.scope?.section !== section) throw new Error("Откройте список или подраздел, из которого был выгружен JSON");
+  const source = new Map(exchangeRows(entries).map(entry => [entry.id, entry]));
+  const baseline = new Set();
+  for (const row of data.base) {
+    if (!row || typeof row.id !== "string" || baseline.has(row.id)) throw invalid();
+    const current = source.get(row.id);
+    if (!current || row.text !== current.text || row.sectionId !== current.sectionId) {
+      throw new Error("Список изменился после выгрузки или исходный массив base был изменён. Выгрузите свежий JSON");
+    }
+    baseline.add(row.id);
+  }
+  if (baseline.size !== entries.length) {
+    throw new Error("Состав списка изменился после выгрузки. Выгрузите свежий JSON");
+  }
+  const touched = new Set(), updates = [], additions = [];
+  for (const row of data.items) {
+    if (!row || typeof row.text !== "string") throw invalid();
+    const text = row.text.trim();
+    if (row.id === null) {
+      if (!text || text.length > 4000) throw new Error("Название новой записи должно содержать от 1 до 4000 символов");
+      const sectionId = section === "all" ? (row.sectionId ?? null) : validSection(list, section);
+      if (sectionId !== null && !sections.some(item => item.id === sectionId)) throw new Error("У новой записи указан неизвестный подраздел");
+      additions.push({ text, sectionId });
+      continue;
+    }
+    const current = source.get(row.id);
+    if (!current || touched.has(row.id)) throw new Error("В ответе повторяется или изменён идентификатор записи");
+    touched.add(row.id);
+    if (row.sectionId !== current.sectionId) throw new Error("В ответе изменён подраздел существующей записи");
+    if (row.text !== current.text) {
+      if (!text || text.length > 4000) throw new Error("Новое название должно содержать от 1 до 4000 символов");
+      if (text !== current.text) updates.push({ id: row.id, from: current.text, text });
+    }
+  }
+  const removals = entries.filter(row => !touched.has(row.id));
+  return { additions, updates, removals };
+}
+
+function previewExchange(text) {
+  resetExchangePreview();
+  if (new Blob([text]).size > exchangeBytes) throw new Error("Файл слишком большой для обмена");
+  const json = text.trim().replace(/^`{3}(?:json)?\s*\n([\s\S]*?)\n?`{3}$/i, "$1");
+  let data;
+  try { data = JSON.parse(json); }
+  catch { throw new Error("JSON не прочитался. Вставьте ответ полностью или загрузите файл"); }
+  const { additions, updates, removals } = exchangeChanges(data);
+  exchangeDocument = data;
+  $("exchange-preview").hidden = false;
+  $("exchange-summary").textContent = `Переименовать — ${updates.length}, добавить — ${additions.length}, в мусор — ${removals.length}.`;
+  const total = updates.length + additions.length + removals.length;
+  const changes = [
+    ...updates.map(row => `${row.from || "Запись с вложением"} → ${row.text}`),
+    ...additions.map(row => `Добавить «${row.text}»`),
+    ...removals.map(row => `В мусор «${titleOf(row)}»`),
+  ].slice(0, 100);
+  if (total > changes.length) changes.push(`И ещё ${total - changes.length} изменений`);
+  $("exchange-changes").replaceChildren(...changes.map(text => {
+    const row = document.createElement("li");
+    row.textContent = text;
+    return row;
+  }));
+  $("exchange-apply").hidden = !total;
+}
+
+async function applyExchange() {
+  if (!exchangeDocument) return;
+  const data = exchangeDocument, { list } = exchangeScope;
+  const { updates, removals, additions } = exchangeChanges(data);
+  let count = 0;
+  async function write(record) {
+    await hub.data.set(prefix + record.id, record);
+    records.set(record.id, record);
+    count++;
+  }
+  function unchanged(id, text, sectionId) {
+    const raw = records.get(id);
+    const entry = raw && currentRecord(raw);
+    if (!entry || entry.trashedAt || entry.list !== list || entry.sectionId !== sectionId || (entry.text || "") !== text) {
+      throw new Error("Запись изменилась во время применения. Выгрузите свежий JSON");
+    }
+    return raw;
+  }
+  const source = new Map(data.base.map(row => [row.id, row]));
+  try {
+    for (const { id, from, text } of updates) {
+      const record = { ...unchanged(id, from, source.get(id).sectionId), text };
+      delete record.inboxDeliveryId;
+      await write(record);
+    }
+    const stamp = new Date().toISOString();
+    for (const { text, sectionId } of additions) {
+      await write({ id: newId(), list, sectionId, text, tags: [], created: stamp,
+        ...(list === "done" ? { completedAt: stamp } : {}) });
+    }
+    for (const row of removals) {
+      const record = { ...unchanged(row.id, row.text || "", row.sectionId), trashedAt: stamp };
+      delete record.inboxDeliveryId;
+      await write(record);
+    }
+  } catch (error) {
+    resetExchangePreview();
+    if (count) throw new Error(`Уже применено ${count}. Выгрузите свежий JSON перед повтором. ${errorText(error)}`);
+    throw error;
+  } finally { render(); }
+  $("exchange").close();
+  H.toast(`Применено ${count}`, { icon: "check" });
+}
+
+async function exchangeAction(action) {
+  if (exchangeBusy) return;
+  exchangeBusy = true;
+  const controls = [...$("exchange").querySelectorAll("button, textarea")];
+  controls.forEach(control => { control.disabled = true; });
+  message("exchange-error");
+  try { await action(); }
+  catch (error) { message("exchange-error", errorText(error)); }
+  finally {
+    exchangeBusy = false;
+    controls.forEach(control => { control.disabled = false; });
+  }
+}
+$("exchange-export").onclick = () => void exchangeAction(exportExchange);
+$("exchange-pick").onclick = () => $("exchange-file").click();
+$("exchange-review").onclick = () => void exchangeAction(() => previewExchange($("exchange-input").value));
+$("exchange-apply").onclick = () => void exchangeAction(applyExchange);
+$("exchange-input").oninput = resetExchangePreview;
+$("exchange").oncancel = event => { if (exchangeBusy) event.preventDefault(); };
+$("exchange-file").onchange = event => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (file) void exchangeAction(async () => {
+    resetExchangePreview();
+    if (file.size > exchangeBytes) throw new Error("Файл слишком большой для обмена");
+    $("exchange-input").value = await file.text();
+    previewExchange($("exchange-input").value);
+  });
+};
 
 async function exportListText(list, sectionId) {
   const { title, entries } = exportScope(list, sectionId);
@@ -1290,19 +1478,7 @@ const actions = {
   "close-local-search": () => { localSearch.value = ""; localSearchOpen = false; render(); $("list-menu").focus(); },
   "select-records": startChoosing,
   "cancel-selection": () => { stopChoosing(); render(); $("list-menu").focus(); },
-  "import-list": () => $("list-archive").click(),
-  "manual-order": () => void run(async () => {
-    const manual = sortingFor(selected) === "manual";
-    if (!manual) {
-      const list = selected, order = orderedCollection(list).map(entry => entry.id);
-      await hub.data.set(orderPrefix + list, order);
-      orders.set(list, order);
-    }
-    remember({ sort: manual ? "default" : "manual" });
-    resetRows();
-    render();
-    if (!manual) H.toast("Перетащите записи за ручку слева", { icon: "ellipsis-vertical" });
-  }, $("manual-order")),
+  "list-exchange": openExchange,
   "move-selected": () => openMove([...checked]),
   retry: () => { if (isTrash()) void refreshTrash(); else void load(); },
   more: () => {
@@ -1509,15 +1685,14 @@ document.addEventListener("pointerup", event => {
   else void run(() => moveRecords([data.record], selected, sectionId === "unassigned" ? null : sectionId));
 });
 
-async function load() {
-  loadFailed = false;
+async function load(projectData) {
+  if (loadFailed) { loadFailed = false; render(); }
   message("status");
-  render();
   try {
     preferences = JSON.parse(localStorage.getItem(preferenceKey) || "{}") || {};
   } catch { preferences = {}; }
   try {
-    const [recordKeys, orderKeys] = await Promise.all([hub.data.keys(prefix), hub.data.keys(orderPrefix)]);
+    const [recordKeys, orderKeys] = await Promise.all([hub.data.keys(prefix), hub.data.keys(orderPrefix), projectData]);
     for (const key of recordKeys) {
       const entry = hub.data.peek(key);
       if (validRecord(key, entry)) records.set(entry.id, entry);
@@ -1532,7 +1707,7 @@ async function load() {
   render();
 }
 
-const ready = Promise.all([projects.load(), load()]).then(() => render());
+const ready = load(projects.load());
 hub.data.watch("", async (changes, { source }) => {
   if (source !== "external") return;
   await ready;

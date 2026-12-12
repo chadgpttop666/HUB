@@ -155,8 +155,7 @@ export function renderSyncSettings(el, ctx) {
           <div id="sync-transfer">${transferMarkup}</div>
         </div>
         <div class="hub-btn-row" style="margin-block:var(--space-3)">
-          <button class="hub-btn" type="button" data-sync="now"><i data-icon="refresh-cw"></i>Синхронизировать</button>
-          <button class="hub-btn" type="button" data-sync="rebuild"><i data-icon="download"></i>Заменить базу с Drive</button>
+          <button class="hub-btn hub-btn--primary" type="button" data-sync="now"><i data-icon="refresh-cw"></i>Синхронизировать</button>
         </div>
         <dl class="shell-kv">
           <dt>На отправку</dt><dd id="sync-pending"></dd>
@@ -176,11 +175,15 @@ export function renderSyncSettings(el, ctx) {
         <div id="sync-peers"></div>
         </details>
         <p class="hub-hint hub-hint--warning" id="sync-maintenance" hidden></p>
-        <div class="hub-btn-row" style="margin-top:var(--space-4)">
-          ${st.kind === "drive" ? `<button class="hub-btn" type="button" data-sync="drive-client"><i data-icon="key-round"></i>Показать ключи Google Drive</button>` : ""}
-          <button class="hub-btn hub-btn--quiet" type="button" data-sync="rclone"><i data-icon="key-round"></i>Пароли для rclone</button>
-          <button class="hub-btn hub-btn--quiet" type="button" data-sync="disconnect">Отключить на этом устройстве</button>
-        </div>
+        <details class="shell-guide">
+          <summary>Управление синхронизацией</summary>
+          <div class="hub-btn-row" style="margin-top:var(--space-4)">
+            <button class="hub-btn" type="button" data-sync="rebuild"><i data-icon="download"></i>Заменить базу с Drive</button>
+            ${st.kind === "drive" ? `<button class="hub-btn" type="button" data-sync="drive-client"><i data-icon="key-round"></i>Показать ключи Google Drive</button>` : ""}
+            <button class="hub-btn hub-btn--quiet" type="button" data-sync="rclone"><i data-icon="key-round"></i>Пароли для rclone</button>
+            <button class="hub-btn hub-btn--quiet" type="button" data-sync="disconnect">Отключить на этом устройстве</button>
+          </div>
+        </details>
         <details class="shell-guide">
           <summary>Когда приходят изменения и что может задержать обмен</summary>
           <p>Хаб отправляет местные правки после короткой паузы. Открытый Хаб проверяет Drive примерно раз в 15 секунд и при возвращении в окно. Время отправки на других устройствах взято из полученных журналов. Более свежие правки могут ещё оставаться на этих устройствах.</p>
@@ -486,7 +489,7 @@ function wire(el, ctx) {
   const { state, toast, refresh, lockNow } = ctx;
   const connect = el.querySelector('[data-sync="connect"]');
   if (connect) bindDriveClient(el, connect);
-  el.addEventListener("click", async e => {
+  el.onclick = async e => {
     const b = e.target.closest("button");
     if (!b) return;
     const d = b.dataset;
@@ -559,7 +562,7 @@ function wire(el, ctx) {
       toast(String(err.message || err), { tone: "danger", icon: "circle-alert", timeout: 8000 });
       refresh();
     }
-  });
+  };
   const al = el.querySelector("#sec-autolock");
   if (al) al.addEventListener("change", () => { state.setLocal("autolock", Number(al.value)); toast("Сохранено", { icon: "check" }); });
   const pw = el.querySelector("#sec-pw");

@@ -22,6 +22,7 @@ fn main() {
         "request_microphone",
         "share_book_image",
         "chronos_widget_set",
+        "chronos_widget_refresh",
         "chronos_widget_take_open",
         "inbox_widget_take_open",
         "inbox_widget_show_keyboard",

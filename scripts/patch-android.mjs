@@ -80,6 +80,12 @@ if (!m.includes("CalendarAlarmReceiver")) {
     <service android:name="local.hub.mobile.CalendarAlarmService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
   </application>`);
 }
+if (!m.includes('android:name="local.hub.mobile.ChronosQuickActivity"')) {
+  m = m.replace("</application>", `    <activity android:name="local.hub.mobile.ChronosQuickActivity"
+      android:exported="false" android:excludeFromRecents="true"
+      android:taskAffinity="local.hub.mobile.chronos" android:theme="@android:style/Theme.DeviceDefault.Dialog.NoActionBar" />
+  </application>`);
+}
 if (!m.includes('android:name="local.hub.mobile.ChronosWidget"')) {
   m = m.replace("</application>", `    <receiver android:name="local.hub.mobile.ChronosWidget"
       android:label="@string/hub_chronos_widget_name" android:exported="false">
@@ -108,7 +114,7 @@ const xml = join(sources, "res", "xml");
 mkdirSync(kotlin, { recursive: true });
 mkdirSync(xml, { recursive: true });
 rmSync(join(kotlin, "MainActivity.kt"), { force: true });
-for (const name of ["CalendarReminders.kt", "ChronosWidget.kt", "HubActivity.kt", "InboxWidget.kt", "LauncherIcon.kt", "SystemBars.kt", "UpdateInstaller.kt"]) {
+for (const name of ["CalendarReminders.kt", "ChronosWidget.kt", "ChronosQuickActivity.kt", "HubActivity.kt", "InboxWidget.kt", "LauncherIcon.kt", "SystemBars.kt", "UpdateInstaller.kt"]) {
   copyFileSync(join("src-tauri", "android", name), join(kotlin, name));
 }
 cpSync(join("src-tauri", "android", "res"), join(sources, "res"), { recursive: true });

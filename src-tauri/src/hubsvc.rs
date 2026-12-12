@@ -745,18 +745,23 @@ async fn derive_password_key(file: KeyFile, password: String) -> Result<DataKey,
 }
 
 #[tauri::command]
-pub async fn unlock(app: AppHandle, hub: State<'_, Hub>, store: State<'_, Store>, password: Option<String>) -> Result<(), String> {
+pub async fn unlock(app: AppHandle, hub: State<'_, Hub>, password: Option<String>) -> Result<(), String> {
     let kf = hub.read_keys().ok_or("Хаб ещё не настроен")?;
     let password = match password {
         Some(password) => password,
         None => hub.device_password(&kf).ok_or("Для входа нужен пароль")?.to_string(),
     };
     let key = derive_password_key(kf, password).await?;
-    store.open_with_key(key.clone(), false)?;
-    hub.open_runtime(&store, &key)?;
-    hub.opened(&app, &store);
-    let _ = app.emit("hub://sync", hub.status(&store));
-    hub.poke();
+    let worker = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let hub = worker.state::<Hub>();
+        let store = worker.state::<Store>();
+        store.open_with_key(key.clone(), false)?;
+        hub.open_runtime(&store, &key)?;
+        hub.opened(&worker, &store);
+        hub.poke();
+        Ok::<(), String>(())
+    }).await.map_err(|error| error.to_string())??;
     #[cfg(windows)]
     crate::desktop::maximize_after_unlock(&app);
     Ok(())

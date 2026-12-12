@@ -222,7 +222,7 @@ fn download(update: &Update, cache: std::path::PathBuf) -> Result<(tempfile::Tem
     use std::{fs, time::Duration};
     verify_signature(update, &update_key()?)?;
     fs::create_dir_all(&cache).map_err(|e| format!("Не удалось открыть кэш обновлений: {e}"))?;
-    let stage = tempfile::tempdir_in(&cache).map_err(|e| format!("Не удалось создать каталог обновления: {e}"))?;
+    let stage = tempfile::Builder::new().prefix("apk-").rand_bytes(16).tempdir_in(&cache).map_err(|e| format!("Не удалось создать каталог обновления: {e}"))?;
     let path = stage.path().join(&update.filename);
     let response = client()?
         .get(&update.url)
@@ -231,9 +231,9 @@ fn download(update: &Update, cache: std::path::PathBuf) -> Result<(tempfile::Tem
         .map_err(|_| "Не удалось скачать установщик с GitHub")?
         .error_for_status()
         .map_err(|_| "Установщик временно недоступен на GitHub")?;
-    let mut file = fs::OpenOptions::new().create_new(true).write(true).open(&path).map_err(|e| e.to_string())?;
+    let mut file = fs::OpenOptions::new().create_new(true).write(true).open(&path).map_err(|e| format!("Не удалось создать файл установщика: {e}"))?;
     verify_and_copy(response, &mut file, update)?;
-    file.sync_all().map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| format!("Не удалось записать установщик: {e}"))?;
     Ok((stage, path))
 }
 
@@ -282,11 +282,13 @@ pub async fn update_install(
         .clone()
         .ok_or("Сначала проверьте обновления")?;
     let app = window.app_handle().clone();
-    let cache = app
+    #[cfg(target_os = "android")]
+    if android_permission(&app)? { return Ok("permission"); }
+    let app_cache = app
         .path()
         .app_cache_dir()
-        .map_err(|e| e.to_string())?
-        .join(CACHE);
+        .map_err(|e| e.to_string())?;
+    let cache = app_cache.join(CACHE);
     let verification = update.clone();
     let (stage, file) = tauri::async_runtime::spawn_blocking(move || download(&update, cache))
         .await
@@ -304,7 +306,13 @@ pub async fn update_install(
         std::fs::OpenOptions::new().read(true).share_mode(1).custom_flags(0x00200000)
             .open(&file).map_err(|e| e.to_string())?
     };
-    #[cfg(not(windows))]
+    #[cfg(target_os = "android")]
+    let locked_file = {
+        let relative = file.strip_prefix(&app_cache).map_err(|_| "APK находится вне кэша приложения")?;
+        crate::safe_files::open_cached(&app_cache, relative)
+            .map_err(|e| format!("Не удалось открыть скачанный APK для проверки: {e}"))?
+    };
+    #[cfg(not(any(windows, target_os = "android")))]
     let locked_file = crate::safe_files::open(&file, false).map_err(|e| e.to_string())?;
     verify_and_copy(&locked_file, std::io::sink(), &verification)?;
     let result = install(app, file);
@@ -338,28 +346,29 @@ pub fn android_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 }
 
 #[cfg(target_os = "android")]
-fn install(app: AppHandle, file: std::path::PathBuf) -> Result<&'static str, String> {
+fn android_permission(app: &AppHandle) -> Result<bool, String> {
     #[derive(Deserialize)]
-    struct ResultStatus {
-        permission: bool,
-    }
+    struct ResultStatus { permission: bool }
+    let result: ResultStatus = app
+        .state::<tauri::plugin::PluginHandle<tauri::Wry>>()
+        .run_mobile_plugin("requestPermission", ())
+        .map_err(|e| format!("Не удалось открыть разрешения установки Android: {e}"))?;
+    Ok(result.permission)
+}
 
+#[cfg(target_os = "android")]
+fn install(app: AppHandle, file: std::path::PathBuf) -> Result<&'static str, String> {
     app.state::<crate::hubsvc::Hub>()
         .flush(&app.state::<crate::store::Store>())
         .map_err(|e| format!("Хаб не смог сохранить состояние перед обновлением: {e}"))?;
-    let filename = file
-        .file_name()
-        .and_then(|p| p.to_str())
-        .ok_or("Не удалось прочитать имя APK")?;
-    let result: ResultStatus = app
+    let filename = file.file_name().and_then(|p| p.to_str()).ok_or("Не удалось прочитать имя APK")?;
+    let stage = file.parent().and_then(|p| p.file_name()).and_then(|p| p.to_str())
+        .ok_or("Не удалось прочитать имя каталога APK")?;
+    let _: serde_json::Value = app
         .state::<tauri::plugin::PluginHandle<tauri::Wry>>()
-        .run_mobile_plugin("install", serde_json::json!({ "filename": filename }))
+        .run_mobile_plugin("install", serde_json::json!({ "filename": filename, "stage": stage }))
         .map_err(|e| format!("Android не открыл установщик: {e}"))?;
-    Ok(if result.permission {
-        "permission"
-    } else {
-        "started"
-    })
+    Ok("started")
 }
 
 #[cfg(not(any(windows, target_os = "android")))]
