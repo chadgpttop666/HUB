@@ -1,6 +1,7 @@
 package local.hub.mobile
 
 import android.Manifest
+import app.tauri.plugin.JSObject
 import android.app.Activity
 import android.content.ClipData
 import android.content.Intent
@@ -34,6 +35,58 @@ class PdfOpenArgs {
 
 @TauriPlugin(permissions = [Permission(strings = [Manifest.permission.CAMERA], alias = "camera"), Permission(strings = [Manifest.permission.RECORD_AUDIO], alias = "microphone")])
 class SystemBars(private val activity: Activity) : Plugin(activity) {
+    @Command
+    fun accessKey(invoke: Invoke) = PrivateAccess.invoke(activity, invoke)
+
+    @Command
+    fun phoneAction(invoke: Invoke) {
+        val args = invoke.parseArgs(AccessArgs::class.java)
+        activity.runOnUiThread {
+            val hub = activity as HubActivity
+            if (args.op == "preview") {
+                hub.shield(args.value != "off")
+                invoke.resolve(JSObject())
+                return@runOnUiThread
+            }
+            val item = hub.incoming
+            hub.incoming = null
+            if (item == null) {
+                invoke.resolve(JSObject())
+                return@runOnUiThread
+            }
+            Thread {
+                try {
+                    val result = JSObject()
+                    val text = item.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
+                    require(text.length <= 64000)
+                    result.put("text",text)
+                    @Suppress("DEPRECATION")
+                    val uri = item.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                    if (uri != null) {
+                        require(uri.scheme == "content" && uri.authority?.startsWith(activity.packageName) == false)
+                        require(item.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+                        val bytes = java.io.ByteArrayOutputStream()
+                        activity.contentResolver.openInputStream(uri)!!.use { input ->
+                            val buffer = ByteArray(16384)
+                            while (true) {
+                                val n = input.read(buffer)
+                                if (n < 0) break
+                                require(bytes.size()+n <= 8*1024*1024)
+                                bytes.write(buffer,0,n)
+                            }
+                        }
+                        result.put("data",android.util.Base64.encodeToString(bytes.toByteArray(),android.util.Base64.NO_WRAP))
+                        result.put("mime",activity.contentResolver.getType(uri) ?: "application/octet-stream")
+                        activity.contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use {
+                            if (it.moveToFirst()) result.put("name",it.getString(0))
+                        }
+                    }
+                    invoke.resolve(result)
+                } catch (_:Exception) {invoke.reject("Не удалось принять файл. Проверьте доступ и размер до 8 МиБ.")}
+            }.start()
+        }
+    }
+
     @Command
     fun camera(invoke: Invoke) {
         if (getPermissionState("camera") == PermissionState.GRANTED) invoke.resolve()

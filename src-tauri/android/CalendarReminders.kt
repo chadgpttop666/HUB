@@ -257,7 +257,7 @@ class CalendarAlarmReceiver : BroadcastReceiver() {
                 FIRE_ALARM -> CalendarSchedule.deliver(context, true)
                 FIRE_REGULAR -> CalendarSchedule.deliver(context, false)
                 STOP, SNOOZE -> intent.getStringExtra("id")?.let { CalendarSchedule.stop(context, it, intent.action == SNOOZE) }
-                Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_TIME_CHANGED,
+                Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_DATE_CHANGED,
                 AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED -> CalendarSchedule.reschedule(context)
             }
         } catch (error: Exception) {

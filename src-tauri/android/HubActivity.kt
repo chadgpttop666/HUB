@@ -10,8 +10,16 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 
 class HubActivity : TauriActivity() {
+    var incoming: Intent? = null
+    fun shield(enabled: Boolean) {
+        getSharedPreferences("privacy", MODE_PRIVATE).edit().putBoolean("shield", enabled).apply()
+        val flag = android.view.WindowManager.LayoutParams.FLAG_SECURE
+        if (enabled) window.addFlags(flag) else window.clearFlags(flag)
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        shield(getSharedPreferences("privacy", MODE_PRIVATE).getBoolean("shield", true))
+        if (intent.action == Intent.ACTION_SEND && savedInstanceState == null) incoming = intent
         if (openLegacyChronos(intent)) {
             finish()
             return
@@ -42,6 +50,7 @@ class HubActivity : TauriActivity() {
 
     override fun onNewIntent(intent: Intent) {
         if (intent.action == OPEN_INBOX_WIDGET) setIntent(intent)
+        if (intent.action == Intent.ACTION_SEND) incoming = intent
         super.onNewIntent(intent)
         openLegacyChronos(intent)
     }

@@ -1,5 +1,6 @@
 /* main.js — оболочка хаба: «Сегодня», строка ввода, разбор корзины, панель приложений, настройки, клавиши. */
 import { core, inTauri } from "./core.js";
+import { phoneLifecycle } from "./phone.js";
 import { arrange, editLayout } from "./layout-editor.js";
 import { HubState, captureNeedsReview, tagsOf, setDevice, DEVICE } from "./state.js";
 import { AppHost } from "./host.js";
@@ -1734,6 +1735,24 @@ async function start() {
   applyTheme();
   platform = st.platform || "pc";
   html.dataset.platform = platform;
+  phoneLifecycle({ready:()=>unlocked && hubReady,lock:lockNow,report:toast,show:item=>{
+    const dlg=document.createElement("dialog");
+    dlg.className="hub-dialog";
+    dlg.innerHTML=`<h2 class="hub-dialog__title">Передать в Корзину Хаба?</h2><p></p><form method="dialog"><button class="hub-btn">Отмена</button><button class="hub-btn hub-btn--primary" value="yes">Открыть черновик</button></form>`;
+    dlg.querySelector("p").textContent=[item.name,item.text?.slice(0,200)].filter(Boolean).join(" · ");
+    dlg.onclose=()=>{
+      dlg.remove();
+      if (!unlocked || dlg.returnValue!=="yes") return;
+      go("today");
+      const form=$("#capture-main"),input=form.querySelector(".hub-capture__input");
+      try {
+        if(item.data) attachCapture(form,[new File([Uint8Array.from(atob(item.data),c=>c.charCodeAt(0))],(item.name||"document").replace(/[\\/]/g,"_"),{type:item.mime})]);
+        if(item.text) input.value=[input.value,item.text].filter(Boolean).join("\n");
+        input.dispatchEvent(new Event("input"));input.focus();
+      } catch(e) {toast(String(e));}
+    };
+    document.body.append(dlg);dlg.showModal();
+  }});
   updatePhoneLayout();
   updateSystemBar();
   html.dataset.view = "none";
@@ -1808,6 +1827,7 @@ async function enterHub() {
   host.apps.clear();
   host.setApps(apps);
   hubReady = true;
+  window.dispatchEvent(new Event("hub-ready"));
   if (!wired) {
     wired = true;
     setupCapture($("#capture-main"));

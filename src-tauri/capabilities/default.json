@@ -68,6 +68,7 @@
     "allow-auto-backup",
     "allow-sync-resume",
     "allow-request-camera",
+    "allow-phone-action",
     "allow-hub-status",
     "allow-setup-create",
     "allow-setup-join",

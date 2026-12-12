@@ -67,6 +67,8 @@ struct Runtime {
 }
 
 pub struct Hub {
+    #[cfg(target_os = "android")]
+    pub(crate) phone: std::sync::OnceLock<AppHandle>,
     base: PathBuf,
     setup: Mutex<()>,
     rt: Mutex<Runtime>,
@@ -175,7 +177,7 @@ pub struct SyncStatus {
 
 impl Hub {
     pub fn new(base: PathBuf) -> Self {
-        Hub { base, setup: Mutex::default(), rt: Mutex::new(Runtime::default()), wake: (Mutex::default(), Condvar::new()), foreground: AtomicBool::new(true), busy: AtomicBool::new(false) }
+        Hub { base, #[cfg(target_os = "android")] phone: Default::default(), setup: Mutex::default(), rt: Mutex::new(Runtime::default()), wake: (Mutex::default(), Condvar::new()), foreground: AtomicBool::new(true), busy: AtomicBool::new(false) }
     }
     fn keys_path(&self) -> PathBuf {
         let standard = self.base.join("keys.json");
@@ -185,14 +187,38 @@ impl Hub {
     fn device_entry_path(&self) -> PathBuf {
         self.base.join("device-entry")
     }
+    #[cfg(target_os = "android")]
+    fn seal_entry(&self, bytes: &[u8]) -> Result<Vec<u8>,String> {
+        let app=self.phone.get().ok_or("Android недоступен")?;
+        let text=std::str::from_utf8(bytes).map_err(|e|e.to_string())?;
+        let sealed=crate::system_bars::device(app,"deviceSeal",text)?;
+        if crate::system_bars::device(app,"deviceOpen",&sealed)?!=text {return Err("Проверка ключа Android не прошла".into());}
+        Ok(format!("AK1:{sealed}").into_bytes())
+    }
     fn device_password(&self, keys: &KeyFile) -> Option<zeroize::Zeroizing<String>> {
         let bytes = fs::read(self.device_entry_path()).ok()?;
         #[cfg(windows)]
         let bytes = crate::chronos_quick::protect(&bytes, false).ok()?;
+        #[cfg(target_os="android")]
+        let legacy = !bytes.starts_with(b"AK1:");
+        #[cfg(target_os="android")]
+        let bytes = if legacy {bytes} else {
+            crate::system_bars::device(self.phone.get()?,"deviceOpen",std::str::from_utf8(&bytes[4..]).ok()?).ok()?.into_bytes()
+        };
         let bytes = zeroize::Zeroizing::new(bytes);
         let entry: DeviceEntry = serde_json::from_slice(&bytes).ok()?;
         let secret = zeroize::Zeroizing::new(entry.secret);
-        (entry.id == keys.id && entry.wrapper == keys.by_password).then_some(secret)
+        if entry.id != keys.id || entry.wrapper != keys.by_password {return None;}
+        #[cfg(target_os="android")]
+        if legacy {
+            // До замены проверяем открытие ключа профиля и обратное преобразование в Keystore.
+            if crypto::unlock_password(keys,&secret).is_ok() {
+                if let Ok(sealed)=self.seal_entry(&bytes) {
+                    let _=crate::store::write_atomic(&self.device_entry_path(),&sealed);
+                }
+            }
+        }
+        Some(secret)
     }
     fn write_device_password(&self, keys: &KeyFile, password: &str) -> Result<(), String> {
         let mut entry = DeviceEntry { id: keys.id.clone(), wrapper: keys.by_password.clone(), secret: password.to_owned() };
@@ -201,6 +227,8 @@ impl Hub {
         let bytes = zeroize::Zeroizing::new(serialized.map_err(|e| e.to_string())?);
         #[cfg(windows)]
         let bytes = crate::chronos_quick::protect(&bytes, true)?;
+        #[cfg(target_os="android")]
+        let bytes=self.seal_entry(&bytes)?;
         crate::store::write_atomic(&self.device_entry_path(), &bytes)
     }
     fn sync_dir(&self) -> PathBuf {
@@ -629,7 +657,7 @@ pub struct HubStatus {
 }
 
 #[tauri::command]
-pub fn hub_status(hub: State<'_, Hub>, store: State<'_, Store>) -> HubStatus {
+pub async fn hub_status(hub: State<'_, Hub>, store: State<'_, Store>) -> Result<HubStatus,String> {
     let (keys,legacy,profile_error) = match crate::profile::keys(&hub.base).and_then(|k| {
         let old = k.is_none() && crate::profile::empty_or_legacy(&hub.base)?;
         Ok((k,old))
@@ -637,8 +665,9 @@ pub fn hub_status(hub: State<'_, Hub>, store: State<'_, Store>) -> HubStatus {
         Ok((keys,old)) => (keys,old,None),
         Err(error) => (None,false,Some(error))
     };
-    HubStatus { profile_error, setup_done: keys.is_some(), unlocked: store.is_open(), has_old_data: legacy,
-        password_optional: keys.as_ref().and_then(|keys| hub.device_password(keys)).is_some(), platform: PLATFORM }
+    let password_optional = keys.as_ref().and_then(|keys| hub.device_password(keys)).is_some();
+    Ok(HubStatus { profile_error, setup_done: keys.is_some(), unlocked: store.is_open(), has_old_data: legacy,
+        password_optional, platform: PLATFORM })
 }
 
 #[tauri::command]
@@ -817,6 +846,8 @@ pub async fn unlock_with_recovery(app: AppHandle, hub: State<'_, Hub>, store: St
     let key = crypto::unlock_recovery(&kf, &code)?;
     let kf2 = crypto::change_password(&kf, &key, &new_password)?;
     hub.write_keys(&kf2)?;
+    #[cfg(target_os = "android")]
+    for path in [hub.base.join("bio.sealed"),hub.device_entry_path()] {let _=fs::remove_file(path);}
     store.open_with_key(key.clone(), false)?;
     hub.open_runtime(&store, &key)?;
     hub.opened(&app, &store);
@@ -852,6 +883,8 @@ pub async fn change_password(hub: State<'_, Hub>, store: State<'_, Store>, old_p
         (file, Some(code))
     } else { (next, None) };
     hub.write_keys(&next)?;
+    #[cfg(target_os="android")]
+    let _=fs::remove_file(hub.base.join("bio.sealed"));
     if enabling { let _ = fs::remove_file(hub.device_entry_path()); }
     rt.keys_pending = true;
     hub.poke();

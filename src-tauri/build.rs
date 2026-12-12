@@ -47,6 +47,7 @@ fn main() {
         "auto_backup",
         "sync_resume",
         "request_camera",
+        "phone_action",
         "hub_status",
         "setup_create",
         "setup_join",

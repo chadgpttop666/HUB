@@ -64,3 +64,43 @@ pub async fn request_camera(window: tauri::WebviewWindow) -> Result<(), String> 
     window.state::<SystemBars>().0.run_mobile_plugin_async("camera", serde_json::json!({}))
         .await.map_err(|error| error.to_string())
 }
+
+pub(crate) fn device(app: &AppHandle, op: &str, value: &str) -> Result<String,String> {
+    let v: serde_json::Value = app.state::<SystemBars>().0
+        .run_mobile_plugin("accessKey", serde_json::json!({"op":op,"value":value}))
+        .map_err(|_|"Не удалось открыть ключ Android. Сохраните данные приложения.")?;
+    v["value"].as_str().map(str::to_owned).ok_or("Ответ Android недоступен".into())
+}
+
+#[tauri::command]
+pub async fn phone_action(window: tauri::WebviewWindow, action: String, value: Option<String>) -> Result<serde_json::Value,String> {
+    if window.label()!="main" {return Err(crate::store::LOCKED.into());}
+    let app=window.app_handle().clone();
+    let hub=app.state::<crate::hubsvc::Hub>();
+    let path=app.path().app_data_dir().map_err(|e|e.to_string())?.join("bio.sealed");
+    if action=="available" {return Ok(serde_json::json!(path.is_file()));}
+    if action!="login" {crate::trusted_shell(&window)?;}
+    match action.as_str() {
+        "disable" => {if path.exists(){std::fs::remove_file(path).map_err(|e|e.to_string())?;}}
+        "login"|"enable" => {
+            let login=action=="login";
+            let input=if login {std::fs::read_to_string(&path).map_err(|e|e.to_string())?} else {
+                let password=value.ok_or("Введите пароль")?;
+                if !crate::hubsvc::password_matches(hub.clone(), password.clone()).await? {return Err("Неверный пароль".into());}
+                password
+            };
+            let session=app.state::<crate::store::Store>().session();
+            let response:serde_json::Value=app.state::<SystemBars>().0.run_mobile_plugin_async("accessKey",
+                serde_json::json!({"op":if login {"bioOpen"} else {"bioSeal"},"value":input})).await
+                .map_err(|_|"Вход отменён или биометрия недоступна. Используйте пароль.")?;
+            if app.state::<crate::store::Store>().session()!=session {return Err("Сеанс изменился".into());}
+            let output=response["value"].as_str().ok_or("Нет ответа Android")?;
+            if login {crate::hubsvc::unlock(app.clone(),hub,Some(output.to_owned())).await?;}
+            else {crate::store::write_atomic(&path,output.as_bytes())?;}
+        }
+        "preview"|"share" => return app.state::<SystemBars>().0.run_mobile_plugin_async("phoneAction",
+            serde_json::json!({"op":action,"value":value.unwrap_or_default()})).await.map_err(|e|e.to_string()),
+        _=>return Err("Неизвестная команда".into())
+    }
+    Ok(serde_json::Value::Null)
+}

@@ -57,6 +57,7 @@ const tauriCore = {
   async windowFocused() { try { return await T.core.invoke("window_focused"); } catch { return true; } },
 
   /* пароль и замок */
+  phone: (action,value=null)=>T.core.invoke("phone_action",{action,value}),
   status: () => T.core.invoke("hub_status"),
   storageCheck: () => T.core.invoke("storage_check"),
   autoBackup: (action, options = {}) => T.core.invoke("auto_backup", { action, ...options }),

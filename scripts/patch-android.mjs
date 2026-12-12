@@ -47,6 +47,14 @@ if (!m.includes("local.hub.mobile.OrbitLauncher")) {
   });
   if (!m.includes("local.hub.mobile.OrbitLauncher")) throw new Error("В манифесте Android не найдено главное окно");
 }
+if (!m.includes("android.intent.action.SEND")) {
+  m=m.replace(/(<activity\b[^>]*android:name="local.hub.mobile.HubActivity"[^>]*>)/, `$1
+    <intent-filter>
+      <action android:name="android.intent.action.SEND" />
+      <category android:name="android.intent.category.DEFAULT" />
+      <data android:mimeType="*/*" />
+    </intent-filter>`);
+}
 const optional = [
   ["android.permission.MANAGE_EXTERNAL_STORAGE", process.env.HUB_ANDROID_SHARED_FOLDERS === "true"],
   ["android.permission.REQUEST_INSTALL_PACKAGES", Boolean(process.env.HUB_UPDATE_PUBLIC_KEY?.trim())],
@@ -60,7 +68,7 @@ if (!m.includes("android.permission.RECORD_AUDIO")) {
 for (const [permission, enabled] of optional) {
   if (!enabled) m = m.replace(new RegExp(`<uses-permission\\b[^>]*android:name="${permission.replaceAll(".", "\\.")}"[^>]*/>\\s*`, "g"), "");
 }
-for (const perm of [...optional.filter(([, enabled]) => enabled).map(([name]) => name), "android.permission.POST_NOTIFICATIONS", "android.permission.INTERNET", "android.permission.SCHEDULE_EXACT_ALARM", "android.permission.RECEIVE_BOOT_COMPLETED", "android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK", "android.permission.WAKE_LOCK"]) {
+for (const perm of [...optional.filter(([, enabled]) => enabled).map(([name]) => name), "android.permission.USE_BIOMETRIC", "android.permission.POST_NOTIFICATIONS", "android.permission.INTERNET", "android.permission.SCHEDULE_EXACT_ALARM", "android.permission.RECEIVE_BOOT_COMPLETED", "android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK", "android.permission.WAKE_LOCK"]) {
   if (!m.includes(perm)) m = m.replace(/<application/, `<uses-permission android:name="${perm}" />\n    <application`);
 }
 if (!m.includes("UpdateFileProvider")) {
@@ -77,6 +85,8 @@ if (!m.includes("CalendarAlarmReceiver")) {
         <action android:name="android.intent.action.BOOT_COMPLETED" />
         <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
         <action android:name="android.intent.action.TIME_SET" />
+        <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+        <action android:name="android.intent.action.DATE_CHANGED" />
         <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
       </intent-filter>
     </receiver>
@@ -117,7 +127,7 @@ const xml = join(sources, "res", "xml");
 mkdirSync(kotlin, { recursive: true });
 mkdirSync(xml, { recursive: true });
 rmSync(join(kotlin, "MainActivity.kt"), { force: true });
-for (const name of ["CalendarReminders.kt", "ChronosWidget.kt", "ChronosQuickActivity.kt", "HubActivity.kt", "InboxWidget.kt", "LauncherIcon.kt", "SystemBars.kt", "UpdateInstaller.kt"]) {
+for (const name of ["PrivateAccess.kt", "CalendarReminders.kt", "ChronosWidget.kt", "ChronosQuickActivity.kt", "HubActivity.kt", "InboxWidget.kt", "LauncherIcon.kt", "SystemBars.kt", "UpdateInstaller.kt"]) {
   copyFileSync(join("src-tauri", "android", name), join(kotlin, name));
 }
 cpSync(join("src-tauri", "android", "res"), join(sources, "res"), { recursive: true });

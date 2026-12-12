@@ -1,4 +1,5 @@
 /* syncui.js — статус синхронизации в шапке и разделы настроек: синхронизация, папки, конфликты, безопасность. */
+import { phoneOptions } from "./phone.js";
 import { diagnostics, recordFailure } from "./diagnostics.js";
 import { showPair } from "./pairing.js";
 import { core, inTauri } from "./core.js";
@@ -244,6 +245,7 @@ export function renderSyncSettings(el, ctx) {
       </div>`}
     </section>`;
   H.icons(el);
+  phoneOptions(el,passwordOptional);
   wire(el, ctx);
   updateSyncSettingsStatus(el);
   updateSyncFolderList(el, state.folders);

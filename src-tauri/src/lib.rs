@@ -767,6 +767,8 @@ pub fn run() {
             fs::create_dir_all(&paths.apps)?;
             app.manage(Store::with_outbox(paths.data.clone(), base.join("sync/outbox")));
             app.manage(hubsvc::Hub::new(base.clone()));
+            #[cfg(target_os = "android")]
+            let _ = app.state::<hubsvc::Hub>().phone.set(app.handle().clone());
             #[cfg(desktop)]
             app.manage(desktop::Desktop::new(base.clone()));
             #[cfg(desktop)]
@@ -850,6 +852,8 @@ pub fn run() {
             hubsvc::sync_resume,
             #[cfg(target_os = "android")]
             system_bars::request_camera,
+            #[cfg(target_os = "android")]
+            system_bars::phone_action,
             hubsvc::hub_status,
             hubsvc::setup_create,
             hubsvc::setup_join,

@@ -419,6 +419,21 @@ export function runLock() {
       const button = form.querySelector(".hub-lock__go");
       const message = form.querySelector(".hub-lock__msg");
       let lastChecked = "", preserveSelection = false, composing = false, manualRequested = false;
+      if (mode==="pass" && inTauri && document.documentElement.dataset.platform==="phone") {
+        core.phone("available").then(ok=>{
+          if (!ok || !current()) return;
+          const bio=document.createElement("button");
+          bio.type="button";bio.className="hub-btn";bio.textContent="Войти по биометрии";
+          form.append(bio);
+          bio.onclick=async()=>{
+            if (checking || committing) return;
+            committing=true;bio.disabled=true;input.readOnly=true;
+            try {await core.phone("login");finish();}
+            catch (err) {message.textContent=String(err);}
+            finally {committing=false;bio.disabled=false;input.readOnly=false;}
+          };
+        }).catch(()=>{});
+      }
       const current = () => !finished && mode === "pass" && input.isConnected;
       function schedule() {
         clearTimeout(autoTimer);
