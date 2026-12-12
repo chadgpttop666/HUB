@@ -27,7 +27,10 @@ export function phoneLifecycle({ready,lock,show,report}) {
     pending=true;
     try {
       const item=await core.phone("share");
-      if (ready() && (item?.text || item?.data)) show(item);
+      if (ready() && !document.hidden && item?.receipt && await show(item)) {
+        await core.phone("shareDone",item.receipt);
+        setTimeout(check,0);
+      }
     } catch (error) {if (ready()) report(String(error));}
     finally {pending=false;}
   }

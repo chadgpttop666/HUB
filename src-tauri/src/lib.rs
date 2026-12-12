@@ -25,6 +25,8 @@ mod store;
 mod system_bars;
 #[cfg(target_os = "android")]
 mod chronos_widget;
+#[cfg(any(target_os = "android", test))]
+mod share_pending;
 mod updates;
 #[cfg(windows)]
 mod windows_icon;
@@ -255,6 +257,7 @@ async fn quick_capture(
 #[tauri::command]
 async fn storage_check(window: WebviewWindow) -> Result<backup::Inventory,String> {
     trusted_shell(&window)?;
+    window.state::<hubsvc::Hub>().require_idle_transfer()?;
     let session=window.state::<Store>().session();
     tauri::async_runtime::spawn_blocking(move || {
         let db=window.state::<Store>();
@@ -267,6 +270,7 @@ async fn storage_check(window: WebviewWindow) -> Result<backup::Inventory,String
 #[tauri::command]
 async fn backup_export(window: WebviewWindow, password: String) -> Result<bool, String> {
     trusted_shell(&window)?;
+    window.state::<hubsvc::Hub>().require_idle_transfer()?;
     hubsvc::check_password(&password)?;
     let password = zeroize::Zeroizing::new(password);
     let session = window.state::<Store>().session();

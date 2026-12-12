@@ -3116,6 +3116,17 @@ await test("9 списков: 512 старых записей, подразде�
     eq(await app.locator("#section-nav [data-section][aria-pressed=true]").innerText(), "Без подраздела\n512");
     await move.getByRole("button", { name: "Переместить", exact: true }).click();
     await move.waitFor({ state: "hidden" });
+    await app.getByRole("button",{name:"Отменить",exact:true}).click();
+    await row(legacy.text).waitFor();
+    await row("Старая запись 001").waitFor();
+    eq(await app.locator("#section-nav [data-section][aria-pressed=true]").innerText(), "Без подраздела\n512");
+    await app.getByRole("button", { name: "Распределить записи" }).click();
+    await row(legacy.text).getByRole("checkbox").check();
+    await row("Старая запись 001").getByRole("checkbox").check();
+    await app.getByRole("button", { name: "Переместить", exact: true }).click();
+    await move.getByLabel("Подраздел назначения").selectOption({ label: "Чтение" });
+    await move.getByRole("button", { name: "Переместить", exact: true }).click();
+    await move.waitFor({state:"hidden"});
     eq(await box.evaluate(id => window.__hubShell.core.get("nine-lists", `records/${id}`), legacy.id), legacy,
       "перенос не переписал исходную запись");
     await section("Чтение").click();

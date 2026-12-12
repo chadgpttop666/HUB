@@ -203,6 +203,33 @@ mod tests {
     use super::*;
     use crate::store::{install_cloud_rebuild, recover_cloud_rebuild, Store};
     #[test]
+    fn damaged_point_cannot_replace_the_live_queue_or_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let key = DataKey::random();
+        let db = Store::with_outbox(base.join("data"),base.join("sync/outbox"));
+        db.open_with_key(key.clone(),true).unwrap();
+        db.set_json("hub","conflicts/test",&serde_json::json!({"v":1})).unwrap();
+        db.set_json("knowledge","notes/1",&serde_json::json!({"title":"local"})).unwrap();
+        let mut state = sync::State::for_restore("test");
+        state.seen.insert("peer".into(), 17);
+        let id = save(base,&key,&state).unwrap();
+        let initial = inventory(base).unwrap();
+        let incoming = base.join("stage");
+        let restored = stage(base,id,&key,&incoming).unwrap();
+        assert!(restored.paused);
+        assert_eq!(restored.seen["peer"],17);
+        assert_eq!(inventory(&incoming).unwrap(),initial);
+        let broken = folder(base,id);
+        let files = inventory(&broken).unwrap();
+        let path = files.keys().find(|f|Path::new(f).starts_with("sync/outbox")).unwrap();
+        fs::write(broken.join(path),b"truncated").unwrap();
+        assert!(stage(base,id,&key,&base.join("retry")).is_err());
+        assert!(stage(base,id,&DataKey::random(),&base.join("wrong")).is_err());
+        assert_eq!(inventory(base).unwrap(),initial);
+    }
+
+    #[test]
     fn return_point_retains_1015_records_and_queue() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path();

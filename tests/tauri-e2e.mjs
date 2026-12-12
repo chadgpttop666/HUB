@@ -416,6 +416,33 @@ try {
     await phone.until(async () => (await window.__hubShell.core.apps()).some(a => a.id === "notes-template"), 40000, "приложение на телефоне");
   });
 
+  await test("ПК: безопасный запуск изолирует установленное приложение без удаления данных", async () => {
+    await pc.js(async () => {
+      await window.__hubShell.core.set("notes-template","check-safe",{value:42});
+      return true;
+    });
+    for (const safe of [true,false]) {
+      await pc.js(async enabled => {
+        if(enabled) localStorage.setItem("hub:safe-boot","1");
+        else localStorage.removeItem("hub:safe-boot");
+        window.beforeRestart=true;
+        setTimeout(()=>location.reload(),100);
+        return true;
+      },safe);
+      await pc.until(async enabled => {
+        const shell=window.__hubShell;
+        if(window.beforeRestart || !shell?.unlocked || !shell.host?.apps.has("calendar")) return false;
+        return shell.host.apps.has("notes-template")===!enabled;
+      },20000,"список приложений после перезапуска",safe);
+      assert(await pc.js(async () => {
+        const core=window.__hubShell.core;
+        return (await core.apps()).some(a=>a.id==="notes-template" && a.source==="installed") &&
+          (await core.get("notes-template","check-safe"))?.value===42;
+      }),"данные расширения сохранены");
+      if(safe) assert(await pc.js(async()=>!document.querySelector('iframe[data-app="notes-template"]')),"нет фонового фрейма");
+    }
+  });
+
   await test("ПК: удаление приложения", async () => {
     await pc.js(async () => window.__hubShell.core.uninstallApp("notes-template", true));
     await pc.until(async () => !(await window.__hubShell.core.apps()).some(a => a.id === "notes-template"), 5000, "приложение удалено");

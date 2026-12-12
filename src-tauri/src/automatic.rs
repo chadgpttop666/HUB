@@ -108,7 +108,7 @@ mod windows_schedule {
                 id: format!("{:032x}", rand::random::<u128>()),
                 files: vec![],
             };
-            save(&config)?;
+            // Commit replacement settings only after the first verified archive.
             config
         } else {
             if !path.try_exists().map_err(|e| e.to_string())? {
@@ -188,6 +188,12 @@ pub async fn auto_backup(
     #[cfg(windows)]
     {
         use tauri::Manager;
+        if action == "due" || action == "enable" {
+            if let Err(error) = window.state::<crate::hubsvc::Hub>().require_idle_transfer() {
+                if action == "due" {return Ok("deferred".into());}
+                return Err(error);
+            }
+        }
         tauri::async_runtime::spawn_blocking(move || {
             windows_schedule::schedule(
                 &window.state::<crate::store::Store>(),
@@ -230,10 +236,18 @@ mod tests {
         )
         .unwrap();
         call("due").unwrap();
+        let config = temp.path().join("profile/auto.sealed");
+        let before = std::fs::read(&config).unwrap();
+        db.set_json("books","materials/b/m",&serde_json::json!({"files":["missing.epub"]})).unwrap();
+        let err = windows_schedule::schedule(&db,"enable",Some(dest.to_string_lossy().to_string()),
+            Some(7),Some("another password".into())).unwrap_err();
+        assert!(err.contains("missing.epub"));
+        assert_eq!(std::fs::read(config).unwrap(),before);
+        assert!(call("status").unwrap().contains("днях — 1"));
         call("off").unwrap();
         let series = std::fs::read_dir(&dest)
             .unwrap()
-            .next()
+            .find(|e| e.as_ref().unwrap().path().read_dir().unwrap().next().is_some())
             .unwrap()
             .unwrap()
             .path();

@@ -98,7 +98,28 @@ pub async fn phone_action(window: tauri::WebviewWindow, action: String, value: O
             if login {crate::hubsvc::unlock(app.clone(),hub,Some(output.to_owned())).await?;}
             else {crate::store::write_atomic(&path,output.as_bytes())?;}
         }
-        "preview"|"share" => return app.state::<SystemBars>().0.run_mobile_plugin_async("phoneAction",
+        "share"|"shareDone" => {
+            let store = app.state::<crate::store::Store>();
+            let session = store.session();
+            let key = store.data_key()?;
+            let pending = path.with_file_name("pending-share.sealed");
+            if action == "shareDone" {
+                crate::share_pending::acknowledge(&pending,&key,&value.ok_or("Нет номера отправления")?)?;
+            } else {
+                let item = match crate::share_pending::read(&pending,&key)? {
+                    Some(item) => item,
+                    None => {
+                        let item: serde_json::Value = app.state::<SystemBars>().0
+                            .run_mobile_plugin_async("phoneAction", serde_json::json!({"op":"share","value":""}))
+                            .await.map_err(|error| error.to_string())?;
+                        crate::share_pending::save(&pending,&key,item)?
+                    }
+                };
+                if store.session()!=session {return Err("Сеанс изменился".into());}
+                return Ok(item);
+            }
+        }
+        "preview" => return app.state::<SystemBars>().0.run_mobile_plugin_async("phoneAction",
             serde_json::json!({"op":action,"value":value.unwrap_or_default()})).await.map_err(|e|e.to_string()),
         _=>return Err("Неизвестная команда".into())
     }

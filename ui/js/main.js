@@ -1747,24 +1747,26 @@ async function start() {
   applyTheme();
   platform = st.platform || "pc";
   html.dataset.platform = platform;
-  phoneLifecycle({ready:()=>unlocked && hubReady,lock:lockNow,report:toast,show:item=>{
+  phoneLifecycle({ready:()=>unlocked && hubReady,lock:lockNow,report:toast,show:item=>new Promise(resolve=>{
     const dlg=document.createElement("dialog");
     dlg.className="hub-dialog";
     dlg.innerHTML=`<h2 class="hub-dialog__title">Передать в Корзину Хаба?</h2><p></p><form method="dialog"><button class="hub-btn">Отмена</button><button class="hub-btn hub-btn--primary" value="yes">Открыть черновик</button></form>`;
     dlg.querySelector("p").textContent=[item.name,item.text?.slice(0,200)].filter(Boolean).join(" · ");
     dlg.onclose=()=>{
       dlg.remove();
-      if (!unlocked || dlg.returnValue!=="yes") return;
+      if (!unlocked || locking) return resolve(false);
+      if (dlg.returnValue!=="yes") return resolve(true);
       go("today");
       const form=$("#capture-main"),input=form.querySelector(".hub-capture__input");
       try {
-        if(item.data) attachCapture(form,[new File([Uint8Array.from(atob(item.data),c=>c.charCodeAt(0))],(item.name||"document").replace(/[\\/]/g,"_"),{type:item.mime})]);
+        if(typeof item.data==="string") attachCapture(form,[new File([Uint8Array.from(atob(item.data),c=>c.charCodeAt(0))],(item.name||"document").replace(/[\\/]/g,"_"),{type:item.mime})]);
         if(item.text) input.value=[input.value,item.text].filter(Boolean).join("\n");
         input.dispatchEvent(new Event("input"));input.focus();
-      } catch(e) {toast(String(e));}
+        resolve(true);
+      } catch(e) {toast(String(e));resolve(false);}
     };
     document.body.append(dlg);dlg.showModal();
-  }});
+  })});
   updatePhoneLayout();
   updateSystemBar();
   html.dataset.view = "none";
@@ -1795,8 +1797,12 @@ async function start() {
 }
 
 /* после пароля: данные, приложения, «Сегодня» */
+let retryBackup;
 function checkAutoBackup() {
-  if (inTauri && unlocked) core.autoBackup("due").catch(() => {
+  clearTimeout(retryBackup);
+  if (inTauri && unlocked) core.autoBackup("due").then(result=>{
+    if (result==="deferred" && unlocked) retryBackup=setTimeout(checkAutoBackup,60000);
+  }).catch(() => {
     if (unlocked) toast("Не удалось создать автокопию. Проверьте папку и место на диске");
   });
 }

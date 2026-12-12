@@ -49,6 +49,8 @@ jobs:
         run: |
           npm run lint
           npm test
+          bash tests/signature.sh
+          node tests/rc.mjs
           npm run bench
 
       - name: Библиотеки Tauri для Linux
@@ -99,7 +101,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: screenshots
-          path: tests/out/*.png
+          path: |
+            tests/out/*.png
+            tests/out/rc/
           retention-days: 7
 
   windows:
@@ -132,15 +136,39 @@ jobs:
       - name: Сборка
         run: npx tauri build
 
-      - name: Тихое обновление поверх 0.1.7
+      - name: Установщик
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: hub-windows
+          path: src-tauri/target/release/bundle/nsis/*.exe
+          retention-days: 30
+
+  upgrade:
+    name: Windows с ${{ matrix.old }}
+    needs: windows
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        old: ['0.1.7', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.9']
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: hub-windows
+          path: candidate
+      - name: Установка поверх старой версии
         shell: pwsh
+        env:
+          OLD: ${{ matrix.old }}
         run: |
-          $base = Join-Path $env:RUNNER_TEMP 'Hub-0.1.7-setup.exe'
-          Invoke-WebRequest 'https://github.com/chadgpttop666/HUB/releases/download/v0.1.7/Hub-0.1.7-windows-x64-setup.exe' -OutFile $base
-          if ((Get-FileHash $base).Hash -ne '82BB64994D4340BFB751BB2E166AB29E982FD526ED3D17B63910A8BC1C34D71E') {
-            throw 'Не совпал SHA-256 предыдущего установщика'
-          }
-          $setup = (Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1).FullName
+          $old = $env:OLD
+          $name = "Hub-$old-windows-x64-setup.exe"
+          $hash = (Get-Content scripts/upgrade-checksums.json -Raw | ConvertFrom-Json -AsHashtable)[$name]
+          $base = Join-Path $env:RUNNER_TEMP $name
+          Invoke-WebRequest "https://github.com/chadgpttop666/HUB/releases/download/v$old/$name" -OutFile $base
+          if ((Get-FileHash $base).Hash -ne $hash) { throw 'Не совпал SHA-256 исходной версии' }
+          $setup = (Get-ChildItem candidate/*-setup.exe | Select-Object -First 1).FullName
           $destination = Join-Path $env:RUNNER_TEMP 'Hub-update-test'
           $executable = Join-Path $destination 'hub.exe'
           function Run-Installer($path, $arguments) {
@@ -153,7 +181,7 @@ jobs:
             return '{0}.{1}.{2}' -f $version.FileMajorPart, $version.FileMinorPart, $version.FileBuildPart
           }
           Run-Installer $base "/S /D=$destination"
-          if ((Installed-Version) -ne '0.1.7') { throw 'Исходная версия не установилась' }
+          if ((Installed-Version) -ne $old) { throw 'Исходная версия не установилась' }
           $data = Join-Path $env:APPDATA 'local.hub.desktop'
           New-Item -ItemType Directory -Force $data | Out-Null
           $marker = Join-Path $data 'update-test.txt'
@@ -168,13 +196,6 @@ jobs:
             Start-Sleep -Milliseconds 500
           }
           throw 'Хаб не открылся после обновления'
-
-      - name: Установщик
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: hub-windows
-          path: src-tauri/target/release/bundle/nsis/*.exe
-          retention-days: 30
 
   android:
     name: APK для Android
@@ -237,7 +258,18 @@ jobs:
         run: node scripts/patch-android.mjs
 
       - name: Сборка
-        run: npx tauri android build --apk --target aarch64
+        shell: bash
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3; do
+            if npx tauri android build --apk --target aarch64 2>&1 | tee "$RUNNER_TEMP/android.log"; then
+              exit 0
+            fi
+            if [[ "$attempt" == 3 ]] || ! grep -Eq '429|Too Many Requests|Connection timed out' "$RUNNER_TEMP/android.log"; then
+              exit 1
+            fi
+            sleep $((attempt * 45))
+          done
 
       - name: Проверить источник ключа
         id: signing
@@ -263,6 +295,7 @@ jobs:
           echo "собран: $APK"
           scripts/check-android-icon.sh "$ANDROID_HOME/build-tools/34.0.0/aapt2" "$APK"
           scripts/sign-apk.sh "$APK" "Hub.apk"
+          bash scripts/check-apk-upgrades.sh Hub.apk
 
       - name: APK
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -275,7 +308,7 @@ jobs:
   release:
     name: Публикация релиза
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, android]
+    needs: [windows, android, upgrade]
     runs-on: ubuntu-latest
     permissions:
       contents: write

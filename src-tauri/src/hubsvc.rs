@@ -234,6 +234,12 @@ impl Hub {
     fn sync_dir(&self) -> PathBuf {
         self.base.join("sync")
     }
+    pub(crate) fn require_idle_transfer(&self) -> Result<(), String> {
+        if self.busy.load(Ordering::SeqCst) {
+            return Err("Идёт обмен данными. Дождитесь его завершения и повторите проверку или копирование.".into());
+        }
+        Ok(())
+    }
     fn rt(&self) -> std::sync::MutexGuard<'_, Runtime> {
         self.rt.lock().unwrap_or_else(|e| e.into_inner())
     }

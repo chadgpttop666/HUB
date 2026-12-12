@@ -1,12 +1,27 @@
 import { chromium } from "playwright";
 import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { PNG } from "pngjs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 const port=7100+process.pid%1000;
 const server=spawn(process.execPath,["scripts/dev-server.mjs"],{env:{...process.env,PORT:String(port)},stdio:["ignore","pipe","inherit"]});
 const out="tests/out/rc";
 const report=[];
 let browser;
+const baseline=process.env.HUB_VISUAL_BASELINE;
+const widths=[320,360,390,911,1093,1366,1920];
+async function capture(page,name) {
+  const shot=await page.screenshot({path:out+"/"+name+".png",animations:"disabled",caret:"hide"});
+  if(!baseline) return;
+  const before=PNG.sync.read(await readFile(baseline+"/"+name+".png"));
+  const now=PNG.sync.read(shot);
+  assert.deepEqual([now.width,now.height],[before.width,before.height],name);
+  let changed=0;
+  for(let i=0;i<now.data.length;i+=4){
+    if([0,1,2].some(c=>Math.abs(now.data[i+c]-before.data[i+c])>20)) changed++;
+  }
+  if(changed>now.width*now.height*0.005) report.push({name,changed});
+}
 try {
   await mkdir(out,{recursive:true});
   for await (const line of server.stdout) if(line.toString().includes("http://localhost:")) break;
@@ -37,9 +52,9 @@ try {
     await page.evaluate(t=>window.__hubShell.state.setLocal("theme",t),theme);
     for(const screen of ["today","settings"]){
       await page.evaluate(s=>window.__hubShell.go(s),screen);
-      for(const width of [320,360,390,911,1093,1366,1920]){
+      for(const width of widths){
         await page.setViewportSize({width,height:width<400?800:900});
-        await page.screenshot({path:out+"/"+theme+"-"+screen+"-"+width+".png",animations:"disabled"});
+        await capture(page,theme+"-"+screen+"-"+width);
         const overflow=await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth);
         if(overflow>1) report.push({theme,screen,width,overflow});
         if(width!==360 && width!==1366) continue;
@@ -52,6 +67,23 @@ try {
       }
     }
   }
+  // Run inside each sandboxed document, not only the shell.
+  for(const theme of ["forest","mist"]) {
+    await page.evaluate(t=>window.__hubShell.state.setLocal("theme",t),theme);
+    for(const id of ["calendar","repetition","chronos","nine-lists","books","statistics","knowledge"]) {
+      await page.evaluate(id=>window.__hubShell.openApp(id),id);
+      const frame=page.frameLocator('iframe[data-app="'+id+'"]');
+      const body=frame.locator("body");
+      await body.waitFor({state:"visible",timeout:20000});
+      await body.evaluate(async el=>{await el.ownerDocument.fonts.ready;});
+      for(const width of [320,360,390,1366,1920]) {
+        await page.setViewportSize({width,height:width<400?800:900});
+        await capture(page,theme+"-"+id+"-"+width);
+        const overflow=await body.evaluate(el=>el.ownerDocument.documentElement.scrollWidth-el.ownerDocument.documentElement.clientWidth);
+        if(overflow>1) report.push({theme,screen:id,width,overflow});
+      }
+    }
+  }
   await writeFile(out+"/axe.json",JSON.stringify(report,null,2));
-  if(report.some(r=>r.overflow || r.issues?.length)) process.exitCode=1;
+  if(report.some(r=>r.overflow || r.changed || r.issues?.length)) process.exitCode=1;
 } finally { await browser?.close(); server.kill(); }

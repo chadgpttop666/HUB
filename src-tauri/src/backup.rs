@@ -57,10 +57,12 @@ fn add<W: Write + Seek>(zip: &mut ZipWriter<W>, name: &str, bytes: &[u8]) -> Res
 
 fn validate_file(store: &Store, record: &Record, key: &str, size: Option<u64>) -> Result<(), String> {
     let stat = store.stat(&record.namespace, key)?;
-    if stat.is_some_and(|stat| stat.kind == "blob" && size.is_none_or(|size| stat.size == size)) {
-        return Ok(());
+    match stat {
+        None => Err(format!("Отсутствует вложение {key} в {}. Проверьте завершение обмена и повторите проверку.",record.namespace)),
+        Some(file) if file.kind != "blob" => Err(format!("Неверный тип вложения {key}")),
+        Some(file) if size.is_some_and(|expected| file.size != expected) => Err(format!("Размер вложения {key} не совпадает с записью")),
+        _ => Ok(()),
     }
-    Err(format!("В записи {}/{} отсутствует или повреждено вложение {key}", record.namespace, record.key))
 }
 
 fn validate_links(store: &Store, record: &Record, value: &Value) -> Result<(), String> {
@@ -81,7 +83,7 @@ fn validate_links(store: &Store, record: &Record, value: &Value) -> Result<(), S
                 let base=record.key.trim_start_matches("materials/");
                 for (i,name) in files.as_array().ok_or("Некорректный список файлов книги")?.iter().enumerate() {
                     validate_file(store,record,&format!("material-files/{base}/{i}"),None)
-                        .map_err(|_|format!("Не найден файл книги «{}». Дождитесь загрузки или проверьте оригинал.",name.as_str().unwrap_or("без названия")))?;
+                        .map_err(|reason|format!("Файл книги «{}». {reason}",name.as_str().unwrap_or("без названия")))?;
                 }
             }
         }
