@@ -16,6 +16,7 @@ export function cards(count) {
 /** @returns {Generator<[string,string,object]>} Пространство, ключ и значение Hub API. */
 export function* fixture(full = false) {
   const scale = full ? 1 : 100;
+  yield ["statistics", "dashboards/rc", {v:1,id:"rc",title:"Контрольная панель",period:"week"}];
   yield ["repetition", "localstorage/tb-records", cards(10000 / scale)];
   yield ["repetition", "localstorage/tb-meta", {version:2, inboxMarked:true}];
   for (let i=0; i<50000/scale; i++) {
