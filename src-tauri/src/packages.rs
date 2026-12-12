@@ -425,6 +425,7 @@ pub fn install(pkg: &Package, store: &Store) -> Result<String, String> {
                 let mut manifest = pkg.manifest.clone();
                 manifest["installedAt"] = json!(crate::store::now_ms());
                 manifest["packageRevision"] = json!(revision);
+                manifest["packageFiles"] = json!(pkg.files.iter().map(|(path,bytes)| (path,bytes.len())).collect::<BTreeMap<_,_>>());
                 store.set_json(NS, &format!("apps/{}/manifest", p.id), &manifest)
             })();
             if result.is_err() { let _ = remove_prefix(store, &base); }

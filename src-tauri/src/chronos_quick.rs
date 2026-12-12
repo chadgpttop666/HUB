@@ -521,7 +521,7 @@ pub(crate) fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(all(desktop, not(windows)))]
-fn protect(bytes: &[u8], _: bool) -> Result<Vec<u8>, String> {
+pub(crate) fn protect(bytes: &[u8], _: bool) -> Result<Vec<u8>, String> {
     Ok(bytes.to_vec())
 }
 

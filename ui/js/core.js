@@ -57,6 +57,9 @@ const tauriCore = {
 
   /* пароль и замок */
   status: () => T.core.invoke("hub_status"),
+  storageCheck: () => T.core.invoke("storage_check"),
+  autoBackup: (action, options = {}) => T.core.invoke("auto_backup", { action, ...options }),
+  repairKeys: (contents, password) => T.core.invoke("repair_keys", { contents, password }),
   setupCreate: password => T.core.invoke("setup_create", { password }),
   setupJoin: (target, password) => T.core.invoke("setup_join", { target: Object.assign({ kind: "drive", token: "", clientId: "", clientSecret: "", path: "" }, target), password }),
   unlock: password => T.core.invoke("unlock", { password }),

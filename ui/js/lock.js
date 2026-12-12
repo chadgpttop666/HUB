@@ -47,6 +47,26 @@ export function runSetup(status) {
   return new Promise(resolve => {
     const el = screen();
     scene("pass");
+    if (status.profileError) {
+      el.innerHTML = card(`<form><h1 class="t-display">Не удалось открыть Хаб</h1>
+        <p>${esc(status.profileError)}</p><p>Данные не изменены. Для восстановления выберите последнюю исправную копию keys.json именно этого Хаба. Вход будет работать с паролем и ключом восстановления этой копии.</p>
+        <label class="hub-field">Файл ключей<input type="file" required></label>
+        <label class="hub-field">Пароль копии<input class="hub-input" type="password" required></label>
+        <p role="alert"></p><div class="hub-btn-row"><button type="button" class="hub-btn">Повторить</button>
+        <button class="hub-btn hub-btn--primary">Восстановить ключи</button></div></form>`);
+      el.querySelector("button").onclick = () => location.reload();
+      el.querySelector("form").onsubmit = async event => {
+        event.preventDefault();
+        const [file, password] = el.querySelectorAll("input");
+        try {
+          if (file.files[0].size > 4096) throw Error("Выберите файл ключей Хаба");
+          await core.repairKeys(await file.files[0].text(), password.value);
+          location.reload();
+        } catch (e) { el.querySelector('[role="alert"]').textContent = String(e.message || e); }
+        finally { password.value = ""; }
+      };
+      return;
+    }
     const s = { step: -1, name: name(), password: "", recovery: "", mode: "new" };
 
     function draw() {

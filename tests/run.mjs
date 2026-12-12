@@ -156,7 +156,7 @@ await test("копия на Android: несогласованный пароль
     await phone.getByLabel("Я записал ключ и убрал бумагу").check();
     await phone.getByRole("button", { name: "Дальше" }).click();
     await phone.locator('#navbar [data-go="settings"]').click();
-    await phone.locator("#settings-data summary").click();
+    await phone.locator("#settings-data summary").filter({hasText:"Резервная копия"}).click();
     await phone.getByRole("button", { name: "Сохранить резервную копию", exact: true }).click();
     const dialog = phone.getByRole("dialog", { name: "Резервная копия Хаба" });
     await dialog.getByLabel("Пароль для архива").fill("пароль архива");

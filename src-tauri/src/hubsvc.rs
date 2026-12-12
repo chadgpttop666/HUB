@@ -205,7 +205,15 @@ impl Hub {
         self.rt.lock().unwrap_or_else(|e| e.into_inner())
     }
     fn read_keys(&self) -> Option<KeyFile> {
-        serde_json::from_slice(&fs::read(self.keys_path()).ok()?).ok()
+        crate::profile::keys(&self.base).ok().flatten()
+    }
+
+    fn can_initialize(&self, allow_legacy: bool) -> Result<(), String> {
+        if crate::profile::keys(&self.base)?.is_some() {return Err("Хаб уже настроен".into());}
+        if crate::profile::empty_or_legacy(&self.base)? && !allow_legacy {
+            return Err("Для подключения нужен чистый профиль".into());
+        }
+        Ok(())
     }
     fn write_keys(&self, kf: &KeyFile) -> Result<(), String> {
         crate::store::write_atomic(&self.keys_path(), &serde_json::to_vec_pretty(kf).map_err(|e| e.to_string())?)
@@ -603,6 +611,7 @@ impl Hub {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HubStatus {
+    profile_error: Option<String>,
     setup_done: bool,
     unlocked: bool,
     has_old_data: bool,
@@ -612,9 +621,35 @@ pub struct HubStatus {
 
 #[tauri::command]
 pub fn hub_status(hub: State<'_, Hub>, store: State<'_, Store>) -> HubStatus {
-    let keys = hub.read_keys();
-    HubStatus { setup_done: keys.is_some(), unlocked: store.is_open(), has_old_data: !store.namespaces().is_empty(),
+    let (keys,legacy,profile_error) = match crate::profile::keys(&hub.base).and_then(|k| {
+        let old = k.is_none() && crate::profile::empty_or_legacy(&hub.base)?;
+        Ok((k,old))
+    }) {
+        Ok((keys,old)) => (keys,old,None),
+        Err(error) => (None,false,Some(error))
+    };
+    HubStatus { profile_error, setup_done: keys.is_some(), unlocked: store.is_open(), has_old_data: legacy,
         password_optional: keys.as_ref().and_then(|keys| hub.device_password(keys)).is_some(), platform: PLATFORM }
+}
+
+#[tauri::command]
+pub async fn repair_keys(window: tauri::WebviewWindow, contents: String, password: String) -> Result<(),String> {
+    if window.label()!="main" || contents.len()>4096 { return Err("Выберите файл ключей Хаба".into()); }
+    tauri::async_runtime::spawn_blocking(move || {
+        let hub=window.state::<Hub>();
+        let _setup=hub.setup.lock().unwrap_or_else(|e|e.into_inner());
+        if window.state::<Store>().is_open() || crate::profile::keys(&hub.base).ok().flatten().is_some() {
+            return Err("Профиль уже настроен".into());
+        }
+        let file=crate::profile::parse(contents.as_bytes())?;
+        crate::profile::verify(&hub.base,&file,&zeroize::Zeroizing::new(password))?;
+        let path=hub.keys_path();
+        if path.try_exists().map_err(|e|e.to_string())? {
+            let original=fs::read(&path).map_err(|e|e.to_string())?;
+            crate::store::write_atomic(&hub.base.join(format!("keys-damaged-{}",now_ms())),&original)?;
+        }
+        hub.write_keys(&file)
+    }).await.map_err(|e|e.to_string())?
 }
 
 pub(crate) fn check_password(p: &str) -> Result<(), String> {
@@ -627,9 +662,7 @@ pub(crate) fn check_password(p: &str) -> Result<(), String> {
 #[tauri::command]
 pub async fn setup_create(app: AppHandle, hub: State<'_, Hub>, store: State<'_, Store>, password: Option<String>) -> Result<String, String> {
     let _setup = hub.setup.lock().unwrap_or_else(|e| e.into_inner());
-    if hub.read_keys().is_some() {
-        return Err("Хаб уже настроен".into());
-    }
+    hub.can_initialize(true)?;
     let device_only = password.is_none();
     let password = zeroize::Zeroizing::new(match password {
         Some(password) => { check_password(&password)?; password }
@@ -678,7 +711,8 @@ pub async fn backup_restore(window: tauri::WebviewWindow, password: String) -> R
         let hub = app.state::<Hub>();
         let store = app.state::<Store>();
         let _setup = hub.setup.lock().unwrap_or_else(|e| e.into_inner());
-        if hub.keys_path().exists() || store.is_open() { return Err("Хаб уже настроен".into()); }
+        hub.can_initialize(false)?;
+        if store.is_open() { return Err("Хаб уже настроен".into()); }
         require_empty_directory(store.root())?;
         require_empty_directory(&hub.sync_dir())?;
         require_empty_directory(&hub.base.join("pending"))?;
@@ -1068,9 +1102,7 @@ pub async fn sync_connect(hub: State<'_, Hub>, store: State<'_, Store>, target: 
 #[tauri::command]
 pub async fn setup_join(app: AppHandle, hub: State<'_, Hub>, store: State<'_, Store>, target: Target, password: String) -> Result<(), String> {
     let _setup = hub.setup.lock().unwrap_or_else(|e| e.into_inner());
-    if hub.read_keys().is_some() {
-        return Err("Хаб на этом устройстве уже настроен".into());
-    }
+    hub.can_initialize(false)?;
     let target = test_target(target);
     let kf = remote_keys(&target)?.ok_or("Хаб не видит существующую папку «Hub». Войдите в тот же аккаунт Google с Client ID и Client Secret с первого устройства. На первом устройстве дождитесь синхронизации.")?;
     let key = crypto::unlock_password(&kf, &password)?;
@@ -1251,6 +1283,33 @@ pub fn folder_forget(hub: State<'_, Hub>, store: State<'_, Store>, id: String) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_never_overwrites_a_damaged_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let hub = Hub::new(base.to_owned());
+        let data = base.join("data");
+        fs::create_dir_all(data.join("hub")).unwrap();
+        assert!(hub.can_initialize(false).is_ok());
+        fs::write(data.join("hub/note.json"), b"{}").unwrap();
+        assert!(hub.can_initialize(true).is_ok());
+        assert!(hub.can_initialize(false).is_err());
+        let note = crypto::seal(&DataKey::random(), b"private");
+        fs::write(data.join("hub/note.json"), &note).unwrap();
+        assert!(hub.can_initialize(true).is_err());
+        for path in [base.join("keys.json"), data.join(".restore-keys")] {
+            fs::write(&path, b"broken").unwrap();
+            assert!(hub.can_initialize(true).is_err());
+            assert!(hub.can_initialize(false).is_err());
+            assert_eq!(fs::read(&path).unwrap(), b"broken");
+            fs::remove_file(path).unwrap();
+        }
+        assert_eq!(fs::read(data.join("hub/note.json")).unwrap(), note);
+        fs::write(data.join("hub/note.json"), b"{}").unwrap();
+        fs::write(data.join(".records-v2"), b"broken").unwrap();
+        assert!(hub.can_initialize(true).is_err());
+    }
 
     #[test]
     fn device_entry_only_opens_the_original_password_wrapper() {

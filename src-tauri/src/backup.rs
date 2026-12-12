@@ -74,6 +74,29 @@ fn validate_links(store: &Store, record: &Record, value: &Value) -> Result<(), S
                 }
             }
         }
+        "books" if record.key.starts_with("materials/") => {
+            if let Some(files)=value.get("files") {
+                let base=record.key.trim_start_matches("materials/");
+                for (i,name) in files.as_array().ok_or("Некорректный список файлов книги")?.iter().enumerate() {
+                    validate_file(store,record,&format!("material-files/{base}/{i}"),None)
+                        .map_err(|_|format!("Не найден файл книги «{}». Дождитесь загрузки или проверьте оригинал.",name.as_str().unwrap_or("без названия")))?;
+                }
+            }
+        }
+        "hub" if record.key.starts_with("apps/") && record.key.ends_with("/manifest") => {
+            let root=record.key.trim_end_matches("/manifest");
+            let base=match value["packageRevision"].as_str(){
+                Some(rev)=>format!("{root}/releases/{rev}"),
+                None=>format!("{root}/files"),
+            };
+            let entry=value["entry"].as_str().unwrap_or("index.html");
+            validate_file(store,record,&format!("{base}/{entry}"),None)?;
+            if let Some(files)=value["packageFiles"].as_object(){
+                for (path,size) in files {
+                    validate_file(store,record,&format!("{base}/{path}"),Some(size.as_u64().ok_or("Размер файла пакета не указан")?))?;
+                }
+            }
+        }
         "nine-lists" if record.key.starts_with("records/") => {
             if let Some(files) = value["attachments"].as_array() {
                 let id = record.key.trim_start_matches("records/");
@@ -108,11 +131,66 @@ fn validate_links(store: &Store, record: &Record, value: &Value) -> Result<(), S
 
 fn linked_record(record: &Record) -> bool {
     match record.namespace.as_str() {
-        "hub" => record.key.starts_with("inbox/") || record.key.starts_with("deliveries/"),
+        "books" => record.key.starts_with("materials/"),
+        "hub" => (record.key.starts_with("apps/") && record.key.ends_with("/manifest")) || record.key.starts_with("inbox/") || record.key.starts_with("deliveries/"),
         "nine-lists" => record.key.starts_with("records/"),
         "knowledge" => record.key.starts_with("attachments/") && record.key.ends_with("/meta"),
         _ => false,
     }
+}
+
+#[derive(Default,Serialize)]
+pub(crate) struct Usage {
+    pub records:usize, pub files:usize, pub bytes:u64, pub duplicates:usize,
+}
+
+#[derive(Default,Serialize)]
+pub(crate) struct Inventory {
+    pub modules: std::collections::BTreeMap<String,Usage>,
+    #[serde(skip)]
+    pub hashes: std::collections::BTreeMap<(String,String),[u8;32]>,
+}
+
+pub(crate) fn inspect(store:&Store)->Result<Inventory,String>{
+    use sha2::{Sha256,Digest};
+    let mut result=Inventory::default();
+    let mut seen=BTreeSet::new();
+    store.backup_snapshot(|namespaces|{
+        for ns in namespaces {
+            let dump=store.backup_inventory(&ns)?;
+            let usage=result.modules.entry(ns.clone()).or_default();
+            for (key,value) in dump.json {
+                if dump.blobs.contains_key(&key){return Err("Дублирование записи и файла".into());}
+                let record=Record{namespace:ns.clone(),key:key.clone(),mime:None};
+                validate_links(store,&record,&value)?;
+                let bytes=serde_json::to_vec(&value).map_err(|e|e.to_string())?;
+                usage.bytes+=bytes.len() as u64;
+                usage.records+=1;
+                result.hashes.insert((ns.clone(),key),Sha256::digest(bytes).into());
+            }
+            for key in dump.blobs.keys() {
+                let bytes=store.get_blob(&ns,key)?.ok_or("Вложение отсутствует")?;
+                let hash:[u8;32]=Sha256::digest(&bytes).into();
+                if !seen.insert(hash){usage.duplicates+=1;}
+                usage.files+=1;
+                usage.bytes+=bytes.len() as u64;
+                result.hashes.insert((ns.clone(),key.clone()),hash);
+            }
+        }
+        Ok(())
+    })?;
+    Ok(result)
+}
+
+pub(crate) fn verified_archive(dir:&std::path::Path, store:&Store, password:&str, progress:impl FnMut(usize))->Result<tempfile::NamedTempFile,String>{
+    let file=tempfile::NamedTempFile::new_in(dir).map_err(|e|e.to_string())?;
+    let file=write(file,store,password,progress)?;
+    file.as_file().sync_all().map_err(|e|e.to_string())?;
+    let scratch=tempfile::tempdir_in(store.root().parent().ok_or("Нет каталога для проверки")?).map_err(|e|e.to_string())?;
+    let target=Store::new(scratch.path().join("test"));
+    restore(file.reopen().map_err(|e|e.to_string())?,&target,password,|_|{})?;
+    inspect(&target)?;
+    Ok(file)
 }
 
 pub(crate) fn write<W: Write + Seek>(
@@ -306,6 +384,23 @@ mod tests {
         *bytes.last_mut().unwrap() ^= 1;
         fs::write(&path, bytes).unwrap();
         assert!(write(Cursor::new(Vec::new()), &source, PASSWORD, |_| {}).is_err());
+    }
+
+    #[test]
+    fn missing_book_and_package_block_installation() {
+        let temp=tempfile::tempdir().unwrap();
+        let db=Store::new(temp.path().join("data"));
+        db.open_with_key(DataKey::random(),true).unwrap();
+        db.set_json("books","materials/b/m",&json!({"files":["history.epub"]})).unwrap();
+        assert!(inspect(&db).err().unwrap().contains("history.epub"));
+        assert!(write(Cursor::new(vec![]),&db,PASSWORD,|_|{}).is_err());
+        db.set_blob("books","material-files/b/m/0","",b"epub").unwrap();
+        db.set_json("hub","apps/test/manifest",&json!({"packageFiles":{"style.css":3}})).unwrap();
+        db.set_blob("hub","apps/test/files/index.html","",b"entry").unwrap();
+        assert!(inspect(&db).is_err());
+        db.set_blob("hub","apps/test/files/style.css","",b"css").unwrap();
+        assert_eq!(inspect(&db).unwrap().modules["books"].files,1);
+        verified_archive(temp.path(),&db,PASSWORD,|_|{}).unwrap();
     }
 
     #[test]

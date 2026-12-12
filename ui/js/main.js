@@ -13,7 +13,7 @@ import { aiGuide, showAiPrompt } from "./help.js";
 import { renderUpdates } from "./updates.js";
 import { cachedThemeSchedule, canonicalThemeId, themeAt, themeScheduleFor, validThemeTime } from "./theme-time.js";
 import { applyBrand, restoreLauncherBrand, renderBrand } from "./branding.js";
-import { openBackupExport } from "./backup.js";
+import { bindStorage, openBackupExport } from "./backup.js";
 import { createMyDay } from "./my-day.js";
 import { dayPrefix, shiftDay } from "./my-day-data.js";
 import { dayReviewSources, readChronosActivity } from "./statistics-data.js";
@@ -1116,6 +1116,9 @@ function renderSettings() {
         ? '<button class="hub-btn" type="button" data-go="sync"><i data-icon="cloud"></i>К настройкам синхронизации</button>'
         : '<button class="hub-btn" type="button" data-act="open-data"><i data-icon="folder"></i>Открыть папку</button>'}
       </div>
+      <details class="shell-guide" data-storage><summary>Хранилище и автокопии</summary>
+        <button class="hub-btn" type="button" data-check>Проверить хранилище</button><p role="status"></p>
+      </details>
       <details class="shell-guide"><summary>Резервная копия</summary>
         <button class="hub-btn" type="button" data-act="backup-export"><i data-icon="file-archive"></i>Сохранить резервную копию</button>
       </details>` : ""}
@@ -1127,6 +1130,7 @@ function renderSettings() {
       <div class="hub-btn-row"><button class="hub-btn" type="button" data-act="devtools">Открыть DevTools</button></div>
     </section>` : ""}
     ${platform !== "phone" ? renderShortcuts(desktopKeys) : ""}`;
+  bindStorage(el);
   renderBrand($("#settings-brand"), toast, platform);
   el.querySelectorAll(".shell-shortcut-group").forEach((group, i) => { group.open = !!openGroups[i]; });
   $("#settings-shortcuts")?.addEventListener("click", event => {
@@ -1752,6 +1756,12 @@ async function start() {
 }
 
 /* после пароля: данные, приложения, «Сегодня» */
+function checkAutoBackup() {
+  if (inTauri && unlocked) core.autoBackup("due").catch(() => {
+    if (unlocked) toast("Не удалось создать автокопию. Проверьте папку и место на диске");
+  });
+}
+setInterval(checkAutoBackup, 3600000);
 async function enterHub() {
   let apps;
   [, desktopKeys, apps] = await Promise.all([
@@ -1769,6 +1779,7 @@ async function enterHub() {
   }
   refreshShortcuts();
   unlocked = true; lastActivity = Date.now();
+  checkAutoBackup();
   // имя, введённое при настройке (до того, как появились данные), переезжает в общие настройки
   if (typeof state.settings.name !== "string") { let n = ""; try { n = localStorage.getItem("hub:name") || ""; } catch { /* нет */ } state.setSetting("name", n); }
   setDevice(syncStatus.device || (platform === "phone" ? "phone" : "pc"));

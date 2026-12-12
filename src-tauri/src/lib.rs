@@ -2,6 +2,8 @@
 //! список приложений, протокол hubapp:// для песочниц, уведомления, Ctrl+Alt+Пробел.
 
 mod backup;
+mod automatic;
+mod profile;
 mod branding;
 #[cfg(any(desktop, target_os = "android"))]
 mod chronos_quick;
@@ -247,6 +249,18 @@ async fn quick_capture(
 }
 
 #[tauri::command]
+async fn storage_check(window: WebviewWindow) -> Result<backup::Inventory,String> {
+    trusted_shell(&window)?;
+    let session=window.state::<Store>().session();
+    tauri::async_runtime::spawn_blocking(move || {
+        let db=window.state::<Store>();
+        let inventory=backup::inspect(&db)?;
+        if db.session()!=session {return Err("Сеанс завершён".into());}
+        Ok(inventory)
+    }).await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
 async fn backup_export(window: WebviewWindow, password: String) -> Result<bool, String> {
     trusted_shell(&window)?;
     hubsvc::check_password(&password)?;
@@ -257,8 +271,7 @@ async fn backup_export(window: WebviewWindow, password: String) -> Result<bool, 
         backup_progress(&worker, "export", None);
         let dir = worker.app_handle().path().app_cache_dir().map_err(|e| e.to_string())?;
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let file = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-        backup::write(file, &worker.state::<Store>(), &password, |n| backup_progress(&worker, "export", Some(n)))
+        backup::verified_archive(&dir, &worker.state::<Store>(), &password, |n| backup_progress(&worker, "export", Some(n)))
     }).await.map_err(|e| e.to_string())??;
     if window.state::<Store>().session() != session { return Err("Сеанс сохранения завершён".into()); }
     let day = quick::iso(store::now_ms());
@@ -827,6 +840,9 @@ pub fn run() {
             package_install,
             app_uninstall,
             theme_remove,
+            hubsvc::repair_keys,
+            storage_check,
+            automatic::auto_backup,
             hubsvc::hub_status,
             hubsvc::setup_create,
             hubsvc::setup_join,

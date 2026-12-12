@@ -230,14 +230,22 @@ jobs:
       - name: Сборка
         run: npx tauri android build --apk --target aarch64
 
-      - name: Ключ подписи (постоянный, из кэша)
-        uses: actions/cache@v4
+      - name: Проверить источник ключа
+        id: signing
+        env:
+          FROM_SECRET: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        run: echo "configured=$FROM_SECRET" >> "$GITHUB_OUTPUT"
+
+      - name: Переходный режим старого ключа (только чтение)
+        if: steps.signing.outputs.configured != 'true' && vars.HUB_SIGNING_MIGRATED != 'true'
+        uses: actions/cache/restore@v4
         with:
           path: ~/.hub-keystore
           key: hub-android-keystore-v1
 
       - name: Подпись
         env:
+          HUB_LEGACY_SIGNING: ${{ vars.HUB_SIGNING_MIGRATED != 'true' }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_SIGNING_CERT_SHA256: 3a11e27832b41b74f597ec6957ca1ff984e672faf80542620eda7c2c9b697470
