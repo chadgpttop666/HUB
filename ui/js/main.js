@@ -1025,7 +1025,9 @@ function openLayoutEditor() {
   });
 }
 
-const settingsSyncDescription = () => syncStatus.configured
+const settingsSyncDescription = () => syncStatus.paused
+  ? "данные зашифрованы · обмен приостановлен до проверки"
+  : syncStatus.configured
   ? "данные зашифрованы · синхронизация настроена"
   : "данные зашифрованы · только на этом устройстве";
 
@@ -1588,7 +1590,8 @@ function applySyncStatus(st) {
   const panel = $("#settings-sync");
   const description = $("#settings-sync-description");
   if (description) description.textContent = settingsSyncDescription();
-  if (previous.configured !== st.configured || previous.kind !== st.kind || previous.dataPath !== st.dataPath) {
+  if (previous.configured !== st.configured || previous.kind !== st.kind || previous.dataPath !== st.dataPath
+      || !!previous.paused !== !!st.paused || JSON.stringify(previous.returnPoints || []) !== JSON.stringify(st.returnPoints || [])) {
     if (panel && (st.configured || !panel.querySelector("#gc-id"))) renderSyncSettings(panel, syncCtx());
   } else {
     updateSyncSettingsStatus(panel);

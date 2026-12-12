@@ -116,7 +116,7 @@ export function folderConflicts(st = syncStatus) { return (st.folders || []).red
 export function folderProblems(st = syncStatus) { return (st.folders || []).filter(f => !f.path || !f.started || f.problem).length; }
 
 export function syncPillTarget(dataConflicts) {
-  if (["error", "offline", "running"].includes(syncStatus.state) || syncStatus.pending || syncStatus.maintenanceProblem) return "sync";
+  if (syncStatus.paused || ["error", "offline", "running"].includes(syncStatus.state) || syncStatus.pending || syncStatus.maintenanceProblem) return "sync";
   if (dataConflicts) return "sync-conflicts";
   if (folderConflicts() || folderProblems()) return "folders";
   return "sync";
@@ -132,6 +132,7 @@ export function syncPill(dataConflicts, style) {
   let state = "ok", icon = "cloud-check", text = `Обмен завершён · ${when(st.lastSync)}`, short = "";
   if (!st.lastSync) { state = "pending"; icon = "clock"; text = "Ожидает первой синхронизации"; }
   if (st.state === "running") { state = "busy"; icon = "refresh-cw"; text = `${phaseText(st)}…`; }
+  else if (st.paused) { state = "pending"; icon = "clock"; text = "Обмен приостановлен после возврата базы"; short = "Пауза"; }
   else if (st.state === "offline") { state = "offline"; icon = "cloud-off"; text = "Нет сети · данные сохранены на устройстве"; short = "Нет сети"; }
   else if (st.state === "error") { state = "conflict"; icon = "triangle-alert"; text = "Синхронизация не прошла"; short = "Ошибка синхр."; }
   else if (st.pending) { state = "pending"; icon = "clock"; text = `${pendingText(st.pending)} в очереди отправки`; short = "Ждёт отправки"; }
@@ -285,7 +286,7 @@ export function updateSyncSettingsStatus(el) {
   button.disabled = st.state === "running" || !!st.paused;
   el.querySelector('[data-sync="disconnect"]').disabled = button.disabled;
   el.querySelector('[data-sync="rebuild"]').disabled = button.disabled;
-  if (button.disabled) button.setAttribute("aria-busy", "true");
+  if (st.state === "running") button.setAttribute("aria-busy", "true");
   else button.removeAttribute("aria-busy");
 }
 

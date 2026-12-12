@@ -25,11 +25,15 @@ try {
     const expired=await makePair(sample,Date.now()-400000);
     const failed=await Promise.all([[expired.qr,expired.code],["hub-drive-9."+qr,code],[qr,code.slice(1)],[qr.slice(0,-5),code]]
       .map(args=>readPair(...args).then(()=>false,()=>true)));
+    const {setSyncStatus,syncPill}=await import("/js/syncui.js");
+    setSyncStatus({configured:true,paused:true,state:"idle",lastSync:Date.now()});
+    const paused=syncPill(0,"full").includes("Обмен приостановлен");
     const mock={state:"error",lastAttempt:123,problem:{kind:"my-secret",message:"test-token"},path:"/private/title",pending:3,transfer:{attachment:"mail@example.com"}};
     recordFailure(mock);
     recordFailure({...mock,lastAttempt:124,problem:{code:"space",kind:"error"}});
-    return {good,failed,log:diagnostics(mock),plain:qr.includes("test-token")||qr.includes(code)};
+    return {paused,good,failed,log:diagnostics(mock),plain:qr.includes("test-token")||qr.includes(code)};
   });
+  assert(results.paused);
   assert.deepEqual(results.good,{clientId:"test.apps.googleusercontent.com",clientSecret:"test-token"});
   assert(results.failed.every(Boolean) && !results.plain);
   assert(!/my-secret|test-token|private|title|@/.test(results.log));

@@ -1967,7 +1967,9 @@ await test("Статистика: дела, Корзина, автоматиче
     await categories.getByText("Категория занятия сохранена.").waitFor();
     const color = categories.getByLabel("Цвет категории «Самообучение»");
     await color.fill("#a439c9");
+    await categories.getByText("Цвет сохранён.", { exact: true }).waitFor();
     await categories.getByLabel("Приоритет категории «Самообучение»").check();
+    await categories.getByText("Приоритет сохранён.", { exact: true }).waitFor();
     await overview.evaluate(() => window.__hubShell.openApp("statistics", { open: "overview" }, "app.open"));
     await stats.getByRole("heading", { name: "Приоритетные категории" }).waitFor();
     eq(await stats.locator("#priority-time").innerText(), "30 мин");
