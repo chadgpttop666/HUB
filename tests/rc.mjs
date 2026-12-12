@@ -7,6 +7,8 @@ const port=7100+process.pid%1000;
 const server=spawn(process.execPath,["scripts/dev-server.mjs"],{env:{...process.env,PORT:String(port)},stdio:["ignore","pipe","inherit"]});
 const out="tests/out/rc";
 const report=[];
+const moduleAudit=process.argv.includes("--audit-modules") ? await readFile("node_modules/axe-core/axe.min.js","utf8") : null;
+const moduleResults=[];
 let browser;
 const baseline=process.env.HUB_VISUAL_BASELINE;
 const widths=[320,360,390,911,1093,1366,1920];
@@ -26,8 +28,9 @@ try {
   await mkdir(out,{recursive:true});
   for await (const line of server.stdout) if(line.toString().includes("http://localhost:")) break;
   browser=await chromium.launch();
-  const page=await browser.newPage({viewport:{width:360,height:800}});
-  page.setDefaultTimeout(6000);
+  const page=await browser.newPage({timezoneId:"UTC",locale:"ru-RU",viewport:{width:360,height:800}});
+  page.setDefaultTimeout(10000);
+  await page.clock.setFixedTime(new Date("2026-12-10T12:15:00Z"));
   await page.goto("http://localhost:"+port);
   await page.getByRole("button",{name:/Начать без пароля/}).click();
   await page.check("#su-layout");
@@ -47,6 +50,7 @@ try {
   await page.getByText("Вернуть сторонние приложения",{exact:true}).click();
   await page.waitForSelector("#screen-today:not([hidden])");
   assert.equal(await page.evaluate(()=>localStorage.getItem("hub:safe-boot")),null);
+  await page.locator("#today-cards .shell-card-skeleton").first().waitFor({state:"hidden",timeout:20000});
   await page.addScriptTag({path:"node_modules/axe-core/axe.min.js"});
   for(const theme of ["forest","mist","solid","empire","marble"]){
     await page.evaluate(t=>window.__hubShell.state.setLocal("theme",t),theme);
@@ -76,8 +80,24 @@ try {
       const body=frame.locator("body");
       await body.waitFor({state:"visible",timeout:20000});
       await body.evaluate(async el=>{await el.ownerDocument.fonts.ready;});
+      if (id==="repetition") {
+        await frame.locator("#tab-rep").press("ArrowRight");
+        await frame.locator('#tab-base[aria-selected="true"]').waitFor();
+        await frame.locator("#tab-base").press("Home");
+        await frame.locator('#tab-rep[aria-selected="true"]').waitFor();
+      }
       for(const width of [320,360,390,1366,1920]) {
         await page.setViewportSize({width,height:width<400?800:900});
+        if (moduleAudit && (width===360 || width===1366)) {
+          const child=await (await page.locator('iframe[data-app="'+id+'"]').elementHandle()).contentFrame();
+          if (!await child.evaluate(()=>!!window.axe)) await child.evaluate(moduleAudit);
+          const findings=await child.evaluate(async()=>{
+            const {violations,incomplete}=await window.axe.run({runOnly:{type:"tag",values:["wcag2a","wcag2aa","wcag21a","wcag21aa"]}});
+            return {issues:violations.map(v=>[v.id,v.nodes.map(n=>n.target)]),manual:incomplete.map(v=>v.id)};
+          });
+          moduleResults.push({id,theme,width,...findings});
+          await writeFile(out+"/modules.json",JSON.stringify(moduleResults,null,2));
+        }
         if (id==="statistics" && width===320) {
           const card=frame.locator('.dashboard-card[data-kind="number"][data-size="small"]').first();
           await card.waitFor();
@@ -90,5 +110,5 @@ try {
     }
   }
   await writeFile(out+"/axe.json",JSON.stringify(report,null,2));
-  if(report.some(r=>r.overflow || r.changed || r.issues?.length)) process.exitCode=1;
+  if(moduleResults.some(r=>r.issues.length) || report.some(r=>r.overflow || r.changed || r.issues?.length)) process.exitCode=1;
 } finally { await browser?.close(); server.kill(); }

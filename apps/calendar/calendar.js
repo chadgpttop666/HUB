@@ -49,8 +49,8 @@ function dayButtons(days, compact) {
   return days.map((d, i) => {
     const date = iso(d);
     const occasions = window.HubOccasions?.onDate(date).length;
-    const label = dateLabel(date) + (occasions ? ` · Памятные даты: ${occasions}` : "");
-    return `<button type="button" data-date="${date}" aria-pressed="${date === selected}" ${date === today() ? 'aria-current="date"' : ""} aria-label="${escape(label)}"><span>${weekdays[i]}</span>${compact ? " " + d.getDate() : `<strong>${d.getDate()}</strong>`}${occasions ? '<span class="occasion-mark" aria-hidden="true"></span>' : ""}</button>`;
+    const label = weekdays[i] + " " + d.getDate() + " · " + dateLabel(date) + (occasions ? ` · Памятные даты: ${occasions}` : "");
+    return `<button type="button" data-date="${date}" aria-pressed="${date === selected}" ${date === today() ? 'aria-current="date"' : ""} aria-label="${escape(label)}"><span>${weekdays[i]}</span>${compact ? " " + d.getDate() : ` <strong>${d.getDate()}</strong>`}${occasions ? '<span class="occasion-mark" aria-hidden="true"></span>' : ""}</button>`;
   }).join("");
 }
 function eventAttrs(e) {
@@ -101,7 +101,7 @@ function renderWeek(days, date) {
     <div class="week-body"><div class="week-hours">${hours}</div>
     ${days.map((d, i) => {
       const current = iso(d) === today(), minute = mins(hm(new Date()));
-      return `<div class="week-column" aria-label="${escape(dateLabel(iso(d)))}" ${current ? "data-current" : ""}>${
+      return `<div class="week-column" role="group" aria-label="${escape(dateLabel(iso(d)))}" ${current ? "data-current" : ""}>${
         blocks[i].map(({ event: e, start, end, lane, lanes }) => {
           const span = 100 / lanes;
           return `<button ${eventAttrs(e).replace('class="event-button"', `class="event-button week-event${end - start < 45 ? " short" : ""}"`)}

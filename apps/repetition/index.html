@@ -428,14 +428,14 @@
     <input type="search" id="q" class="search" placeholder="Поиск: теория, автор, термин, слово из конспекта  —  клавиша /" aria-label="Поиск по базе" autocomplete="off" spellcheck="false">
   </div>
   <div id="timerbar" class="timerbar hidden" role="timer" aria-live="off"></div>
-  <div class="tabs" id="repetition-tabs" role="tablist">
-    <button class="tab" id="tab-rep" data-tab="rep">Повторение <span class="badge" id="tab-rep-badge"></span></button>
-    <button class="tab" id="tab-base" data-tab="base">База <span class="badge" id="tab-base-badge"></span></button>
-    <button class="tab" id="tab-player" data-tab="player">Плеер <span class="badge" id="tab-player-badge"></span></button>
+  <div class="tabs" id="repetition-tabs" role="tablist" aria-label="Разделы повторения">
+    <button class="tab" id="tab-rep" role="tab" aria-controls="section-rep" data-tab="rep">Повторение <span class="badge" id="tab-rep-badge"></span></button>
+    <button class="tab" id="tab-base" role="tab" aria-controls="section-base" data-tab="base">База <span class="badge" id="tab-base-badge"></span></button>
+    <button class="tab" id="tab-player" role="tab" aria-controls="section-player" data-tab="player">Плеер <span class="badge" id="tab-player-badge"></span></button>
   </div>
 
-  <div id="section-rep"></div>
-  <div id="section-base" class="hidden"></div>
+  <div role="tabpanel" aria-labelledby="tab-rep" id="section-rep"></div>
+  <div role="tabpanel" aria-labelledby="tab-base" id="section-base" class="hidden"></div>
   <section id="section-statistics-review" class="hidden">
     <h2 class="hub-section-title">Подробно о повторении</h2>
     <div id="review-report"></div>
@@ -443,7 +443,7 @@
   <div id="section-search" class="hidden" aria-live="polite"></div>
   <div id="section-settings" class="hidden"></div>
   <div id="section-plan" class="hidden"></div>
-  <div id="section-player" class="hidden"></div>
+  <div role="tabpanel" aria-labelledby="tab-player" id="section-player" class="hidden"></div>
 </div>
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
@@ -1885,7 +1885,8 @@ function renderHeader() {
   for (const k of ["rep", "base", "player"]) {
     const active = !searching && activeTab === k;
     $("tab-" + k).classList.toggle("active", active);
-    $("tab-" + k).setAttribute("aria-pressed", String(active));
+    $("tab-" + k).setAttribute("aria-selected", String(active));
+    $("tab-" + k).tabIndex = active || ((searching || activeTab === "settings") && k === "rep") ? 0 : -1;
   }
   for (const k of ["rep", "base", "settings", "player"]) $("section-" + k).classList.toggle("hidden", searching || activeTab !== k);
   const pb = $("tab-player-badge"), nb = db.plan.rewards.balance;
@@ -1900,6 +1901,18 @@ function tagHTML(r) {
   return tg ? `<span class="tag">${esc(tg)}</span>` : "";
 }
 // ответы за сегодня: id вопроса → последний ответ (журнал идёт по порядку, поэтому читаем с конца)
+$("repetition-tabs").addEventListener("keydown", event => {
+  const tabs = [...event.currentTarget.querySelectorAll('[role="tab"]')];
+  const pos = tabs.indexOf(event.target);
+  if (pos < 0 || event.altKey || event.ctrlKey || event.metaKey) return;
+  const next = {Home:0, End:tabs.length-1, ArrowLeft:(pos+tabs.length-1)%tabs.length, ArrowRight:(pos+1)%tabs.length}[event.key];
+  if (!Number.isInteger(next)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  tabs[next].focus();
+  tabs[next].click();
+});
+
 function todayAnswers(t) {
   const dn = dayNum(t), m = new Map();
   for (let i = db.log.length - 1; i >= 0; i--) {

@@ -381,6 +381,7 @@ const tabKey = () => `workspace-tabs/${currentVault()}`;
 function renderTabs() {
   tabs = tabs.filter(id => visibleInVault(getNote(id)));
   const bar = element("note-tabs");
+  bar.setAttribute("role", tabs.length || pdfTabs.size ? "tablist" : "group");
   bar.replaceChildren(...tabs.map(id => {
     const note = getNote(id);
     const group = document.createElement("div");
