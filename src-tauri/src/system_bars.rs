@@ -57,3 +57,10 @@ pub async fn share_book_image(window: tauri::WebviewWindow, request: tauri::ipc:
     window.state::<SystemBars>().0.run_mobile_plugin_async("shareBookImage", serde_json::json!({ "name": name }))
         .await.map_err(|error| error.to_string())
 }
+
+#[tauri::command]
+pub async fn request_camera(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" { return Err(crate::store::LOCKED.into()); }
+    window.state::<SystemBars>().0.run_mobile_plugin_async("camera", serde_json::json!({}))
+        .await.map_err(|error| error.to_string())
+}

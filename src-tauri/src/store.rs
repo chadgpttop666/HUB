@@ -248,7 +248,7 @@ impl Store {
             return Err("Местные данные изменились во время скачивания. Запустите восстановление ещё раз.".into());
         }
         // Оформление и параметры устройства живут рядом с базой, но принадлежат этому устройству.
-        for key in ["themes", "settings-local"] {
+        for key in ["themes", "settings-local", "device"] {
             let from = self.key_base("hub", key)?;
             let to = staged.key_base("hub", key)?;
             if from.is_dir() {
@@ -966,6 +966,32 @@ mod tests {
         s.acknowledge_changes(|_| true).unwrap();
         assert!(s.changes().is_empty());
         assert_eq!(s.namespaces(), vec!["hub".to_string()]);
+    }
+
+    #[test]
+    fn restart_after_each_rebuild_rename() {
+        for stop in 0..=7 {
+            let dir = tempfile::tempdir().unwrap();
+            let base = dir.path();
+            let txn = base.join(".cloud-rebuild");
+            fs::create_dir_all(txn.join("previous/sync")).unwrap();
+            for name in REBUILD_PATHS {
+                write_atomic(&base.join(name), b"old").unwrap();
+                write_atomic(&txn.join("incoming").join(name), b"new").unwrap();
+            }
+            write_atomic(&txn.join("ready"), b"").unwrap();
+            for (i,name) in REBUILD_PATHS.iter().enumerate() {
+                if stop > 2*i { fs::rename(base.join(name),txn.join("previous").join(name)).unwrap(); }
+                if stop > 2*i+1 { fs::rename(txn.join("incoming").join(name),base.join(name)).unwrap(); }
+            }
+            if stop == 7 { write_atomic(&txn.join("committed"),b"").unwrap(); }
+            for _ in 0..2 {
+                recover_cloud_rebuild(base).unwrap();
+                for name in REBUILD_PATHS {
+                    assert_eq!(fs::read(base.join(name)).unwrap(), if stop==7 { b"new" } else { b"old" });
+                }
+            }
+        }
     }
 
     #[test]

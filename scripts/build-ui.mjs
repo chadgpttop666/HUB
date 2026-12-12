@@ -15,6 +15,10 @@ export function build({ quiet = false } = {}) {
   rmSync(dist, { recursive: true, force: true });
   mkdirSync(dist, { recursive: true });
   cpSync(join(root, "ui"), dist, { recursive: true });
+  const dep = name => join(root, "node_modules", name);
+  cpSync(dep("qrcode-generator/dist/qrcode.mjs"), join(dist, "js/qrcode.js"));
+  cpSync(dep("jsqr/LICENSE"), join(dist, "js/jsqr-LICENSE.txt"));
+  writeFileSync(join(dist, "js/jsqr.js"), readFileSync(dep("jsqr/dist/jsQR.js"), "utf8") + "\nexport default self.jsQR;\n");
   mkdirSync(join(dist, "brand"), { recursive: true });
   cpSync(join(root, "docs", "branding", "orbit", "app-icon.svg"), join(dist, "brand", "orbit.svg"));
   cpSync(join(root, "APP_SPEC.md"), join(dist, "APP_SPEC.md"));

@@ -1,6 +1,8 @@
 //! Переносимая зашифрованная копия записей. Пути ZIP не используются при восстановлении.
 
-use crate::crypto::{self, DataKey, KeyFile};
+use crate::crypto::{self, KeyFile};
+#[cfg(test)]
+use crate::crypto::DataKey;
 use crate::safe_files::bounded_read;
 use crate::store::Store;
 use serde::{Deserialize, Serialize};

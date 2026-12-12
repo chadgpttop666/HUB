@@ -32,8 +32,20 @@ class PdfOpenArgs {
     lateinit var uri: String
 }
 
-@TauriPlugin(permissions = [Permission(strings = [Manifest.permission.RECORD_AUDIO], alias = "microphone")])
+@TauriPlugin(permissions = [Permission(strings = [Manifest.permission.CAMERA], alias = "camera"), Permission(strings = [Manifest.permission.RECORD_AUDIO], alias = "microphone")])
 class SystemBars(private val activity: Activity) : Plugin(activity) {
+    @Command
+    fun camera(invoke: Invoke) {
+        if (getPermissionState("camera") == PermissionState.GRANTED) invoke.resolve()
+        else requestPermissionForAlias("camera", invoke, "cameraResult")
+    }
+
+    @PermissionCallback
+    fun cameraResult(invoke: Invoke) {
+        if (getPermissionState("camera") == PermissionState.GRANTED) invoke.resolve()
+        else invoke.reject("Доступ к камере запрещён")
+    }
+
     @Command
     fun microphone(invoke: Invoke) {
         if (getPermissionState("microphone") == PermissionState.GRANTED) invoke.resolve()

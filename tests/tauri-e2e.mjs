@@ -397,7 +397,9 @@ try {
       const key = "inbox/local-rebuild-test";
       await state.save("settings-local", { ...state.local, theme: "mist" });
       await core.set("hub", key, { id: "local-rebuild-test", text: "Только местная правка" });
-      await core.syncRebuild();
+      const preview = await core.syncRebuild();
+      if (preview.installed || !preview.localOnly || !await core.get("hub", key)) throw Error("Нет безопасного сравнения");
+      await core.syncRebuild(preview.token);
       const status = await core.syncStatus();
       const { json } = await core.dump("hub", "inbox");
       return {
@@ -409,6 +411,16 @@ try {
       };
     });
     assert(restored.connected && restored.remote && !restored.local, JSON.stringify(restored));
+    await phone.js(async () => {
+      const {core} = window.__hubShell;
+      const [id] = (await core.syncStatus()).returnPoints;
+      const diff = await core.syncRebuild(null, id);
+      await core.syncRebuild(diff.token, id);
+      if (!(await core.syncStatus()).paused || !await core.get("hub", "inbox/local-rebuild-test"))
+        throw Error("После возврата потеряна правка или обмен не приостановлен");
+      await core.syncResume();
+      if ((await core.syncStatus()).paused) throw Error("Обмен остался на паузе");
+    });
     assert(restored.theme === "mist" && restored.path.endsWith("/data"), JSON.stringify(restored));
   });
 } finally {

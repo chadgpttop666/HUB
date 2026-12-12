@@ -4,6 +4,7 @@ import { core, inTauri } from "./core.js";
 import { applyBrand } from "./branding.js";
 import { greetingText } from "./themes.js";
 import { driveGuide } from "./help.js";
+import { bindScanner } from "./pairing.js";
 import { watchBackup } from "./backup.js";
 
 const H = window.HubUI;
@@ -142,6 +143,7 @@ export function runSetup(status) {
         <h1 class="t-display" style="margin:0">Подключить к существующему хабу</h1>
         <p class="hub-muted" style="margin:var(--space-2) 0 var(--space-5)">Используйте тот же Google-аккаунт и OAuth-клиент, что на первом устройстве, затем введите пароль хаба.</p>
         ${driveClientFields(s)}
+        ${!s.token ? '<button data-scan class="hub-btn" type="button">Сканировать QR с ПК</button><div role="status"></div>' : ''}
         <div class="hub-btn-row" style="margin-top:var(--space-4)"><button class="hub-btn" type="button" data-step="google" disabled><i data-icon="external-link"></i>${s.token ? "Google подключён" : "Войти в Google"}</button></div>
         <label class="hub-field" style="margin-top:var(--space-5)"><span class="hub-label">Пароль хаба</span><input class="hub-input hub-input--lg hub-input--secret" type="password" id="su-jp" autocomplete="current-password"></label>
         <p class="hub-hint${msg ? " hub-hint--error" : ""}" id="su-jmsg">${msg ? `${H.icon("circle-alert")}${esc(msg)}` : ""}</p>
@@ -151,6 +153,7 @@ export function runSetup(status) {
     }
 
     function wire() {
+      bindScanner(el);
       const form = el.querySelector("form");
       el.querySelectorAll("[data-choose]").forEach(b => b.addEventListener("click", () => { s.mode = b.dataset.choose; s.step = 0; draw(); }));
       el.querySelectorAll("[data-step]").forEach(b => b.addEventListener("click", () => act(b.dataset.step, b)));

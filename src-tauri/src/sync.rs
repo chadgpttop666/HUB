@@ -30,6 +30,8 @@ const SEP: char = '\u{1}';
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 pub struct State {
+    #[serde(default)]
+    pub paused: bool,
     pub device: String,
     /// номер последнего отправленного куска своего журнала
     pub seq: u64,
@@ -149,6 +151,29 @@ impl Revision {
 }
 
 impl State {
+    pub(crate) fn check_against(&self, local: &Self) -> Result<(), String> {
+        // Номер резервируется до загрузки. Проверяем известные пакеты и версии, без требования сплошной нумерации.
+        let missing = |dev: &String, n: &u64| self.seen.get(dev).copied().unwrap_or(0) < *n
+            && !self.applied_ahead.get(dev).is_some_and(|set| set.contains(n));
+        if local.seen.iter().any(|(dev, n)| missing(dev, n))
+            || local.applied_ahead.iter().any(|(dev, list)| list.iter().any(|n| missing(dev, n))) {
+            return Err("В облаке отсутствуют уже известные пакеты. Повторите после полного обмена.".into());
+        }
+        for id in local.versions.keys() {
+            let (ns, key) = split_id(id);
+            if local.dirty.contains_key(id) || local_only(ns, key) { continue; }
+            let mut observed = self.revision(id).map(|r| r.clock()).unwrap_or_default();
+            for op in self.branches.get(id).into_iter().flatten() {
+                op.revision().include_in(&mut observed);
+            }
+            if local.revision(id).is_some_and(|rev| !rev.in_clock(&observed))
+                || local.branches.get(id).into_iter().flatten().any(|op| !op.revision().in_clock(&observed)) {
+                return Err("В облаке отсутствуют подтверждённые версии. Повторите после полного обмена.".into());
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn for_restore(platform: &str) -> Self {
         Self { device: new_device_id(platform), bootstrapped: true, ..Default::default() }
     }
@@ -241,6 +266,8 @@ pub struct Segment {
 #[derive(Default, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
+    pub files_received: usize,
+    pub files_sent: usize,
     pub pushed: usize,
     pub received: usize,
     pub applied: usize,
@@ -520,6 +547,7 @@ pub(crate) fn pull(
             match prefetched.remove(&(dev, seq)).map_or_else(|| entry.read(r), Ok) {
                 Ok(seg) => {
                     rep.journals_downloaded += 1;
+                    rep.files_received += seg.ops.iter().filter(|op| op.blob.is_some()).count();
                     rep.received += seg.ops.len();
                     complete.insert((dev, seq), true);
                     let peer = st.peers.entry(dev.into()).or_default();
@@ -763,6 +791,7 @@ fn send_segment(
     let o = r.run(&["rcat", &crypt(&format!("hub/changes-{}/{seq:08}.json", st.device))], Some(&bytes));
     if !o.ok { return Err(SyncError::from_output(&o)); }
     for op in &seg.ops { st.dirty.remove(&id_of(&op.ns, &op.key)); }
+    rep.files_sent += seg.ops.iter().filter(|op| op.blob.is_some()).count();
     rep.pushed += seg.ops.len();
     progress(ExchangeStep::Sending, st, rep)
 }
@@ -1028,6 +1057,23 @@ pub fn resolve_conflict(root: &Path, keep_rel: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rebuild_checks_confirmed_revisions_not_reserved_numbers() {
+        let mut local = State::for_restore("pc");
+        local.seq = 10;
+        let mut cloud = State::for_restore("phone");
+        let k = id_of("knowledge", "notes/1");
+        local.versions.insert(k.clone(), (2, "pc".into()));
+        cloud.versions.insert(k.clone(), (1, "pc".into()));
+        assert!(cloud.check_against(&local).is_err());
+        cloud.versions.insert(k.clone(), (2, "pc".into()));
+        assert!(cloud.check_against(&local).is_ok());
+        local.seen.insert("other".into(), 5);
+        assert!(cloud.check_against(&local).is_err());
+        cloud.seen.insert("other".into(), 7);
+        assert!(cloud.check_against(&local).is_ok());
+    }
+
     use super::*;
     use crate::rclone::Target;
 

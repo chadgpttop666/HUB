@@ -1,15 +1,20 @@
 //! Архивы принадлежат конкретной настройке и профилю. Чужие файлы не перечисляем.
+#[cfg(any(windows, test))]
 use serde::{Deserialize, Serialize};
+#[cfg(any(windows, test))]
 use std::collections::BTreeSet;
 
+#[cfg(any(windows, test))]
 const DAY: u64 = 86_400_000;
 
+#[cfg(any(windows, test))]
 #[derive(Clone, Serialize, Deserialize)]
 struct Generation {
     at: u64,
     digest: String,
 }
 
+#[cfg(any(windows, test))]
 /// По одной последней проверенной копии на период, UTC, начало недели в понедельник.
 fn keep(files: &[Generation]) -> BTreeSet<u64> {
     let (mut days, mut weeks, mut months) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());

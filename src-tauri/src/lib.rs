@@ -2,6 +2,7 @@
 //! список приложений, протокол hubapp:// для песочниц, уведомления, Ctrl+Alt+Пробел.
 
 mod backup;
+mod checkpoint;
 mod automatic;
 mod profile;
 mod branding;
@@ -29,6 +30,7 @@ mod windows_icon;
 use serde::Serialize;
 use serde_json::Value;
 use std::fs;
+#[cfg(target_os = "android")]
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use store::{Dump, RecordPreview, Stat, Store};
@@ -843,6 +845,9 @@ pub fn run() {
             hubsvc::repair_keys,
             storage_check,
             automatic::auto_backup,
+            hubsvc::sync_resume,
+            #[cfg(target_os = "android")]
+            system_bars::request_camera,
             hubsvc::hub_status,
             hubsvc::setup_create,
             hubsvc::setup_join,

@@ -45,6 +45,8 @@ fn main() {
         "repair_keys",
         "storage_check",
         "auto_backup",
+        "sync_resume",
+        "request_camera",
         "hub_status",
         "setup_create",
         "setup_join",

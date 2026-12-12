@@ -51,6 +51,9 @@ const optional = [
   ["android.permission.MANAGE_EXTERNAL_STORAGE", process.env.HUB_ANDROID_SHARED_FOLDERS === "true"],
   ["android.permission.REQUEST_INSTALL_PACKAGES", Boolean(process.env.HUB_UPDATE_PUBLIC_KEY?.trim())],
 ];
+if (!m.includes("android.permission.CAMERA")) {
+  m = m.replace(/<application/, '<uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n    <application');
+}
 if (!m.includes("android.permission.RECORD_AUDIO")) {
   m = m.replace(/<application/, '<uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <application');
 }

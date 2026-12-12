@@ -66,6 +66,8 @@
     "allow-repair-keys",
     "allow-storage-check",
     "allow-auto-backup",
+    "allow-sync-resume",
+    "allow-request-camera",
     "allow-hub-status",
     "allow-setup-create",
     "allow-setup-join",
