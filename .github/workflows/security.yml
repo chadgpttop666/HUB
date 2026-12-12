@@ -39,6 +39,12 @@ jobs:
             "$(go env GOPATH)/bin/govulncheck" -mode source -scan module -json
           ) > audit/rclone-audit.json
         continue-on-error: true
+      - name: Сводка для проверки релиза
+        if: always()
+        run: |
+          jq -c '(.vulnerabilities.list[]?, .warnings[]?[]?) | [.package.name,.package.version,.advisory.id,.advisory.title,.versions.patched]' audit/cargo-audit.json
+          jq -c 'select(.finding) | [.finding.osv,.finding.trace[0].module,.finding.fixed_version]' audit/rclone-audit.json | sort -u
+          jq '.metadata.vulnerabilities' audit/npm-audit.json
       - name: Сохранить отчёты
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
