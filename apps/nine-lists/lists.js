@@ -1771,7 +1771,14 @@ hub.inbox.onItem(async (item, { id: deliveryId, type }) => {
   try { await receive; } finally { imports.delete(item.id); }
 });
 hub.inbox.trash.watch(() => void refreshTrash());
-hub.apps.onOpen(action => { if (["trash", "projects", "backlog"].includes(action.open)) select(action.open); });
+hub.apps.onOpen(async action => {
+  await ready;
+  if(action.open==="record"){
+    const raw=records.get(action.id);
+    if(raw&&!raw.trashedAt){const entry=currentRecord(raw);select(entry.list);edit(entry,null);}
+    return;
+  }
+  if (["trash", "projects", "backlog"].includes(action.open)) select(action.open); });
 hub.on("app.visibility", visible => {
   if (visible && isTrash()) void refreshTrash();
   if (!visible && isTrash()) { sharedTrash = []; receivingTrash++; trashLoading = false; render(); }

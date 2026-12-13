@@ -474,6 +474,12 @@ hub.data.watch(pinsKey, async (_, { source }) => {
 hub.today.onAction(() => { selected = today(); render(); });
 hub.apps.onOpen(async action => {
   await ready;
+  if(action.open==="proposal" && typeof action.title==="string"){
+    bookTarget=null;
+    $("activity").value=action.title.slice(0,180);
+    $("activity").focus();
+    return;
+  }
   if (action.open === "categories") { window.HubChronosCategories.open(action.date || selected); return; }
   if (action.open === "book-reading" && action.sourceApp === "books" && typeof action.title === "string" && idPattern.test(action.id || "")) {
     bookTarget = { id: action.id, name: "Чтение · " + action.title.trim() };

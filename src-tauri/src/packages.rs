@@ -56,6 +56,7 @@ pub struct Preview {
     pub source: String,
     /// уже установлено: версия
     pub installed: Option<String>,
+    pub trust: Value,
     /// почему нельзя ставить (пусто — можно)
     pub errors: Vec<String>,
     /// что нарушает правила APP_SPEC.md, но не мешает работе
@@ -113,6 +114,7 @@ pub fn is_package_zip(path: &Path) -> bool {
 /// Прочитать папку или zip. В архиве допускается одна общая папка верхнего уровня.
 pub fn read(path: &Path) -> Result<Package, String> {
     let mut files = BTreeMap::new();
+    let mut ignored = false;
     let mut visited = 0;
     let mut seen = std::collections::BTreeSet::new();
     let mut total = 0;
@@ -137,7 +139,7 @@ pub fn read(path: &Path) -> Result<Package, String> {
                 let p = entry.path();
                 let rel = p.strip_prefix(path).map_err(|e| e.to_string())?.to_str().ok_or("Имя файла не читается")?;
                 let rel = safe_rel(rel).ok_or("Недопустимый путь в пакете")?;
-                if skip(&rel) { continue; }
+                if skip(&rel) { ignored = true; continue; }
                 if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
                     open(&p, true).map_err(|e| e.to_string())?;
                     stack.push(p);
@@ -159,6 +161,7 @@ pub fn read(path: &Path) -> Result<Package, String> {
             if !matches!(entry_kind, 0 | 0o100000 | 0o040000) { return Err("В пакете есть ссылка или специальный файл".into()); }
             let name = entry.name().map_err(|e| format!("Имя файла в ZIP не читается: {e}"))?;
             let rel = safe_rel(name.trim_end_matches('/')).ok_or("Недопустимый путь в ZIP")?;
+            if !entry.is_dir() && skip(&rel) { ignored = true; }
             if !entry.is_dir() && !skip(&rel) { add(rel, entry.size(), &mut entry)?; }
         }
     }
@@ -177,6 +180,9 @@ pub fn read(path: &Path) -> Result<Package, String> {
     } else {
         return Err("в пакете нет manifest.json (приложение) или theme.json (тема)".into());
     };
+    if files.contains_key("hub-signature.json") && (ignored || kind != Kind::App) {
+        return Err("В подписанном приложении не допускаются исключённые файлы или каталоги".into());
+    }
     let manifest: Value = serde_json::from_slice(&files[mfile]).map_err(|e| format!("{mfile} не читается: {e}"))?;
     Ok(Package { kind, manifest, files, source })
 }
@@ -299,7 +305,11 @@ pub fn check(pkg: &Package, store: &Store) -> Preview {
             installed = store.get_json(NS, &format!("themes/{id}")).ok().flatten().map(|v| s(&v, "version"));
         }
     }
+    let trust = if pkg.kind==Kind::App && errors.is_empty() {
+        crate::extension_signing::inspect(pkg, store, &id).unwrap_or_else(|error|{errors.push(error);Value::Null})
+    } else {Value::Null};
     Preview {
+        trust,
         kind: pkg.kind,
         id,
         name,
@@ -423,6 +433,9 @@ pub fn install(pkg: &Package, store: &Store) -> Result<String, String> {
                     store.set_blob(NS, &format!("{base}{relative}"), "", bytes)?;
                 }
                 let mut manifest = pkg.manifest.clone();
+                if let Some(key)=p.trust["key"].as_str() {
+                    manifest["publisherKey"]=json!(key);
+                }
                 manifest["installedAt"] = json!(crate::store::now_ms());
                 manifest["packageRevision"] = json!(revision);
                 manifest["packageFiles"] = json!(pkg.files.iter().map(|(path,bytes)| (path,bytes.len())).collect::<BTreeMap<_,_>>());
@@ -456,12 +469,20 @@ pub fn remove_prefix(store: &Store, prefix: &str) -> Result<usize, String> {
 /// Удалить приложение; с data = true — и его данные (карточку, доставки оставляем разбирать хабу).
 pub fn uninstall_app(store: &Store, id: &str, data: bool) -> Result<(), String> {
     if !valid_ns(id) || id == NS || BUILTIN_IDS.contains(&id) { return Err("Это приложение нельзя удалить".into()); }
+    if !data {
+        if let Some(m)=store.get_json(NS,&format!("apps/{id}/manifest"))? {
+            if let Some(key)=m["publisherKey"].as_str(){
+                store.set_json(NS,&format!("developer-keys/{id}"),&json!(key))?;
+            }
+        }
+    }
     remove_prefix(store, &format!("apps/{id}/"))?;
     let _ = store.remove(NS, &format!("cards/{id}"));
     if data && valid_ns(id) {
         for (k, _) in store.keys(id)? {
             store.remove(id, &k)?;
         }
+        store.remove(NS,&format!("developer-keys/{id}"))?;
     }
     Ok(())
 }

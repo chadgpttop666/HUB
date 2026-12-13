@@ -51,6 +51,7 @@ jobs:
           npm test
           bash tests/signature.sh
           node tests/rc.mjs
+          node tests/features.mjs
           npm run bench
 
       - name: Библиотеки Tauri для Linux
@@ -150,7 +151,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        old: ['0.1.7', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.9']
+        old: ['0.1.7', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.9', '0.9.10']
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093

@@ -402,3 +402,21 @@ html[data-device-entry] button[data-go="lock"] { display: none; }
   100% { opacity: 0; transform: translate(var(--x), 9px) rotate(var(--r)); }
 }
 @media (prefers-reduced-motion: reduce) { .hub-celebration { display: none; } }
+
+/* The safe-start action belongs to the login form, not below the viewport. */
+.shell-lock { overflow-x: hidden; scrollbar-width: none; }
+.shell-lock::-webkit-scrollbar { display: none; }
+.shell-lock .hub-lock { position: relative; inset: auto; min-height: 100%; height: auto; box-sizing: border-box; }
+.shell-lock .hub-lock__form [data-safe] { margin: var(--space-1) auto; display: block; }
+@media (max-height: 480px) {
+  .shell-lock .hub-lock:has(.hub-lock__form:not([hidden])) .hub-lock__clock,
+  .shell-lock .hub-lock:has(.hub-lock__form:not([hidden])) .hub-lock__date { display: none; }
+  .shell-lock .hub-lock__hint { pointer-events: none; }
+}
+
+.discovery-form { display:grid; gap:14px; padding:20px; max-height:80dvh; overflow:auto; overflow-wrap:anywhere; }
+.discovery-form :is(fieldset,section) { min-width:0; border:1px solid currentColor; border-radius:12px; padding:10px; margin-bottom:6px; }
+.discovery-form input[type=number] { width:4em; color:inherit; background:transparent; border:1px solid currentColor; border-radius:5px; padding:4px; }
+.discovery-form label { display:block; }
+.discovery-form .hub-btn { white-space:normal; height:auto; min-height:32px; }
+.hub-command [data-links] { flex-shrink:0; }

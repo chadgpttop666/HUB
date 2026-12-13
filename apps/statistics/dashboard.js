@@ -761,7 +761,13 @@
   hub.data.watch("assignments/", () => invalidate());
   hub.on("app.visibility", visible => { if (visible && shown) invalidate(true); });
   hub.theme.onChange(() => { if (shown) invalidate(); });
-  window.HubDashboard = { show(visible) {
+  window.HubDashboard = {
+    async open(id,card){
+      if(!validId(id))return;
+      panelId=id;
+      await refresh();
+      if(card)Array.from(root.querySelectorAll("[data-card]")).find(el=>el.dataset.card===card)?.scrollIntoView({block:"center"});
+    }, show(visible) {
     root.hidden = !visible;
     if (shown !== visible) {
       shown = visible;

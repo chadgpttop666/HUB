@@ -41,8 +41,10 @@ let themes = [];
 let view = { name: "today", app: null };
 let desktopKeys;
 let activeShellKeys = shellShortcuts();
+import {createRules} from "./rules.js";
 const builtIn = id => host?.apps.get(id)?.source === "builtin";
 const showAchievement = (kind, parent) => celebrate(kind, { enabled: state.settings.celebrations !== false, parent });
+const rules=createRules({enabled:builtIn,openApp,toast,refresh:key=>host.refreshData("nine-lists",[key])});
 const myDay = createMyDay({
   builtIn,
   unlocked: () => unlocked,
@@ -1045,6 +1047,7 @@ function renderSettings() {
   el.innerHTML = `
     <div><h1 class="hub-page-title">Настройки</h1>
       <p class="hub-muted" id="settings-sync-description" style="margin:var(--space-1) 0 0">${settingsSyncDescription()}</p></div>
+    <button class="hub-btn" id="rules-open" type="button">Правила и уведомления</button>
     <label class="hub-field"><span class="hub-label">Поиск по настройкам</span><input id="settings-find" type="search" class="hub-input" placeholder="Например, пароль или автокопии"></label>
     <div class="hub-btn-row" id="settings-matches" aria-live="polite"></div>
     <section class="shell-section"><h2 class="hub-section-title">Вы</h2>
@@ -1140,6 +1143,7 @@ function renderSettings() {
     ${platform !== "phone" ? renderShortcuts(desktopKeys) : ""}`;
   bindStorage(el);
   settingsSearch(el);
+  $("#rules-open").onclick=rules.open;
   $("#safe-boot").onclick=()=>{
     if(safeBoot) {localStorage.removeItem("hub:safe-boot");history.replaceState(null,"",location.pathname);} else localStorage.setItem("hub:safe-boot","1");
     location.reload();
@@ -1319,15 +1323,17 @@ function handleHotkey(k) {
   else if (k === "command") openPalette();
 }
 function openPalette() {
+  const session=hubDataQueue;
   openCommand({
     apps: () => appsInOrder().map(a => ({ id: a.id, name: a.manifest.name || a.id, icon: a.manifest.icon })),
     items: () => state.visibleItems(),
     recent: () => recentApps,
     iconHTML: icon => iconHTML(icon),
-    openApp: id => openApp(id),
+    openApp, enabled:builtIn, day:(id,mode)=>myDay.open(mode,id.split("/")[0]), active:()=>unlocked&&hubReady&&!locking&&hubDataQueue===session,
     openItem: id => { startTriage(); const i = state.visibleItems().findIndex(x => x.id === id); if (i >= 0) { tri.pos = i; renderTriage(); } },
     capture: text => { const item = state.add(text); if (item) { lastAdded = item.id; toast(`В корзине — ${plural(state.visibleItems().length, UNSORTED)}`, { icon: "check", tone: "accent", action: "Отменить", onAction: undoCapture, timeout: 2600 }); } },
     commands: [
+      { id:"rules", label:"Правила и уведомления", icon:"bell", run:rules.open },
       { id: "capture", label: "Новая мысль", icon: "lightbulb", keys: shortcutLabels(getShortcut("capture")), words: "корзина ввод", run: () => focusCapture() },
       { id: "today", label: "Сегодня", icon: "house", words: "главная", run: () => go("today") },
       { id: "triage", label: "Разобрать корзину", icon: "inbox", meta: plural(state.visibleItems().length, ["элемент", "элемента", "элементов"]), words: "разбор", run: () => go("triage") },
@@ -1557,6 +1563,7 @@ setInterval(() => {
 async function lockNow() {
   if (!unlocked || locking || passwordOptional) return;
   locking = true;
+  rules.stop();
   voiceCapture.lock();
   await myDay.flushNote();
   unlocked = false;
@@ -1633,6 +1640,8 @@ function receiveDataChanged({ namespaces = [], keys = {} } = {}) {
     }
     return;
   }
+  if(namespaces.some(ns=>ns==="books"||ns==="calendar"))rules.tick();
+  window.dispatchEvent(new Event("hub-search-refresh"));
   if (namespaces.includes("chronos")) host.activityChanged(keys.chronos);
   if (namespaces.includes("knowledge")) host.knowledgeChanged(keys.knowledge);
   if (namespaces.includes("nine-lists")) host.migrateNotes(() => unlocked);
@@ -1850,6 +1859,7 @@ async function enterHub() {
   host.apps.clear();
   host.setApps(availableApps(apps));
   hubReady = true;
+  rules.start();
   window.dispatchEvent(new Event("hub-ready"));
   if (!wired) {
     wired = true;

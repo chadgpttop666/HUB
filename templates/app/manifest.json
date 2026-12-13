@@ -1,4 +1,6 @@
 {
+  "packageFormat": 1,
+  "minHubApi": 2,
   "id": "notes-template",
   "name": "Заметки",
   "version": "1.0.0",

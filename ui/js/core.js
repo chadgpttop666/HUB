@@ -103,7 +103,7 @@ const tauriCore = {
   onDataChanged(cb) { T.event.listen("hub://data-changed", e => cb(e.payload)); },
   /* пакеты: приложения и темы из папки или zip */
   inspectPackage: path => T.core.invoke("package_inspect", { path }),
-  installPackage: token => T.core.invoke("package_install", { token }),
+  installPackage: (token,confirmRights=false) => T.core.invoke("package_install", { token, confirmRights }),
   uninstallApp: (id, data) => T.core.invoke("app_uninstall", { id, data }),
   removeTheme: id => T.core.invoke("theme_remove", { id }),
   async pickPackage(kind) {

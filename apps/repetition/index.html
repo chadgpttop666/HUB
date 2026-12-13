@@ -4507,6 +4507,11 @@ if (window.hub) {
     if (statisticsScreen === "planner" && hub.visible) void loadPlanHistory("refresh");
   });
   hub.apps?.onOpen(a => {
+    if(a.open==="record" && db.records.some(r=>r.id===a.id)){
+      const open=()=>{setStatisticsScreen("");clearSearch();session=null;openEditor("rec",a.id);};
+      if(editor)cancelEditor(open);else open();
+      return;
+    }
     if (a.open === "knowledge-question" && a.sourceApp === "knowledge" && knowledgeId(a.id)) {
       const open = () => {
         setStatisticsScreen("");

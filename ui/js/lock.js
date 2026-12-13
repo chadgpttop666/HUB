@@ -414,9 +414,9 @@ export function runLock() {
             <p class="hub-lock__caps hub-hint hub-hint--warning" id="lock-caps" aria-live="polite" hidden></p>
             <p class="hub-lock__msg" data-tone="" aria-live="polite"></p>
             <button class="hub-btn hub-btn--quiet hub-btn--sm" type="button" data-act="recover" hidden>Войти ключом восстановления</button>
+            <button class="hub-btn hub-btn--quiet" type="button" data-safe>${localStorage.getItem("hub:safe-boot")==="1"?"Вернуть обычный запуск":"Войти без сторонних приложений"}</button>
           </form>
         </main>
-        <button class="hub-btn hub-btn--quiet" type="button" data-safe>${localStorage.getItem("hub:safe-boot")==="1"?"Вернуть обычный запуск":"Войти без сторонних приложений"}</button>
         <p class="hub-lock__hint">${mode === "lock" ? "Нажмите любую клавишу" : "Хаб откроется после ввода пароля · Esc — назад"}</p>`;
       applyBrand();
       H.icons(el);

@@ -15,6 +15,7 @@ pub mod crypto;
 pub mod desktop;
 pub mod hubsvc;
 pub mod packages;
+mod extension_signing;
 pub mod quick;
 pub mod rclone;
 mod reminders;
@@ -551,6 +552,8 @@ struct StagedPackage {
     token: String,
     at: std::time::Instant,
     pkg: packages::Package,
+    session: u64,
+    trust: Value,
 }
 
 #[tauri::command]
@@ -565,20 +568,25 @@ async fn package_inspect(window: WebviewWindow, store: State<'_, Store>, pending
     if preview.errors.is_empty() {
         let token = format!("{:032x}", rand::random::<u128>());
         output["token"] = serde_json::json!(&token);
-        *pending.0.lock().map_err(|e| e.to_string())? = Some(StagedPackage { token, at: std::time::Instant::now(), pkg });
+        *pending.0.lock().map_err(|e| e.to_string())? = Some(StagedPackage { session, trust:preview.trust, token, at: std::time::Instant::now(), pkg });
     }
     Ok(output)
 }
 
 #[tauri::command]
-async fn package_install(window: WebviewWindow, store: State<'_, Store>, hub: State<'_, hubsvc::Hub>, pending: State<'_, PackageStaging>, token: String) -> Result<String, String> {
+async fn package_install(window: WebviewWindow, store: State<'_, Store>, hub: State<'_, hubsvc::Hub>, pending: State<'_, PackageStaging>, token: String, confirm_rights: Option<bool>) -> Result<String, String> {
     trusted_shell(&window)?;
     let pkg = {
         let mut staged = pending.0.lock().map_err(|e| e.to_string())?;
         if !staged.as_ref().is_some_and(|entry| entry.token == token && entry.at.elapsed().as_secs() < 300) {
             return Err("Откройте предварительный просмотр пакета заново".into());
         }
-        staged.take().expect("снимок проверен").pkg
+        let entry=staged.take().expect("снимок проверен");
+        if entry.session!=store.session() {return Err("Сеанс установки завершён".into());}
+        if (entry.trust["added"].as_array().is_some_and(|v|!v.is_empty()) || entry.trust["rotated"]==true || entry.trust["migration"]==true) && confirm_rights!=Some(true) {
+            return Err("Подтвердите изменения прав или ключа".into());
+        }
+        entry
     };
     let session = store.session();
     let app = window.app_handle().clone();
@@ -586,7 +594,10 @@ async fn package_install(window: WebviewWindow, store: State<'_, Store>, hub: St
     let id = tauri::async_runtime::spawn_blocking(move || {
         let store = worker.state::<Store>();
         if session != store.session() { return Err("Сеанс установки уже завершён".into()); }
-        packages::install(&pkg, &store)
+        if pkg.session!=session || packages::check(&pkg.pkg,&store).trust!=pkg.trust {
+            return Err("Приложение изменилось. Проверьте обновление заново.".into());
+        }
+        packages::install(&pkg.pkg, &store)
     }).await.map_err(|e| e.to_string())??;
     hub_changed(&app);
     hub.poke();

@@ -619,6 +619,7 @@ export class AppHost {
             if (m.method === "data.set") f.keys.add(key); else f.keys.delete(key);
             if (id === "chronos" && this.apps.get(id)?.source === "builtin") this.activityChanged([key]);
             if (id === "knowledge" && this.apps.get(id)?.source === "builtin") this.knowledgeChanged([key]);
+            if(id==="books"||id==="calendar")window.dispatchEvent(new Event("hub-rule-input"));
             this.statisticsChanged(id, [key]);
           });
           try { await job; reply(true); }

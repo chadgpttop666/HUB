@@ -486,6 +486,7 @@ hub.apps.onOpen(action => {
   const target = action.open === "overview" ? "overview" : "dashboard";
   if (target === "overview" && action.date && action.date !== selected) { selected = action.date; changePeriod(); }
   if (target !== screen) showScreen(target);
+  if(action.open==="dashboard"&&action.id)void window.HubDashboard.open(action.panel||action.id,action.card);
 });
 
 const csvFields = {

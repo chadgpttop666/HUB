@@ -31,6 +31,7 @@ export async function installFromPath(path, ctx) {
   const app = p.kind === "app";
   const what = app ? "приложение" : "тема";
   const verb = p.installed !== null && p.installed !== undefined ? "Обновить" : "Установить";
+  const trust=p.trust || {}, consent=trust.added?.length || trust.rotated || trust.migration;
   const asks = app ? [
     row("database", "Свои данные", "хранятся отдельно от данных других приложений"),
     ...p.accepts.map(a => row("inbox", "Приём из корзины", `«${a}»`)),
@@ -51,15 +52,19 @@ export async function installFromPath(path, ctx) {
     <ul class="hub-list hub-list--divided">${asks.join("")}</ul>
     ${app && p.installed != null ? '<p class="hub-hint hub-hint--warning">Устанавливайте обновление из того же доверенного источника. Приложение получит доступ к своим уже сохранённым данным.</p>' : ""}
     ${app ? `<p class="hub-hint" style="margin-top:var(--space-3)">Хаб защищает пароль, ключи синхронизации и данные других приложений. Доступ к файлам требует вашего выбора.</p>` : ""}
+    ${app && !p.errors.length ? `<p class="hub-dialog__body">${trust.kind==="signed" ? "Сторонний разработчик · подпись проверена" : "Личный пакет без подписи. Устанавливайте только из знакомого источника."}</p>
+    ${trust.fingerprint?`<p class="hub-hint" style="overflow-wrap:anywhere">SHA-256 ключа автора · ${esc(trust.fingerprint)}</p>`:""}
+    ${consent?`<label class="hub-check"><input required type="checkbox" data-consent> Подтверждаю ${trust.rotated?"смену ключа автора":trust.migration?"закрепление ключа автора":"новые права"}</label>
+    ${(trust.added||[]).map(x=>`<p class="hub-hint">Новое право · ${esc(x)}</p>`).join("")}`:""}`:""}
     ${p.warnings.length ? `<div style="margin-top:var(--space-4);display:grid;gap:var(--space-2)">${p.warnings.map(w => `<p class="hub-hint hub-hint--warning" style="margin:0">${H.icon("triangle-alert")}${esc(w)}</p>`).join("")}
       <p class="hub-hint" style="margin:0">Работать будет, но выглядеть может не как хаб — стоит поправить по APP_SPEC.md.</p></div>` : ""}`}
-    <div class="hub-dialog__actions"><button class="hub-btn hub-btn--quiet" value="cancel">${p.errors.length ? "Закрыть" : "Отмена"}</button>
+    <div class="hub-dialog__actions"><button class="hub-btn hub-btn--quiet" value="cancel" formnovalidate>${p.errors.length ? "Закрыть" : "Отмена"}</button>
       ${p.errors.length ? "" : `<button class="hub-btn hub-btn--primary" value="ok">${verb} <kbd class="hub-kbd">Enter</kbd></button>`}</div>
   </form>`, true);
   dlg.addEventListener("close", async () => {
     if (dlg.returnValue !== "ok") return;
     try {
-      const id = await core.installPackage(p.token);
+      const id = await core.installPackage(p.token,!!dlg.querySelector("[data-consent]:checked"));
       await ctx.afterInstall(p);
       if (!app) { ctx.toast(`Тема «${p.name}» добавлена — выберите её в «Настройках»`, { tone: "success", icon: "circle-check" }); return; }
       const done = dialog(`<form method="dialog">
@@ -82,7 +87,7 @@ export async function uninstall(app, ctx) {
     <h2 class="hub-dialog__title">Удалить «${esc(app.manifest.name || app.id)}»?</h2>
     <p class="hub-dialog__body">Приложение исчезнет из меню и разбора корзины — здесь и, после синхронизации, на телефоне.</p>
     <label class="hub-check" style="margin-top:var(--space-4)"><input type="checkbox" id="un-data"><span>Удалить и его данные</span></label>
-    <div class="hub-dialog__actions"><button class="hub-btn hub-btn--quiet" value="cancel">Отмена</button><button class="hub-btn hub-btn--danger" value="ok">Удалить</button></div></form>`);
+    <div class="hub-dialog__actions"><button class="hub-btn hub-btn--quiet" value="cancel" formnovalidate>Отмена</button><button class="hub-btn hub-btn--danger" value="ok">Удалить</button></div></form>`);
   dlg.addEventListener("close", async () => {
     if (dlg.returnValue !== "ok") return;
     try {
