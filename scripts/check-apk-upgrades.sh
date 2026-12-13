@@ -13,7 +13,7 @@ version() {
 current=$(node -p "require('./package.json').version")
 new=$(version "$1" "${current//./[.]}")
 [[ "$new" =~ ^[0-9]+$ && $(cert "$1") == "$ANDROID_SIGNING_CERT_SHA256" ]]
-for old in 0.9.{1,2,3,4,9,10}; do
+for old in 0.9.{1,2,3,4,9,10,11}; do
   name="Hub-$old-android-arm64.apk"
   file="$tmp/$name"
   curl -fsSL --retry 3 "https://github.com/chadgpttop666/HUB/releases/download/v$old/$name" -o "$file"

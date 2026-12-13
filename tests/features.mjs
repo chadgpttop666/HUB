@@ -30,7 +30,7 @@ try {
     await c.set("knowledge","notes/n",{id:"n",title:"Лекции",sourceBookId:"k"});
     await c.set("repetition","localstorage/tb-records",[{id:"r",title:"Кант старый"}]);
     await c.set("repetition","localstorage/tb-record%2Fr-r",{record:{id:"r",title:"Кант новый",knowledgeNoteId:"n"}});
-    await c.set("chronos","records/c",{id:"c",name:"Кант таймер",bookId:"k"});
+    await c.set("chronos","records/r-c",{id:"c",name:"Кант таймер",bookId:"k"});
   });
   async function search(q){
     await page.keyboard.press("Control+k");await page.fill("#cmd-q",q);
@@ -73,6 +73,12 @@ try {
   await page.getByText("Книги · Иммануил").waitFor();
   await page.keyboard.press("Escape");
   await page.evaluate(()=>window.__hubShell.go("settings"));
+  await page.click('[data-section="settings-themes"]');
+  assert(await page.locator("#settings-themes h2").evaluate(el=>document.activeElement===el));
+  await page.setViewportSize({width:360,height:800});
+  await page.selectOption("#settings-jump","settings-rules");
+  assert(await page.locator("#settings-rules h2").evaluate(el=>document.activeElement===el));
+  assert(await page.locator("#settings").evaluate(el=>el.clientWidth>=el.scrollWidth-1));
   await page.click("#rules-open");
   await page.check('[name=books]');
   await page.check('[name=calendar]');

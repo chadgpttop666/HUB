@@ -1,6 +1,6 @@
 /* main.js — оболочка хаба: «Сегодня», строка ввода, разбор корзины, панель приложений, настройки, клавиши. */
 import { core, inTauri } from "./core.js";
-import { settingsSearch } from "./settings-search.js";
+import { settingsSearch, settingsNavigation } from "./settings-search.js";
 import { phoneLifecycle } from "./phone.js";
 import { arrange, editLayout } from "./layout-editor.js";
 import { HubState, captureNeedsReview, tagsOf, setDevice, DEVICE } from "./state.js";
@@ -1045,17 +1045,26 @@ function renderSettings() {
   const apps = appsInOrder();
   const openGroups = [...el.querySelectorAll(".shell-shortcut-group")].map(group => group.open);
   el.innerHTML = `
-    <div><h1 class="hub-page-title">Настройки</h1>
-      <p class="hub-muted" id="settings-sync-description" style="margin:var(--space-1) 0 0">${settingsSyncDescription()}</p></div>
-    <button class="hub-btn" id="rules-open" type="button">Правила и уведомления</button>
-    <label class="hub-field"><span class="hub-label">Поиск по настройкам</span><input id="settings-find" type="search" class="hub-input" placeholder="Например, пароль или автокопии"></label>
-    <div class="hub-btn-row" id="settings-matches" aria-live="polite"></div>
-    <section class="shell-section"><h2 class="hub-section-title">Вы</h2>
+    <div class="settings-grid">
+    <aside class="settings-side">
+      <h1 class="hub-page-title">Настройки</h1>
+      <label class="hub-field"><span class="hub-label">Поиск по настройкам</span><input id="settings-find" type="search" class="hub-input" placeholder="Пароль, тема, копии…"></label>
+      <div id="settings-matches" aria-live="polite"></div>
+      <nav aria-label="Разделы настроек" id="settings-sections"></nav>
+      <select class="hub-input" id="settings-jump" aria-label="Перейти к разделу"></select>
+    </aside>
+    <div class="settings-content">
+    <section class="shell-section" id="settings-profile"><h2 class="hub-section-title">Профиль</h2>
+      <p class="hub-muted" id="settings-sync-description">${settingsSyncDescription()}</p>
       <label class="hub-field" style="max-width:360px"><span class="hub-label">Как к вам обращаться</span>
         <input class="hub-input" id="set-name" maxlength="40" value="${esc(userName())}" placeholder="Имя для приветствия"></label>
       <p class="hub-hint" style="margin-top:var(--space-3)">Видно в приветствии на «Сегодня» и на экране входа. Своё приветствие можно задать в теме.</p>
     </section>
-    <section class="shell-section"><h2 class="hub-section-title">Расположение интерфейса</h2>
+    <section class="shell-section" id="settings-rules"><h2 class="hub-section-title">Автоматизация</h2>
+      <p class="hub-hint">Задачи после прочтения книг, запуск Хроноса и тихие часы на этом устройстве.</p>
+      <button class="hub-btn" id="rules-open" type="button">Правила и уведомления</button>
+    </section>
+    <section class="shell-section" id="settings-layout"><h2 class="hub-section-title">Расположение интерфейса</h2>
       <button class="hub-btn" type="button" data-act="edit-layout"><i data-icon="sliders-horizontal"></i>Редактировать расположение</button>
       <label class="hub-check"><input id="settings-celebrations" type="checkbox"${state.settings.celebrations !== false ? " checked" : ""}><span>Анимации достижений</span></label>
     </section>
@@ -1090,7 +1099,7 @@ function renderSettings() {
       ${aiGuide("theme")}
     </section>
     <div id="settings-sync"></div>
-    <section class="shell-section"><h2 class="hub-section-title">Приложения</h2>
+    <section class="shell-section" id="settings-apps"><h2 class="hub-section-title">Приложения</h2>
       ${aiGuide("app")}
       <ul class="hub-list hub-list--divided hub-glass" id="settings-app-order" style="padding:var(--space-1) var(--space-2)">${apps.map((a, i) => `
         <li data-settings-app="${esc(a.id)}"><div class="hub-row">
@@ -1140,7 +1149,7 @@ function renderSettings() {
       <p class="hub-muted">Для замера задержек откройте DevTools, выберите Performance, включите Screenshots и запишите переключение экранов.</p>
       <div class="hub-btn-row"><button class="hub-btn" type="button" data-act="devtools">Открыть DevTools</button></div>
     </section>` : ""}
-    ${platform !== "phone" ? renderShortcuts(desktopKeys) : ""}`;
+    ${platform !== "phone" ? renderShortcuts(desktopKeys) : ""}</div></div>`;
   bindStorage(el);
   settingsSearch(el);
   $("#rules-open").onclick=rules.open;
@@ -1204,6 +1213,7 @@ function renderSettings() {
   const syncSlot = $("#settings-sync");
   if (keepConnection) syncSlot.replaceWith(syncPanel);
   else renderSyncSettings(syncSlot, syncCtx());
+  settingsNavigation(el);
   const infoFields = [...el.querySelectorAll("[data-info]")];
   const updates = $("#settings-updates");
   core.info().then(info => {
@@ -1586,6 +1596,7 @@ async function lockNow() {
   if (host) host.reset();
   core.driveCancel().catch(() => {});
   try { await core.lock(); } catch (e) { console.error(e); }
+  $("#settings").onscroll=null;
   state.items = []; state.trashItems = []; state.cards = {}; state.deliveries = []; state.conflicts = [];
   for (const sel of ["#today-cards", "#triage", "#settings"]) { const el = $(sel); if (el) el.innerHTML = ""; }
   applyTheme();

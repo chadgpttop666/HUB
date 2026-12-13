@@ -1864,6 +1864,10 @@ await test("Статистика: дела, Корзина, автоматиче
         repeat: { kind: "weekdays", until: "2026-12-03", skip: ["2026-12-01"] },
       });
       await core.set("calendar", "events/floating", { title: "Дело без времени", date: "2026-12-02", category: "personal" });
+      // Same weekday last week. Only the half hour before 18:00 belongs to the comparison.
+      await core.set("chronos", "records/r-prior", {
+        id:"prior",name:"Учусь",startedAt:Date.parse("2026-11-25T17:30:00+05:00"),endedAt:Date.parse("2026-11-25T19:00:00+05:00")
+      });
       await core.set("chronos", "records/r-study", {
         id: "study", name: "Учусь", startedAt: Date.parse("2026-12-02T10:00:00+05:00"), endedAt: Date.parse("2026-12-02T11:15:00+05:00"),
       });
@@ -1896,6 +1900,14 @@ await test("Статистика: дела, Корзина, автоматиче
     const stats = overview.frameLocator("iframe[data-app=statistics]");
     await stats.locator("#priority-days .chart-bars").waitFor();
     await stats.locator("#category-chart").getByText("Учебные блоки", { exact: true }).waitFor();
+    eq(await stats.locator("#trend-title").innerText(), "На 1 ч 35 мин больше, чем неделей ранее", "незавершённая неделя сравнивается по местному времени");
+    await stats.locator('#trend-days [data-date="2026-12-01"]').click();
+    await stats.locator("#stats-total:text-is('50 мин')").waitFor();
+    eq(await stats.locator("#stats-date").inputValue(),"2026-12-01");
+    await stats.locator("#stats-now").click();
+    await stats.locator("#stats-total:text-is('1 ч 15 мин')").waitFor();
+    await stats.locator('[data-period="week"]').click();
+    await stats.locator("#stats-total:text-is('2 ч 5 мин')").waitFor();
     await stats.locator("#overall-time > summary").click();
     await stats.locator("#stats-plan:text-is('3')").waitFor();
     eq(await stats.locator("#stats-total").innerText(), "2 ч 5 мин");

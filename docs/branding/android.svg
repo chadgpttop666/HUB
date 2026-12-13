@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="228" height="48" viewBox="0 0 228 48" role="img" aria-label="Скачать APK для Android ARM64">
+  <rect x="1" y="1" width="226" height="46" rx="12" fill="#30442e" stroke="#82934a"/>
+  <path d="M25 14v15m-6-6 6 6 6-6m-15 7v4h18v-4" stroke="#efe7bb" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  <g font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="600">
+    <text x="46" y="30" fill="#fffdf3">Android ARM64</text>
+    <text x="180" y="30" fill="#d9e3ad">APK</text>
+  </g>
+</svg>

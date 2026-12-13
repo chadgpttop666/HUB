@@ -340,15 +340,68 @@ function renderCreations(creations) {
     : '<p class="hub-muted">Созданных записей за этот период пока нет.</p>';
 }
 
+// Compare calendar periods in local time, including DST and shorter months.
+function renderTrend(days,total){
+  const {start,after}=range(), now=new Date();
+  const previous=new Date(start);
+  if(period==="month")previous.setMonth(previous.getMonth()-1);
+  else previous.setDate(previous.getDate()-days.length);
+  let stop=+start;
+  if(now<after){
+    const elapsed=days.filter(day=>day.after<=+now).length;
+    const through=nextDate(previous,elapsed);
+    through.setHours(now.getHours(),now.getMinutes(),now.getSeconds(),now.getMilliseconds());
+    stop=Math.min(stop,+through);
+  }
+  const baseline=records.reduce((sum,row)=>sum+Math.max(0,
+    Math.min(stop,row.endedAt??+now,+now)-Math.max(+previous,row.startedAt)),0);
+  const title=$("trend-title"), note=$("trend-note"), chart=$("trend-days");
+  const periodName={day:"вчера",week:"неделей ранее",month:"месяцем ранее"}[period];
+  const difference=Math.floor(total/minute)-Math.floor(baseline/minute);
+  const peak=Math.max(...days.map(day=>day.actual));
+  if(now<start){
+    title.textContent="Период ещё не начался";
+    note.textContent="Календарь показывает запланированные события.";
+  }else if(!total&&!baseline){
+    title.textContent="В Хроносе пока нет занятий";
+    note.textContent="Запустите таймер или добавьте занятие вручную.";
+  }else{
+    title.textContent=difference===0?"Столько же времени, что и "+periodName:
+      "На "+duration(Math.abs(difference)*minute)+(difference>0?" больше":" меньше")+", чем "+periodName;
+    const cutoff=new Date(stop-1);
+    const interval=shortDate.format(previous)+(period==="day"?"":" — "+shortDate.format(cutoff));
+    const time=stop<+start?" до "+pad(new Date(stop).getHours())+":"+pad(new Date(stop).getMinutes()):"";
+    note.textContent=interval+time+" · "+duration(baseline)+" в Хроносе";
+    if(days.length>1&&peak)note.textContent+=" · Максимум "+shortDate.format(days.find(d=>d.actual===peak).start)+" ("+duration(peak)+")";
+  }
+  chart.hidden=days.length===1||!peak;
+  chart.replaceChildren();
+  if(chart.hidden)return;
+  for(const [i,d] of days.entries()){
+    const button=document.createElement("button");
+    button.type="button";button.dataset.date=d.date;
+    const label=dateFormat.format(d.start)+" · "+duration(d.actual);
+    button.title=label;button.setAttribute("aria-label",label);
+    const bar=document.createElement("i");
+    bar.style.setProperty("--level",100*d.actual/peak+"%");
+    if(d.actual===peak)button.dataset.peak="";
+    button.append(bar,days.length===7?["Пн","Вт","Ср","Чт","Пт","Сб","Вс"][i]:(i===0||(i+1)%5===0?String(i+1):""));
+    chart.append(button);
+  }
+}
+
 function renderOverview(days, plans, reviews, diary, diaryColumns, inbox, creations) {
   const total = days.reduce((sum, d) => sum + d.actual, 0);
   const answers = reviews.reduce((sum, day) => sum + day.answers, 0);
   const graded = reviews.reduce((sum, day) => sum + day.graded, 0);
   const remembered = reviews.reduce((sum, day) => sum + day.remembered, 0);
+  renderTrend(days,total);
+  const available=reportPeriod===range().key&&report;
+  $("stats-plan-time").textContent=available?"События со временем · "+duration(days.reduce((n,d)=>n+d.plan,0)):"Загрузка…";
   $("stats-total").textContent = duration(total);
   $("stats-count").textContent = visibleRecords.length;
-  $("stats-plan").textContent = report ? plans.filter(event => event.time).length : "—";
-  $("stats-reviews").textContent = report ? answers : "—";
+  $("stats-plan").textContent = available ? plans.filter(event => event.time).length : "—";
+  $("stats-reviews").textContent = available ? answers : "—";
   $("stats-reviews-info").textContent = graded ? `Ответов · ${Math.round(100 * remembered / graded)}% «помню»` : "Ответов за период";
   renderTimeChart(days);
   renderPriorityChart(days);
@@ -376,6 +429,7 @@ function render() {
     return;
   }
   const dates = range(), current = reportPeriod === dates.key;
+  if(document.activeElement!==$("stats-date"))$("stats-date").value=selected;
   $("period-label").textContent = period === "day" ? dateFormat.format(dates.start) :
     `${shortDate.format(dates.start)} — ${dateFormat.format(+dates.after - 1)}`;
   $("stats-state").hidden = current || !loading;
@@ -427,6 +481,7 @@ async function refresh() {
 function changePeriod() {
   resetDiaryHistory();
   dataDirty = true;
+  if(loading)render();
   void refresh();
 }
 
@@ -453,6 +508,19 @@ function showError(error) {
 }
 
 $("stats-retry").onclick = () => { void refresh(); };
+$("stats-now").onclick=()=>{selected=dateKey(new Date());changePeriod();};
+$("stats-date").onchange=event=>{
+  const field=event.target;
+  if(!field.value||!field.validity.valid){field.value=selected;return;}
+  selected=field.value;changePeriod();
+};
+$("trend-days").onclick=event=>{
+  const date=event.target.closest("[data-date]")?.dataset.date;
+  if(!date)return;
+  selected=date;
+  const day=document.querySelector('[data-period="day"]');
+  day.click();day.focus();
+};
 $("stats-prev").onclick = () => shiftPeriod(-1);
 $("stats-next").onclick = () => shiftPeriod(1);
 for (const button of document.querySelectorAll("[data-period]")) button.onclick = () => {

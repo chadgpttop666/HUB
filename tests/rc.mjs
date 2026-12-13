@@ -59,7 +59,7 @@ try {
       for(const width of widths){
         await page.setViewportSize({width,height:width<400?800:900});
         await capture(page,theme+"-"+screen+"-"+width);
-        const overflow=await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth);
+        const overflow=await page.evaluate(name=>{const el=document.querySelector("#"+name);return Math.max(document.documentElement.scrollWidth-innerWidth,el ? el.scrollWidth-el.clientWidth : 0);},screen);
         if(overflow>1) report.push({theme,screen,width,overflow});
         if(width!==360 && width!==1366) continue;
         const result=await page.evaluate(async()=>{

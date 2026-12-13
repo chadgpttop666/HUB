@@ -420,3 +420,32 @@ html[data-device-entry] button[data-go="lock"] { display: none; }
 .discovery-form label { display:block; }
 .discovery-form .hub-btn { white-space:normal; height:auto; min-height:32px; }
 .hub-command [data-links] { flex-shrink:0; }
+
+.settings-grid { max-width:76rem; margin-inline:auto; display:grid; grid-template-columns:minmax(12rem, 16rem) minmax(0,1fr); align-items:start; gap:var(--space-6); }
+.settings-side { position:sticky; top:0; max-height:calc(100dvh - 10rem); overflow:auto; display:grid; gap:var(--space-3); padding:var(--space-1); }
+.settings-content, .settings-side, .settings-grid .hub-field { min-width:0; }
+#settings-sections, #settings-matches { display:grid; gap:var(--space-1); min-width:0; }
+#settings-matches:empty, #settings-jump { display:none; }
+.settings-side .hub-btn { justify-content:flex-start; text-align:start; height:auto; white-space:normal; overflow-wrap:anywhere; min-width:0; }
+.settings-side .hub-btn[aria-current] { color:var(--accent); background:var(--accent-soft); font-weight:var(--weight-semibold); }
+.settings-content .shell-section { margin:0 0 var(--space-4); padding:var(--space-5); background:var(--surface); border:1px solid var(--line-soft); border-radius:var(--radius); scroll-margin-top:var(--space-2); }
+.settings-content .hub-section-title { margin-top:0; }
+#settings-sync-description { margin:0 0 var(--space-4); }
+#settings-rules p { margin:0 0 var(--space-3); }
+#settings { container-type:inline-size; }
+@container (max-width: 52rem) {
+  .settings-grid { grid-template-columns:minmax(0,1fr); gap:var(--space-4); }
+  .settings-side { position:static; overflow:visible; max-height:none; }
+  #settings-jump { display:block; }
+  #settings-sections { display:none; }
+  .settings-content .shell-section { padding:var(--space-3); }
+}
+.settings-content .hub-btn:not(.hub-btn--icon) { max-inline-size:100%; min-inline-size:0; white-space:normal; overflow-wrap:anywhere; block-size:auto; min-block-size:var(--control-md); }
+.settings-content .hub-btn--sm:not(.hub-btn--icon) { min-block-size:var(--control-sm); }
+.settings-content :is(.hub-row__body,.hub-field,.hub-input,.shell-kv dd) { min-width:0; overflow-wrap:anywhere; }
+.settings-content .shell-kv { grid-template-columns:minmax(0,max-content) minmax(0,1fr); }
+@container (max-width: 24rem) {
+  .settings-content .shell-kv { grid-template-columns:minmax(0,1fr); }
+  .settings-content .shell-kv dd { margin-bottom:var(--space-2); }
+  .settings-content [data-settings-app] .hub-row { flex-wrap:wrap; }
+}

@@ -33,7 +33,7 @@ export async function collect(enabled,active,items=[]){
     if(v.knowledgeNoteId)links.add(ref("knowledge",v.knowledgeNoteId));
     const date=dateOf(v.date||v.finished||v.startedAt||v.updatedAt||v.updated||v.created||v.createdAt||v.started);
     all.set(key,{ns,id,key,title:title.trim().slice(0,180),date,tags,links,props,
-      text:norm([title,asText(text),asText(v.author),...tags].join(" ")),action:{open:actions[ns],id,...ex}});
+      text:norm([title,asText(text),asText(v.author),...tags].join(" ")),action:{open:actions[ns],id:ns==="chronos"&&"r-"+v.id===id?v.id:id,...ex}});
   }
   for(const item of items)add("inbox",item.id,item,item.text,"","items/"+item.id);
   for(const [ns,json] of Object.entries(data))for(const [path,v] of Object.entries(json)){
