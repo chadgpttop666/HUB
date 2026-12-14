@@ -6,7 +6,7 @@ const server=spawn(process.execPath,["scripts/dev-server.mjs"],{env:{...process.
 let browser;
 try {
   for await (const line of server.stdout) if(line.toString().includes("http://localhost:")) break;
-  browser=await chromium.launch();
+  browser=await chromium.launch({ignoreDefaultArgs:["--hide-scrollbars"]});
   const page=await browser.newPage({viewport:{width:539,height:362}});
   page.setDefaultTimeout(12000);
   const errors=[];page.on("pageerror",error=>{console.error(error);errors.push(error.message);});
@@ -31,7 +31,14 @@ try {
     await page.evaluate(()=>window.__hubShell.go("settings"));
     await page.waitForSelector("#settings:not([hidden])");
   }
-  await settings();await shot("settings");
+  await page.evaluate(()=>{
+    window.__hubShell.state.setLocal("theme","empire");
+    window.__hubShell.state.setLocal("rail",true);
+  });
+  await settings();
+  await page.waitForSelector('html[data-active-theme="empire"]',{state:'attached'});
+  assert.equal(await page.locator("#settings").evaluate(el=>getComputedStyle(el,"::-webkit-scrollbar").width),"10px");
+  await shot("settings");
   await page.locator("[data-preset=bells]").click();
   await page.locator("#settings-alarm [data-save]").click();
   await page.getByText(/сохранена до перезагрузки/).waitFor();
@@ -83,6 +90,13 @@ try {
   assert.equal(await page.locator("html").getAttribute("data-rail-side"),"right");
   await page.click('[data-act="edit-layout"]');
   await cards.nth(1).locator("input").fill("Отменить это");
+  const edge=await cards.first().boundingBox();
+  await page.mouse.move(edge.x+32,edge.y+80);await page.mouse.down();
+  await page.mouse.move(edge.x+35,715,{steps:10});
+  await page.waitForFunction(()=>document.querySelector("#screen-today").scrollTop>50);
+  await page.keyboard.press("Escape");await page.mouse.up();
+  assert.equal(await page.locator(".workshop-ghost").count(),0);
+  assert.equal(await page.locator(".workshop").count(),1);
   await page.keyboard.press("Escape");
   await page.locator('#today-cards [data-wide]').getByText("Быстрые записи").waitFor();
   await page.evaluate(()=>window.__hubShell.openApp("statistics"));
@@ -96,15 +110,28 @@ try {
   assert.equal(await example.locator("canvas").count(),7);
   assert.equal(await example.locator(".dash-spark").count(),4);
   await shot("stats");
+  assert(await example.locator(".dashboard-card").evaluateAll(cards=>cards.every(box=>box.scrollHeight<=box.clientHeight+1)));
   await example.locator('[data-kind="heat"]').scrollIntoViewIfNeeded();
   await shot("heat");
-  await page.keyboard.press("Escape");
+  await page.setViewportSize({width:360,height:800});
+  await example.locator('[data-kind="calendar"]').scrollIntoViewIfNeeded();
+  assert(await example.locator(".dashboard-grid").evaluate(el=>el.clientWidth>=el.scrollWidth-1));
+  await shot("statistics-mobile");
+  await page.setViewportSize({width:1354,height:730});
+  await example.locator("[data-use-template]").click();
+  await stats.getByRole("button",{name:"Обзор",exact:true,pressed:true}).waitFor();
+  await stats.locator('[data-card="rhythm"] .dash-start').waitFor();
+  assert.equal(await stats.locator(".dashboard-grid [data-card]").count(),11);
+  await stats.getByRole("button",{name:"Общая",exact:true}).click();
+  await stats.getByRole("button",{name:"Общая",exact:true,pressed:true}).waitFor();
   await page.setViewportSize({width:360,height:800});
   await settings();
   await page.click('[data-act="edit-layout"]');
   await shot("mobile");
   assert(await page.locator("#screen-today").evaluate(el=>el.clientWidth>=el.scrollWidth-1));
-  await page.keyboard.press("Escape");
+  await page.keyboard.press("Control+l");
+  await page.waitForSelector(".hub-lock");
+  assert.equal(await page.locator(".workshop").count(),0);
   await page.setViewportSize({width:430,height:340});
   await page.goto("http://localhost:"+port+"/alarm.html");
   await page.getByRole("button",{name:"Выключить"}).waitFor();

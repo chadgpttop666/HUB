@@ -1371,7 +1371,11 @@ function openPalette() {
 }
 const isTyping = t => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 document.addEventListener("keydown", e => {
-  if (stopEditing || !unlocked || e.defaultPrevented || e.isComposing || e.target.closest?.("dialog")) return;
+  if (!unlocked || e.defaultPrevented || e.isComposing || e.target.closest?.("dialog")) return;
+  if (stopEditing) {
+    if(matchShellKey(e, activeShellKeys)==="lock"){e.preventDefault();if(!e.repeat)handleHotkey("lock");}
+    return;
+  }
   if (e.key === "F12" && inTauri && platform !== "phone") {
     e.preventDefault();
     core.openDevTools().catch(err => toast(String(err.message || err), { tone: "danger", icon: "circle-alert" }));

@@ -99,6 +99,9 @@
     expandedLayout = panelId === "main" && (!data.length || panel().layout === 3);
     newDefaults = expandedLayout || (panelId === "main" && panel().layout === 2);
     if (panelId === "main") for (const [order, card] of (expandedLayout ? expanded : newDefaults ? defaults : legacyDefaults).entries()) entries.set(card.id, baseCard({ ...card, order }));
+    if (panelId !== "main" && panel().template === "overview-v1") {
+      for (const [order, card] of expanded.entries()) entries.set(card.id, baseCard({ ...card, order }));
+    }
     for (const card of reportCards(panelId)) entries.set(card.id, baseCard(card));
     for (const path of data) {
       const row = hub.data.peek(path), id = path.slice(dir.length);
@@ -681,9 +684,22 @@
 
   // Build a fully isolated example through the same aggregators as a personal dashboard.
   function showExample(){
-    const example=dialog("Пример панели",`<p class="hub-muted">Демонстрационные данные за 14 дней. Они не сохраняются в Хабе.</p>
-      <div class="dashboard-grid"></div><div class="hub-btn-row">${dismiss}</div>`);
+    const example=dialog("Пример панели",`<p class="hub-muted">Демонстрационные данные за 14 дней. При создании панели перенесётся только расположение графиков.</p>
+      <div class="dashboard-grid"></div><div class="hub-btn-row">${errorOutput}
+        <button type="button" class="hub-btn hub-btn--sm hub-btn--primary" data-use-template>Создать со своими данными</button>${dismiss}</div>`);
     example.classList.add("dashboard-example");
+    example.querySelector("[data-use-template]").onclick=()=>act(async()=>{
+      try{
+        if(panels.length>=20)throw Error("Можно сохранить до 20 панелей");
+        let title="Обзор", n=1;
+        while(panels.some(p=>p.title===title))title="Обзор "+(++n);
+        const id=crypto.randomUUID();
+        await hub.data.set(prefix+id,{...defaultPanel,id,title,template:"overview-v1"});
+        panelId=id;editing=false;example.close();
+        try{localStorage.setItem("dashboard-selected",id);}catch{ /* локальный выбор необязателен */ }
+        await refresh();
+      }catch(error){showError(example,error);}
+    });
     const span=M.range({period:"recent",recent:14});
     const names=["Чтение","Исследование","Проект","Прогулка","Музыка"];
     const report={goals:[],tasks:[],reviews:[],studyDays:[],available:{lists:true}};

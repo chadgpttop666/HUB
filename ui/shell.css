@@ -424,7 +424,7 @@ html[data-device-entry] button[data-go="lock"] { display: none; }
 .workshop-body h2 { margin:var(--space-2) 0 0; }
 .workshop-cards { grid-template-columns:repeat(auto-fill,minmax(min(100%,19rem),1fr)); }
 .workshop-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,21rem),1fr)); gap:var(--space-2); }
-.workshop-item { display:flex; flex-direction:column; gap:var(--space-3); padding:var(--space-3); min-width:0; background:var(--surface-strong); }
+.workshop-item { cursor:grab; display:flex; flex-direction:column; gap:var(--space-3); padding:var(--space-3); min-width:0; background:var(--surface-strong); }
 .workshop-tools > span:not(.workshop-glyph) { flex:1; }
 .workshop-list .workshop-item { min-block-size:0; padding:var(--space-2); }
 .workshop-glyph { display:flex; color:var(--accent); }

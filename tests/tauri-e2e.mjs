@@ -98,6 +98,22 @@ try {
     assert(existsSync(join(W, "drive", "keys.json")), "keys.json на «Drive»");
   });
 
+  await test("Мелодия будильника сохраняется на устройстве и возвращается к системной", async () => {
+    const result = await pc.js(async () => {
+      const tone = (action, pcm) => window.__TAURI__.core.invoke("alarm_tone", { action, pcm });
+      const samples = "\x01\x10".repeat(22050);
+      try {
+        await tone("save", btoa(samples));
+        const wave = atob(await tone("read"));
+        return wave.startsWith("RIFF") && wave.slice(44) === samples;
+      } finally {
+        await tone("reset");
+      }
+    });
+    assert(result, "одна секунда моно PCM");
+    assert(!existsSync(join(pc.dataDir, "alarm-tone.wav")), "запись удалена");
+  });
+
   if (process.env.HUB_TAURI_BENCH) await test("Tauri, 20 разблокировок", async () => {
     const times = [];
     for (let i=0; i<20; i++) {

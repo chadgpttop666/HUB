@@ -65,6 +65,9 @@ export function editLayout({root, groups, initial, renderCard, icon, save, close
     if(!drag)return;
     drag.box.classList.remove("moving");
     drag.target?.classList.remove("place");
+    cancelAnimationFrame(drag.frame);
+    drag.handle.onpointermove=drag.handle.onpointerup=drag.handle.onlostpointercapture=null;
+    if(drag.handle.hasPointerCapture(drag.id))drag.handle.releasePointerCapture(drag.id);
     drag.ghost.remove();drag=null;
   }
   function grab(e,box,list){
@@ -78,21 +81,39 @@ export function editLayout({root, groups, initial, renderCard, icon, save, close
     handle.setPointerCapture(e.pointerId);
     drag={box,ghost,handle,id:e.pointerId};
     box.classList.add("moving");
+    function locate(x,y){
+      let target=document.elementFromPoint(x,y);
+      while(target && target.parentNode!==list)target=target.parentElement;
+      if(target===box)target=null;
+      if(target===drag.target)return;
+      drag.target?.classList.remove("place");
+      drag.target=target;
+      drag.target?.classList.add("place");
+    }
+    function scroll(){
+      if(drag?.id!==e.pointerId)return;
+      const area=root.getBoundingClientRect();
+      const {x,y}=drag, before=root.scrollTop;
+      const speed=y>area.bottom-60?y-area.bottom+60:Math.min(0,y-area.top-95);
+      root.scrollTop+=Math.max(-15,Math.min(15,Math.round(speed/4)));
+      if(root.scrollTop!==before){
+        locate(x,y);
+        drag.frame=requestAnimationFrame(scroll);
+      }
+    }
     handle.onpointermove=ev=>{
       if(drag?.id!==ev.pointerId)return;
-      ghost.style.transform=`translate(${ev.clientX-e.clientX}px,${ev.clientY-e.clientY}px) rotate(1.5deg)`;
-      let target=document.elementFromPoint(ev.clientX,ev.clientY);
-      while(target && target.parentNode!==list)target=target.parentElement;
-      drag.target?.classList.remove("place");
-      drag.target=target?.parentNode===list&&target!==box?target:null;
-      drag.target?.classList.add("place");
-      const area=root.getBoundingClientRect();
-      if(ev.clientY>area.bottom-60)root.scrollTop+=24;
-      if(ev.clientY<area.top+80)root.scrollTop-=24;
+      const {clientX:x,clientY:y}=ev;
+      ghost.style.transform=`translate(${x-e.clientX}px,${y-e.clientY}px) rotate(1.5deg)`;
+      locate(x,y);
+      drag.x=x;drag.y=y;
+      cancelAnimationFrame(drag.frame);
+      drag.frame=requestAnimationFrame(scroll);
     };
     handle.onlostpointercapture=cancelDrag;
     handle.onpointerup=ev=>{
       if(drag?.id!==ev.pointerId)return;
+      locate(ev.clientX,ev.clientY);
       const target=drag.target;
       cancelDrag();
       if(target)move(list,[...list.children].indexOf(box),[...list.children].indexOf(target));
@@ -108,6 +129,9 @@ export function editLayout({root, groups, initial, renderCard, icon, save, close
       const box=document.createElement("article");
       box.className="hub-card workshop-item";
       box.dataset.key=row.id;
+      box.onpointerdown=e=>{
+        if(e.pointerType==="mouse"&&!e.target.closest("button,input,select"))grab(e,box,list);
+      };
       const tools=document.createElement("div");tools.className="workshop-tools";
       const handle=button("Переместить · "+row.name,"⠿");
       handle.classList.add("workshop-handle");
