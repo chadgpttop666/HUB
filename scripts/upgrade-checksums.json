@@ -13,5 +13,7 @@
   "Hub-0.9.4-android-arm64.apk": "29496068ea4138b02673e173a01a3a55455438bac22cdd31da86e2d27c687d5a",
   "Hub-0.9.4-windows-x64-setup.exe": "8d72080963d3ce0a2aac1f6de950b888e65e71105a405fdce49f549a559931db",
   "Hub-0.9.9-android-arm64.apk": "e8d113435a0bfcb321309de3cc0a89b294c73d08124109db48863543e16ed3fd",
-  "Hub-0.9.9-windows-x64-setup.exe": "4b7adbb54e1a9e51269eb7c669a0f46663c371b88ab511f01dd1e9419d440f7f"
+  "Hub-0.9.9-windows-x64-setup.exe": "4b7adbb54e1a9e51269eb7c669a0f46663c371b88ab511f01dd1e9419d440f7f",
+  "Hub-1.0.0-android-arm64.apk": "33b53cef21f486bac2d793f752bb868fb50942855efcfd7056f011d5b91dfd83",
+  "Hub-1.0.0-windows-x64-setup.exe": "4f429acb5aa717a7cb0763541eff02a1603e91de2ed5c8a97aada751597e72e0"
 }
