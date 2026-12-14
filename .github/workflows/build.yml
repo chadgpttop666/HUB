@@ -6,6 +6,11 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      compile_only:
+        description: Проверить сборку без подписи и публикации APK
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -52,6 +57,7 @@ jobs:
           bash tests/signature.sh
           node tests/rc.mjs
           node tests/features.mjs
+          node tests/workspace.mjs
           npm run bench
 
       - name: Библиотеки Tauri для Linux
@@ -273,19 +279,21 @@ jobs:
           done
 
       - name: Проверить источник ключа
+        if: inputs.compile_only != true
         id: signing
         env:
           FROM_SECRET: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         run: echo "configured=$FROM_SECRET" >> "$GITHUB_OUTPUT"
 
       - name: Переходный режим старого ключа (только чтение)
-        if: steps.signing.outputs.configured != 'true' && vars.HUB_SIGNING_MIGRATED != 'true'
+        if: inputs.compile_only != true && steps.signing.outputs.configured != 'true' && vars.HUB_SIGNING_MIGRATED != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.hub-keystore
           key: hub-android-keystore-v1
 
       - name: Подпись
+        if: inputs.compile_only != true
         env:
           HUB_LEGACY_SIGNING: ${{ vars.HUB_SIGNING_MIGRATED != 'true' }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -299,6 +307,7 @@ jobs:
           bash scripts/check-apk-upgrades.sh Hub.apk
 
       - name: APK
+        if: inputs.compile_only != true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: hub-android
@@ -308,7 +317,7 @@ jobs:
 
   release:
     name: Публикация релиза
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: inputs.compile_only != true && startsWith(github.ref, 'refs/tags/v')
     needs: [windows, android, upgrade]
     runs-on: ubuntu-latest
     permissions:

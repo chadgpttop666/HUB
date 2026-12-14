@@ -16,6 +16,13 @@
     { id: "time-series", title: "Динамика времени", metric: "minutes", chart: "bars", size: "eight", group: "day" },
     { id: "time-share", title: "Доли по категориям", metric: "minutes", chart: "ring", size: "four", group: "category" },
   ];
+  const expanded = [...defaults.map(card=>card.id==="time-series"?{...card,title:"Время по дням",chart:"line",trend:"avg7"}:card),
+    {id:"rhythm",title:"В какие часы я занимаюсь",metric:"minutes",chart:"heat",size:"eight",color:"--success"},
+    {id:"ranking",title:"Топ занятий",metric:"minutes",chart:"rank",group:"activity",size:"four",color:"--info"},
+    {id:"session-length",title:"Длительность занятий",metric:"minutes",chart:"histogram",size:"wide"},
+    {id:"review-rate",title:"Ответы по дням",metric:"answers",chart:"bars",size:"wide",color:"--success"},
+    {id:"activity-grid",title:"Календарь занятий",metric:"minutes",chart:"calendar",size:"large",period:"recent",recent:90,color:"--info"}
+  ];
   const defaultPanel = { id: "main", title: "Общая", period: "recent", recent: 14, compare: "off", v: 1 };
   const reportPanels = {
     "time-report": { title: "Время и календарь", cards: [
@@ -60,7 +67,7 @@
     <div data-period-fields="custom" class="dashboard-fields">${field("first", "Начало", config.first, "date")}${field("through", "Конец", config.through, "date")}</div>`;
   let panelId = "main", panels = [], cards = [], drawn = new Map(), shown = false, editing = false, busy = false, request = 0;
   let activities, categoryList = {}, activityList = new Set(), message = "", sorting = "";
-  let newDefaults = false;
+  let newDefaults = false, expandedLayout = false;
   const reports = new Map();
   const anchors = new Map();
   try {
@@ -89,8 +96,9 @@
     const dir = cardPrefix + panelId + "/";
     const data = await hub.data.keys(dir);
     const entries = new Map();
-    newDefaults = panelId === "main" && (!data.length || panel().layout === 2);
-    if (panelId === "main") for (const [order, card] of (newDefaults ? defaults : legacyDefaults).entries()) entries.set(card.id, baseCard({ ...card, order }));
+    expandedLayout = panelId === "main" && (!data.length || panel().layout === 3);
+    newDefaults = expandedLayout || (panelId === "main" && panel().layout === 2);
+    if (panelId === "main") for (const [order, card] of (expandedLayout ? expanded : newDefaults ? defaults : legacyDefaults).entries()) entries.set(card.id, baseCard({ ...card, order }));
     for (const card of reportCards(panelId)) entries.set(card.id, baseCard(card));
     for (const path of data) {
       const row = hub.data.peek(path), id = path.slice(dir.length);
@@ -165,6 +173,35 @@
     return { card, result, span, against, reference, cutoff, compareError };
   }
 
+  function spark(result){
+    const daily=result.daily||[];
+    if(daily.length<2)return "";
+    const values=daily.slice(-30);
+    const peak=Math.max(0,...values.map(d=>d.value||0));
+    if(!peak)return "";
+    return `<div class="dash-spark" aria-label="Последние дни выбранного периода" role="img">${values.map(d=>
+      `<i style="--pct:${Math.max(3,100*(d.value||0)/peak)}%" title="${esc(d.date)} · ${esc(M.format(d.value,result.unit))}"></i>`).join("")}</div>`;
+  }
+
+  function insight(card,result,span){
+    if(card.chart==="number")return spark(result);
+    const active=(result.daily||[]).filter(d=>Number.isFinite(d.value)&&d.value>0);
+    const peak=active.reduce((a,b)=>a&&a.value>=b.value?a:b,null);
+    const value=n=>M.format(n,result.unit);
+    let note="";
+    if(card.id==="time-series"&&peak)note=`Активных дней · ${active.length} из ${result.daily.length}. Максимум ${dateLabel(peak.date)} · ${value(peak.value)}`;
+    if(card.chart==="calendar")note=spanDates(span)+" · активных дней "+active.length;
+    if(card.chart==="heat")note="Строки — дни недели. Ярче всего часы, на которые пришлось больше времени.";
+    if(card.chart==="histogram"&&result.samples.length){
+      const samples=[...result.samples].sort((a,b)=>a-b);
+      const n=samples.length;
+      note="Завершённых занятий · "+n+" · медиана "+M.format((samples[Math.floor(n/2)]+samples[Math.floor((n-1)/2)])/2,"time");
+    }
+    if(card.chart==="rank"&&result.points.length)note=result.points[0].label+" · "+value(result.points[0].value);
+    if(card.metric==="answers"&&active.length)note="Ответов за период · "+value(result.value);
+    return note?`<p class="hub-muted dash-note">${esc(note)}</p>`:"";
+  }
+
   function chartResult(box, entry, compact = false) {
     releaseCharts(box.closest("dialog") ? dialogCharts : dashboardCharts, box);
     const { card, result, span, against, reference, cutoff, compareError } = entry;
@@ -187,9 +224,22 @@
     const paired = against && ["stacked", "percent"].includes(card.chart)
       ? '<p class="hub-hint">Слева выбранный день, справа день сравнения</p>' : "";
     const chart = graphic ? `<canvas width="720" height="300" role="img" aria-label="${esc(card.title)}"></canvas>${legend}${paired}<p class="hub-hint dashboard-tooltip" aria-live="polite" hidden></p>` : "";
+    if(compact && graphic && !against && !result.value && ["minutes","answers"].includes(card.metric) && !result.rows.length){
+      const review=card.metric==="answers";
+      const hints={
+        heat:"После первых занятий здесь будут видны самые активные часы недели.",
+        rank:"Сравните, на какие занятия уходит больше времени.",
+        histogram:"Завершите занятие, чтобы увидеть распределение по длительности.",
+        calendar:"Цвет каждого дня покажет, сколько времени вы занимались.",
+        ring:"Добавьте занятия с категориями, чтобы сравнить их доли."
+      };
+      const hint=review?"Повторите карточки, чтобы увидеть число ответов по дням.":hints[card.chart]||"Запишите занятие, чтобы увидеть динамику времени.";
+      box.innerHTML='<div class="dash-start"><p>'+hint+'</p><button class="hub-btn hub-btn--sm" data-dashboard-source="'+(review?"review":"chronos")+'" data-date="'+span.through+'">'+(review?"Открыть Повторение":"Открыть Хронос")+'</button></div>';
+      return;
+    }
     const values = table(result, card, span);
     box.innerHTML = `${card.chart === "number" ? `<strong class="dashboard-value">${esc(M.format(result.value, result.unit))}</strong>` : ""}
-      ${chart}${caption}${comparison}${card.chart === "table" ? values : graphic && !compact ? `<details class="chart-data"><summary>Значения и исходные записи</summary>${values}</details>` : ""}
+      ${insight(card,result,span)}${chart}${caption}${comparison}${card.chart === "table" ? values : graphic && !compact ? `<details class="chart-data"><summary>Значения и исходные записи</summary>${values}</details>` : ""}
       ${result.source && !compact ? `<button class="hub-btn hub-btn--sm hub-btn--quiet" type="button" data-dashboard-source="${esc(result.source)}" data-date="${span.through}">Исходные записи</button>` : ""}`;
     const canvas = box.querySelector("canvas");
     if (!canvas) return;
@@ -231,6 +281,7 @@
       </div>
       <div class="hub-btn-row">
         ${button("edit-mode", editing ? "Готово" : "Настроить", "hub-btn--sm")}
+        ${button("demo","Пример панели","hub-btn--sm hub-btn--quiet")}
         ${button("library", "Библиотека карточек", "hub-btn--sm hub-btn--quiet")}
         ${button("export", "Выгрузить панель", "hub-btn--sm hub-btn--quiet")}
       </div>
@@ -247,6 +298,7 @@
       ${editing ? `<div class="hub-btn-row">${button("panel-settings", "Параметры панели", "hub-btn--sm")}
       ${button("new-card", "Добавить карточку", "hub-btn--sm hub-btn--primary")}</div>` : ""}
     </div>
+    <div class="dashboard-guide" hidden></div>
     <p class="hub-hint hub-hint--error" id="dashboard-message" role="status"${message ? "" : " hidden"}>${esc(message)}</p>
     <div class="dashboard-grid">${cards.map((card, index) => `<article class="stats-panel dashboard-card" data-card="${card.id}" data-size="${esc(card.size)}" data-kind="${esc(card.chart)}">
       <div class="dashboard-card-head">
@@ -288,6 +340,11 @@
           const entry = await runCard(card, config);
           if (ownRequest !== request || !shown) return;
           drawn.set(card.id, entry);
+          if(panelId==="main"&&card.id==="time"&&!entry.result.value){
+            const guide=root.querySelector(".dashboard-guide");
+            guide.hidden=false;
+            guide.innerHTML="За выбранные дни нет времени в Хроносе. Запишите занятие или посмотрите, как выглядят графики. "+button("demo","Посмотреть пример","hub-btn--sm");
+          }
           chartResult(root.querySelector(`[data-chart="${card.id}"]`), entry, true);
         } catch (error) {
           if (ownRequest === request) root.querySelector(`[data-chart="${card.id}"]`).textContent = error.message || error;
@@ -559,8 +616,8 @@
   }
 
   async function writeCard(card, value) {
-    if (newDefaults && panel().layout !== 2) {
-      const next = { ...panel(), layout: 2 };
+    if (newDefaults && panel().layout !== (expandedLayout ? 3 : 2)) {
+      const next = { ...panel(), layout: expandedLayout ? 3 : 2 };
       await hub.data.set(prefix + panelId, next);
       panels = panels.map(row => row.id === panelId ? next : row);
     }
@@ -622,7 +679,40 @@
     }
   }
 
+  // Build a fully isolated example through the same aggregators as a personal dashboard.
+  function showExample(){
+    const example=dialog("Пример панели",`<p class="hub-muted">Демонстрационные данные за 14 дней. Они не сохраняются в Хабе.</p>
+      <div class="dashboard-grid"></div><div class="hub-btn-row">${dismiss}</div>`);
+    example.classList.add("dashboard-example");
+    const span=M.range({period:"recent",recent:14});
+    const names=["Чтение","Исследование","Проект","Прогулка","Музыка"];
+    const report={goals:[],tasks:[],reviews:[],studyDays:[],available:{lists:true}};
+    const records=[];
+    M.dates(span).forEach((date,i)=>{
+      const total=4+i%3, done=1+(i*3)%total;
+      report.goals.push({date,total,done});
+      report.tasks.push({date,completed:2+(i*5)%7});
+      report.reviews.push({date,answers:5+(i*11)%23});
+      report.studyDays.push({date,minutes:20+(i*17)%90});
+      for(let j=0;j<2+i%4;j++){
+        const startedAt=+new Date(date+"T08:00")+(j*165+i%3*35)*60000;
+        records.push({id:i+"-"+j,name:names[(i+j)%names.length],startedAt,endedAt:startedAt+(20+(i*13+j*31)%90)*60000});
+      }
+    });
+    const data={report,records,categories:new Map(names.map(n=>[n,n])),categoryFor:name=>name};
+    for(const spec of expanded){
+      const card=baseCard(spec), range=card.period==="recent"?M.range(card):span;
+      const result=M.series(card,data,range);
+      const box=document.createElement("section");
+      box.className="stats-panel dashboard-card";box.dataset.size=card.size;box.dataset.kind=card.chart;
+      box.innerHTML=`<h2 class="hub-section-title">${esc(card.title)}</h2><div class="dashboard-chart"></div>`;
+      example.querySelector(".dashboard-grid").append(box);
+      chartResult(box.lastElementChild,{card,result,span:range},true);
+    }
+  }
+
   root.addEventListener("click", event => {
+    if(event.target.closest('[data-dashboard-action="demo"]')){showExample();return;}
     const period = event.target.closest("[data-dashboard-period]")?.dataset.dashboardPeriod;
     if (period) {
       if (period === "custom") editPanel(panel(), period);

@@ -1,5 +1,6 @@
 /* main.js — оболочка хаба: «Сегодня», строка ввода, разбор корзины, панель приложений, настройки, клавиши. */
 import { core, inTauri } from "./core.js";
+import { alarmSettings } from "./alarm-settings.js";
 import { settingsSearch, settingsNavigation } from "./settings-search.js";
 import { phoneLifecycle } from "./phone.js";
 import { arrange, editLayout } from "./layout-editor.js";
@@ -229,6 +230,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) refr
 
 /* ───────── экраны ───────── */
 function showScreen(name) {
+  if(name!=="today")stopEditing?.();
   if (name !== "shell" && host) host.show(null);
   if (name !== "triage") clearTriagePhotos();
   $("#screen-today").hidden = name !== "today";
@@ -270,13 +272,15 @@ function renderNavbar() {
   const n = state.visibleCount();
   const item = (go, icon, label, badge) => `<button class="hub-navbar__item" type="button" data-go="${go}"${view.name === go ? ' aria-current="page"' : ""}>
     <span class="hub-navbar__icon"><i data-icon="${icon}"></i>${badge ? `<span class="hub-navbar__badge">${badge > 99 ? "99+" : badge}</span>` : ""}</span>${label}</button>`;
-  nav.innerHTML = item("today", "house", "Сегодня") + item("triage", "inbox", "Корзина", n) + item("apps", "layout-grid", "Приложения") + item("settings", "settings", "Настройки");
+  const catalog={today:["today","house"],inbox:["triage","inbox"],apps:["apps","layout-grid"],settings:["settings","settings"]};
+  nav.innerHTML=arrange(railGroups,layout().railOrder).map(({id,name})=>
+    item(...catalog[id],esc(layoutName("railOrder",id,name)),id==="inbox"?n:0)).join("");
   H.icons(nav);
 }
 function renderApps() {
   const grid = $("#apps-grid");
   grid.innerHTML = appsInOrder().map(a => `<button class="shell-app-tile" type="button" data-open="${esc(a.id)}">
-    <span class="hub-app-icon">${iconHTML(a.manifest.icon)}</span><span>${esc(a.manifest.name || a.id)}</span></button>`).join("")
+    <span class="hub-app-icon">${iconHTML(a.manifest.icon)}</span><span>${esc(layoutName("appOrder",a.id,a.manifest.name || a.id))}</span></button>`).join("")
     || `<p class="hub-muted">Приложений нет.</p>`;
   H.icons(grid);
 }
@@ -442,13 +446,17 @@ function appCard(a) {
 const cardMarkup = new WeakMap();
 function renderToday() {
   renderHello();
-  const cards = arrange([inboxCard(), ...appsInOrder().map(appCard), myDay.card()], layout().todayOrder, card => card.key);
+  const hidden=new Set(Array.isArray(layout().hiddenCards)?layout().hiddenCards:[]);
+  const allCards = arrange([inboxCard(), ...appsInOrder().map(appCard), myDay.card()], layout().todayOrder, card => card.key);
+  const cards=allCards.filter(c=>!hidden.has(c.key));
+  if(!cards.length)cards.push(inboxCard());
   const box = $("#today-cards");
+  box.toggleAttribute("data-arranged",!!layout().todayOrder);
   const existing = new Map([...box.children].map(el => [el.dataset.card, el]));
   const template = document.createElement("template");
   let next = box.firstElementChild;
   for (const card of cards) {
-    const markup = cardHTML(card);
+    const markup = cardHTML({...card,name:layoutName("todayOrder",card.key,card.name)});
     const old = existing.get(card.key);
     existing.delete(card.key);
     let el = old;
@@ -460,6 +468,7 @@ function renderToday() {
       if (old === next && old) { old.replaceWith(el); next = el; }
       else old?.remove();
     }
+    el.toggleAttribute("data-wide",Array.isArray(layout().wideCards)&&layout().wideCards.includes(card.key));
     if (el !== next) box.insertBefore(el, next);
     next = el.nextElementSibling;
   }
@@ -636,6 +645,11 @@ function renderRail() {
   const ordered = arrange(railGroups, settings.railOrder);
   if (ordered.at(-1)?.id === "settings") groups.settings = `<div class="hub-rail__end">${groups.settings}</div>`;
   $("#rail").innerHTML = ordered.map(({ id }) => groups[id]).join("");
+  for(const node of $("#rail").querySelectorAll("button")){
+    const key=node.dataset.open?"appOrder/"+node.dataset.open:"railOrder/"+(node.dataset.go==="triage"?"inbox":node.dataset.go);
+    const name=settings.names?.[key];
+    if(name){node.title=name;node.setAttribute("aria-label",name);}
+  }
   H.icons($("#rail"));
 }
 
@@ -750,7 +764,7 @@ function renderTriage() {
   const review = captureNeedsReview(item);
   if (triagePhotoItem !== item.id) { clearTriagePhotos(); triagePhotoItem = item.id; }
   const tile = (t, i) => `<button class="hub-target" type="button" data-target="${i}">
-    ${iconHTML(t.icon)}<span class="hub-target__name">${esc(t.name)}</span><span class="hub-target__what">${esc(t.label)}</span>${i < 9 ? `<span class="shell-desktop">${shortcutKbd(getShortcut(`target:${i + 1}`))}</span>` : ""}</button>`;
+    ${iconHTML(t.icon)}<span class="hub-target__name">${esc(layoutName("inboxTargets",targetId(t),t.name))}</span><span class="hub-target__what">${esc(t.label)}</span>${i < 9 ? `<span class="shell-desktop">${shortcutKbd(getShortcut(`target:${i + 1}`))}</span>` : ""}</button>`;
   const settings = layout();
   const primary = Array.isArray(settings.inboxTargets) ? targets : targets.filter(t => t.primary);
   const other = targets.slice(primary.length);
@@ -1000,32 +1014,30 @@ function triageKey(e) {
 }
 
 /* ───────── настройки ───────── */
+let stopEditing;
+const layoutName=(group,id,fallback)=>layout().names?.[group+"/"+id]||fallback;
 function openLayoutEditor() {
-  const settings = layout();
-  const group = (id, name, items) => ({ id, name, items: arrange(items, settings[id]) });
-  const apps = appsInOrder().map(app => ({ id: app.id, name: app.manifest.name || app.id }));
-  editLayout({
-    railSide: settings.railSide,
-    tabs: [
-      { name: "Меню", side: true, groups: [
-        group("railOrder", "Разделы боковой панели", railGroups),
-        { id: "appOrder", name: "Порядок приложений", items: apps },
-      ] },
-      { name: "Сегодня", groups: [
-        group("todayBlocks", "Блоки экрана", todayBlocks),
-        group("todayOrder", "Порядок карточек", [{ id: "inbox", name: "Корзина" }, ...apps, { id: "my-day", name: "Мой день" }]),
-      ] },
-      { name: "Корзина", groups: [
-        group("inboxBlocks", "Блоки на экране разбора", inboxBlocks),
-        group("inboxActions", "Порядок действий", inboxActions),
-        group("inboxTargets", "Порядок направлений переноса", triageTargets(null, null)
-          .map(target => ({ id: targetId(target), name: target.primary || target.name === target.label ? target.name : `${target.name} · ${target.label}` }))),
-      ] },
-    ],
-    onSave: ({ appOrder, ...layout }) => {
-      state.updateSettings({ appOrder, layout });
-      toast("Расположение сохранено", { icon: "check" });
+  if(stopEditing)return;
+  go("today");
+  const apps=appsInOrder().map(a=>({id:a.id,name:a.manifest.name||a.id,icon:a.manifest.icon}));
+  const cards=[inboxCard(),...appsInOrder().map(appCard),myDay.card()];
+  const snapshot=()=>JSON.stringify([layout(),state.settings.appOrder]);
+  const original=snapshot();
+  const initial={...layout(),appOrder:apps.map(a=>a.id)};
+  if(isPhone()&&!initial.todayOrder)initial.todayOrder=["chronos",...cards.filter(c=>c.key!=="chronos").map(c=>c.key)];
+  stopEditing=editLayout({
+    root:$("#screen-today"),initial,renderCard:cardHTML,icon:iconHTML,
+    groups:{
+      todayOrder:cards.map(c=>({...c,id:c.key})),todayBlocks,inboxBlocks,inboxActions,
+      railOrder:railGroups.map((r,i)=>({...r,icon:["house","inbox","layout-grid","settings"][i]})),appOrder:apps,
+      inboxTargets:triageTargets(null,null).map(t=>({id:targetId(t),name:t.name,icon:t.icon})),
     },
+    save:({appOrder,...layout})=>{
+      if(original!==snapshot())return false;
+      state.updateSettings({appOrder,layout});
+      toast("Расположение сохранено",{icon:"check"});
+    },
+    close:()=>{stopEditing=null;renderToday();renderRail();renderNavbar();},
   });
 }
 
@@ -1064,6 +1076,7 @@ function renderSettings() {
       <p class="hub-hint">Задачи после прочтения книг, запуск Хроноса и тихие часы на этом устройстве.</p>
       <button class="hub-btn" id="rules-open" type="button">Правила и уведомления</button>
     </section>
+    <section class="shell-section" id="settings-alarm"></section>
     <section class="shell-section" id="settings-layout"><h2 class="hub-section-title">Расположение интерфейса</h2>
       <button class="hub-btn" type="button" data-act="edit-layout"><i data-icon="sliders-horizontal"></i>Редактировать расположение</button>
       <label class="hub-check"><input id="settings-celebrations" type="checkbox"${state.settings.celebrations !== false ? " checked" : ""}><span>Анимации достижений</span></label>
@@ -1152,6 +1165,7 @@ function renderSettings() {
     ${platform !== "phone" ? renderShortcuts(desktopKeys) : ""}</div></div>`;
   bindStorage(el);
   settingsSearch(el);
+  alarmSettings($("#settings-alarm"),platform==="phone");
   $("#rules-open").onclick=rules.open;
   $("#safe-boot").onclick=()=>{
     if(safeBoot) {localStorage.removeItem("hub:safe-boot");history.replaceState(null,"",location.pathname);} else localStorage.setItem("hub:safe-boot","1");
@@ -1357,7 +1371,7 @@ function openPalette() {
 }
 const isTyping = t => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 document.addEventListener("keydown", e => {
-  if (!unlocked || e.defaultPrevented || e.isComposing || e.target.closest?.("dialog")) return;
+  if (stopEditing || !unlocked || e.defaultPrevented || e.isComposing || e.target.closest?.("dialog")) return;
   if (e.key === "F12" && inTauri && platform !== "phone") {
     e.preventDefault();
     core.openDevTools().catch(err => toast(String(err.message || err), { tone: "danger", icon: "circle-alert" }));
@@ -1573,6 +1587,7 @@ setInterval(() => {
 async function lockNow() {
   if (!unlocked || locking || passwordOptional) return;
   locking = true;
+  stopEditing?.();
   rules.stop();
   voiceCapture.lock();
   await myDay.flushNote();

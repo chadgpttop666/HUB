@@ -1,0 +1,11 @@
+body { margin:0; background:var(--bg); }
+main { height:100dvh; display:grid; align-content:center; justify-items:center; gap:var(--space-3); padding:var(--space-4); background:radial-gradient(ellipse at 50% 0%,var(--accent-soft),transparent 80%); border:1px solid var(--line); }
+.signal { display:grid; place-items:center; background:var(--accent-soft); color:var(--accent); padding:var(--space-4); border-radius:50%; }
+.signal .hub-icon { width:var(--space-8); height:var(--space-8); }
+time { font:var(--weight-light) var(--font-size-5xl)/1 var(--font-heading); font-variant-numeric:tabular-nums; }
+h1 { margin:0; font-size:var(--font-size-lg); text-align:center; font-weight:var(--weight-medium); }
+.choices { display:flex; gap:var(--space-3); margin-top:var(--space-3); }
+@media(prefers-reduced-motion:no-preference) {
+ .signal { animation:signal 1.8s ease-out infinite; }
+ @keyframes signal { from { box-shadow:0 0 0 0 var(--accent-soft); } to { box-shadow:0 0 0 var(--space-5) transparent; } }
+}

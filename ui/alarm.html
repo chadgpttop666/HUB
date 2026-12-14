@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Будильник Хаба</title>
+<link rel="stylesheet" href="hub/tokens.css">
+<link rel="stylesheet" href="hub/hub.css">
+<link rel="stylesheet" href="alarm.css">
+<script src="hub/hub-ui.js"></script>
+<script type="module" src="js/alarm-window.js"></script>
+</head>
+<body>
+<main data-tauri-drag-region>
+  <div class="signal" aria-hidden="true"><i data-icon="bell"></i></div>
+  <div class="hub-label">Хаб · Будильник</div>
+  <time></time>
+  <h1>Время события в календаре</h1>
+  <div class="choices">
+    <button class="hub-btn" id="later" type="button">Ещё 5 минут</button>
+    <button class="hub-btn hub-btn--primary" id="stop" type="button">Выключить</button>
+  </div>
+</main>
+</body></html>

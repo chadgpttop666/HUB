@@ -19,6 +19,7 @@ mod extension_signing;
 pub mod quick;
 pub mod rclone;
 mod reminders;
+mod alarm;
 pub mod sync;
 pub mod safe_files;
 mod store;
@@ -757,6 +758,7 @@ pub fn run() {
         .manage(AppDocuments::default())
         .manage(PackageStaging::default())
         .manage(reminders::Reminders::default())
+        .manage(alarm::Answer::default())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::DragDrop(drop) = event {
                 remember_drop(window.app_handle(), window.label(), drop);
@@ -851,6 +853,8 @@ pub fn run() {
             open_data_dir,
             notify,
             reminders::calendar_permissions,
+            alarm::alarm_tone,
+            alarm::alarm_answer,
             window_focused,
             app_entry,
             app_document,

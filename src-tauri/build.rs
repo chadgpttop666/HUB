@@ -32,6 +32,8 @@ fn main() {
         "open_data_dir",
         "notify",
         "calendar_permissions",
+        "alarm_tone",
+        "alarm_answer",
         "window_focused",
         "app_entry",
         "app_document",

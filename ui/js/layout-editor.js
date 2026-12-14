@@ -10,122 +10,223 @@ export function arrange(items, order, key = item => item.id) {
   return sorted.concat([...byId.values()]);
 }
 
-export function editLayout({ tabs, railSide, onSave }) {
-  const H = window.HubUI;
-  const dialog = document.createElement("dialog");
-  dialog.className = "hub-dialog layout-editor";
-  dialog.setAttribute("aria-labelledby", "layout-title");
-  dialog.innerHTML = `
-    <div class="layout-editor__head">
-      <div><h2 id="layout-title">Расположение интерфейса</h2><p>Перетащи строки или используй стрелки.</p></div>
-      <button class="hub-btn hub-btn--quiet hub-btn--icon" type="button" aria-label="Закрыть" data-layout-close><i data-icon="x"></i></button>
-    </div>
-    <div class="layout-editor__tabs" role="group" aria-label="Раздел"></div>
-    <div class="layout-editor__body"></div>
-    <div class="layout-editor__foot">
-      <button class="hub-btn hub-btn--quiet" type="button" data-layout-close>Отмена</button>
-      <button class="hub-btn hub-btn--primary" type="button" data-layout-save>Применить</button>
-    </div>`;
-  const tabBar = dialog.querySelector(".layout-editor__tabs");
-  const body = dialog.querySelector(".layout-editor__body");
-  const draft = Object.fromEntries(tabs.flatMap(tab => tab.groups.map(group => [group.id, [...group.items]])));
-  let side = railSide === "right" ? "right" : "left";
-  let activeTab = 0;
-  let dragging = null;
-
-  function move(group, from, to) {
-    const items = draft[group];
-    if (to < 0 || to >= items.length || from === to) return false;
-    items.splice(to, 0, items.splice(from, 1)[0]);
-    render();
-    return true;
+// A draft owns its own DOM. Incoming card updates can still refresh the live grid underneath.
+export function editLayout({root, groups, initial, renderCard, icon, save, close}) {
+  const H=window.HubUI;
+  const draft=structuredClone(initial);
+  const names=draft.names={...draft.names};
+  const hidden=new Set(Array.isArray(draft.hiddenCards)?draft.hiddenCards:[]), wide=new Set(Array.isArray(draft.wideCards)?draft.wideCards:[]);
+  const pages={todayOrder:"Карточки", menu:"Панель", todayBlocks:"Блоки", inbox:"Корзина"};
+  const stage=document.createElement("section");
+  stage.className="workshop";
+  stage.innerHTML=`<header class="workshop-head hub-glass">
+    <strong id="layout-title">Редактирование</strong>
+    <div class="hub-segmented" role="group" aria-label="Что изменить"></div>
+    <div class="hub-btn-row"><button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" data-cancel>Отмена</button>
+    <button type="button" class="hub-btn hub-btn--sm hub-btn--primary" data-save>Сохранить</button></div></header>
+    <p class="hub-muted" role="status">Перетащите за ручку или используйте стрелки. Нажмите на название, чтобы изменить его.</p>
+    <div class="workshop-body"></div>`;
+  const panel=stage.querySelector(".workshop-body"),bar=stage.querySelector(".hub-segmented");
+  const status=stage.querySelector("[role=status]");
+  let page="todayOrder", drag;
+  const abort=new AbortController();
+  function end(){
+    cancelDrag();abort.abort();stage.remove();root.removeAttribute("data-editing");close();
   }
-
-  function render() {
-    const tab = tabs[activeTab];
-    [...tabBar.children].forEach((button, index) => button.setAttribute("aria-pressed", index === activeTab));
-    body.replaceChildren();
-    if (tab.side) {
-      const field = document.createElement("label");
-      field.className = "layout-editor__side";
-      field.innerHTML = '<span>Боковая панель на компьютере</span><select class="hub-input"><option value="left">Слева</option><option value="right">Справа</option></select>';
-      const select = field.querySelector("select");
-      select.value = side;
-      select.onchange = () => { side = select.value; };
-      body.append(field);
-    }
-    for (const group of tab.groups) {
-      const section = document.createElement("section");
-      const heading = document.createElement("h3");
-      heading.textContent = group.name;
-      const list = document.createElement("ol");
-      list.dataset.layoutGroup = group.id;
-      section.append(heading, list);
-      body.append(section);
-      const items = draft[group.id];
-      items.forEach((item, index) => {
-        const row = document.createElement("li");
-        row.draggable = true;
-        row.innerHTML = `
-          <span class="layout-editor__grip" aria-hidden="true">⠿</span><span class="layout-editor__name"></span>
-          <button class="hub-btn hub-btn--quiet hub-btn--icon" type="button"><i data-icon="arrow-up"></i></button>
-          <button class="hub-btn hub-btn--quiet hub-btn--icon" type="button"><i data-icon="arrow-down"></i></button>`;
-        row.querySelector(".layout-editor__name").textContent = item.name;
-        const buttons = row.querySelectorAll("button");
-        buttons.forEach((button, i) => {
-          const direction = i === 0 ? -1 : 1;
-          button.disabled = !items[index + direction];
-          button.setAttribute("aria-label", `«${item.name}» ${i === 0 ? "выше" : "ниже"}`);
-          button.onclick = () => {
-            if (!move(group.id, index, index + direction)) return;
-            const moved = body.querySelector(`[data-layout-group="${group.id}"]`).children[index + direction];
-            const next = moved.querySelectorAll("button");
-            (next[i].disabled ? next[1 - i] : next[i]).focus();
-          };
-        });
-        row.ondragstart = event => {
-          dragging = { group: group.id, index };
-          event.dataTransfer.setData("text/plain", item.id);
-          event.dataTransfer.effectAllowed = "move";
-        };
-        row.ondragover = event => {
-          if (dragging?.group !== group.id) return;
-          event.preventDefault();
-          event.dataTransfer.dropEffect = "move";
-          row.classList.toggle("layout-editor__drop", dragging.index !== index);
-        };
-        row.ondragleave = () => row.classList.remove("layout-editor__drop");
-        row.ondrop = event => {
-          if (dragging?.group !== group.id) return;
-          event.preventDefault();
-          move(group.id, dragging.index, index);
-          dragging = null;
-          row.classList.remove("layout-editor__drop");
-        };
-        row.ondragend = () => { dragging = null; row.classList.remove("layout-editor__drop"); };
-        list.append(row);
-      });
-    }
-    H.icons(body);
+  function button(label,markup,fn){
+    const b=document.createElement("button");
+    b.type="button";b.title=label;b.setAttribute("aria-label",label);
+    b.className="hub-btn hub-btn--sm hub-btn--quiet hub-btn--icon";
+    b.innerHTML=markup;b.onclick=fn;
+    return b;
   }
-
-  tabs.forEach((tab, index) => {
-    const button = document.createElement("button");
-    button.className = "hub-btn hub-btn--quiet";
-    button.type = "button";
-    button.textContent = tab.name;
-    button.onclick = () => { activeTab = index; render(); body.scrollTop = 0; };
-    tabBar.append(button);
-  });
-  const origin = document.activeElement;
-  dialog.querySelectorAll("[data-layout-close]").forEach(button => { button.onclick = () => dialog.close(); });
-  dialog.querySelector("[data-layout-save]").onclick = () => {
-    dialog.close();
-    onSave({ railSide: side, ...Object.fromEntries(Object.entries(draft).map(([id, items]) => [id, items.map(item => item.id)])) });
+  function move(list,from,to){
+    const nodes=Array.from(list.children);
+    if(from===to||to<0||to>=nodes.length)return;
+    const rects=nodes.map(n=>n.getBoundingClientRect());
+    list.insertBefore(nodes[from],from<to?nodes[to].nextSibling:nodes[to]);
+    const order=Array.from(list.children,n=>n.dataset.key);
+    const group=list.dataset.group||list.dataset.proxy;
+    draft[group]=order;
+    if(page==="menu"){
+      const other=panel.querySelector(list.dataset.proxy?'[data-group="'+group+'"]':'[data-proxy="'+group+'"]');
+      const nodesById=new Map(Array.from(other.children,n=>[n.dataset.key,n]));
+      for(const id of order)other.append(nodesById.get(id));
+    }
+    if(!matchMedia("(prefers-reduced-motion: reduce)").matches)nodes.forEach((node,i)=>{
+      const box=node.getBoundingClientRect(),old=rects[i];
+      node.animate([{transform:`translate(${old.x-box.x}px,${old.y-box.y}px)`},{transform:"translate(0,0)"}],{duration:210,easing:"ease-out"});
+    });
+    (nodes[from].querySelector(".workshop-handle")||nodes[from]).focus({preventScroll:true});
+    nodes[from].scrollIntoView({block:"nearest"});
+    status.textContent=`Позиция ${to+1} из ${nodes.length}. Сохраните изменения, когда закончите.`;
+  }
+  function cancelDrag(){
+    if(!drag)return;
+    drag.box.classList.remove("moving");
+    drag.target?.classList.remove("place");
+    drag.ghost.remove();drag=null;
+  }
+  function grab(e,box,list){
+    if(e.button!==0||drag)return;
+    e.preventDefault();
+    const rect=box.getBoundingClientRect(), ghost=box.cloneNode(true);
+    ghost.inert=true;ghost.classList.add("workshop-ghost");
+    Object.assign(ghost.style,{width:rect.width+"px",height:rect.height+"px",left:rect.left+"px",top:rect.top+"px"});
+    document.body.append(ghost);
+    const handle=e.currentTarget;
+    handle.setPointerCapture(e.pointerId);
+    drag={box,ghost,handle,id:e.pointerId};
+    box.classList.add("moving");
+    handle.onpointermove=ev=>{
+      if(drag?.id!==ev.pointerId)return;
+      ghost.style.transform=`translate(${ev.clientX-e.clientX}px,${ev.clientY-e.clientY}px) rotate(1.5deg)`;
+      let target=document.elementFromPoint(ev.clientX,ev.clientY);
+      while(target && target.parentNode!==list)target=target.parentElement;
+      drag.target?.classList.remove("place");
+      drag.target=target?.parentNode===list&&target!==box?target:null;
+      drag.target?.classList.add("place");
+      const area=root.getBoundingClientRect();
+      if(ev.clientY>area.bottom-60)root.scrollTop+=24;
+      if(ev.clientY<area.top+80)root.scrollTop-=24;
+    };
+    handle.onlostpointercapture=cancelDrag;
+    handle.onpointerup=ev=>{
+      if(drag?.id!==ev.pointerId)return;
+      const target=drag.target;
+      cancelDrag();
+      if(target)move(list,[...list.children].indexOf(box),[...list.children].indexOf(target));
+    };
+  }
+  function group(key,title){
+    const h=document.createElement("h2");h.className="hub-section-title";h.textContent=title;
+    const list=document.createElement("div");
+    const cards=key==="todayOrder";
+    list.className=cards?"hub-cards workshop-cards":"workshop-list";
+    list.dataset.group=key;
+    for(const row of arrange(groups[key],draft[key])){
+      const box=document.createElement("article");
+      box.className="hub-card workshop-item";
+      box.dataset.key=row.id;
+      const tools=document.createElement("div");tools.className="workshop-tools";
+      const handle=button("Переместить · "+row.name,"⠿");
+      handle.classList.add("workshop-handle");
+      handle.onpointerdown=e=>grab(e,box,list);
+      const shift=diff=>{const i=[...list.children].indexOf(box);move(list,i,i+diff);};
+      handle.onkeydown=e=>{
+        if(["ArrowDown","ArrowRight","ArrowUp","ArrowLeft"].includes(e.key)){
+          e.preventDefault();shift(["ArrowUp","ArrowLeft"].includes(e.key)?-1:1);
+        }
+      };
+      tools.append(handle);
+      if(row.icon){
+        const glyph=document.createElement("span");
+        glyph.className="workshop-glyph";glyph.innerHTML=icon(row.icon);tools.append(glyph);
+      }
+      const editable=["todayOrder","appOrder","inboxTargets","railOrder"].includes(key);
+      if(editable){
+        const field=document.createElement("input"), alias=key+"/"+row.id;
+        field.className="hub-input workshop-name";field.maxLength=40;
+        field.setAttribute("aria-label","Название · "+row.name);
+        field.value=names[alias]||row.name;field.placeholder=row.name;
+        field.onfocus=()=>field.select();
+        field.oninput=()=>{
+          if(field.value.trim()&&field.value.trim()!==row.name)names[alias]=field.value.trim();
+          else delete names[alias];
+          if(page==="menu"){
+            const proxy=panel.querySelector('[data-proxy="'+key+'"]');
+            const tile=Array.from(proxy.children).find(n=>n.dataset.key===row.id);
+            const b=tile.querySelector("button");
+            b.title=names[alias]||row.name;b.setAttribute("aria-label",b.title);
+          }
+        };
+        field.onkeydown=e=>{if(e.key==="Enter")field.blur();};
+        tools.append(field);
+      }else{
+        const label=document.createElement("span");label.textContent=row.name;tools.append(label);
+      }
+      tools.append(button("Назад · "+row.name,H.icon("arrow-up"),()=>shift(-1)),
+        button("Вперёд · "+row.name,H.icon("arrow-down"),()=>shift(1)));
+      box.append(tools);
+      if(cards){
+        const preview=document.createElement("div");
+        preview.className="workshop-preview";preview.inert=true;
+        preview.innerHTML=renderCard(row);
+        const card=preview.firstElementChild;
+        card.removeAttribute("data-card");
+        card.className="workshop-sample";
+        card.querySelector(".hub-card__app span").textContent=row.name;
+        card.querySelectorAll("button").forEach(b=>b.remove());
+        const options=document.createElement("div");options.className="hub-btn-row";
+        for(const [set,prop,label,alt] of [[wide,"wide","Расширить","Сузить"],[hidden,"muted","Скрыть","Вернуть"]]){
+          const b=document.createElement("button");b.type="button";b.className="hub-btn hub-btn--sm hub-btn--quiet";
+          function update(){
+            box.classList.toggle(prop,set.has(row.id));
+            b.textContent=set.has(row.id)?alt:label;
+          }
+          b.onclick=()=>{if(set.has(row.id))set.delete(row.id);else set.add(row.id);update();};
+          update();options.append(b);
+        }
+        box.append(preview,options);
+      }
+      list.append(box);
+    }
+    panel.append(h,list);
+    return list;
+  }
+  function rail(key="railOrder"){
+    const strip=document.createElement("div");
+    strip.dataset.proxy=key;
+    for(const row of arrange(groups[key],draft[key])){
+      const tile=document.createElement("div");
+      tile.className="workshop-tile";tile.dataset.key=row.id;
+      const b=button(names[key+"/"+row.id]||row.name,icon(row.icon));
+      b.classList.add("workshop-handle");
+      b.onpointerdown=e=>grab(e,tile,strip);
+      b.onkeydown=e=>{
+        if(e.key!=="ArrowUp"&&e.key!=="ArrowDown")return;
+        e.preventDefault();
+        const i=[...strip.children].indexOf(tile);
+        move(strip,i,i+(e.key==="ArrowUp"?-1:1));
+      };
+      tile.append(b);
+      if(key==="railOrder"&&row.id==="apps")tile.append(rail("appOrder"));
+      strip.append(tile);
+    }
+    return strip;
+  }
+  function draw(){
+    cancelDrag();panel.replaceChildren();delete panel.dataset.side;
+    status.textContent=page==="menu"?"Перетащите значок на панели или строку за ручку. Приложения перемещаются внутри группы.":"Перетащите за ручку или используйте стрелки. Нажмите на название, чтобы изменить его.";
+    for(const b of bar.children)b.setAttribute("aria-pressed",String(b.dataset.page===page));
+    if(page==="menu"){
+      const side=document.createElement("label");
+      side.innerHTML='Панель на компьютере <select class="hub-input"><option value="left">Слева</option><option value="right">Справа</option></select>';
+      const select=side.querySelector("select");select.value=draft.railSide||"left";
+      select.onchange=()=>{draft.railSide=select.value;panel.dataset.side=select.value;};
+      panel.dataset.side=select.value;panel.append(side);
+      const preview=rail();preview.className="workshop-rail hub-glass";panel.append(preview);
+      group("railOrder","Разделы");group("appOrder","Приложения");
+    }else if(page==="inbox"){
+      group("inboxBlocks","Блоки разбора");group("inboxActions","Действия");group("inboxTargets","Куда перенести");
+    }else group(page,page==="todayOrder"?"Сегодня":"Порядок на главной");
+    H.icons(panel);
+  }
+  for(const [key,text] of Object.entries(pages)){
+    const b=document.createElement("button");b.type="button";b.dataset.page=key;b.textContent=text;
+    b.onclick=()=>{page=key;root.scrollTop=0;draw();};bar.append(b);
+  }
+  stage.querySelector("[data-cancel]").onclick=end;
+  stage.querySelector("[data-save]").onclick=()=>{
+    if(groups.todayOrder.every(r=>hidden.has(r.id))){status.textContent="Оставьте хотя бы одну карточку.";return;}
+    draft.hiddenCards=[...hidden];draft.wideCards=[...wide];
+    if(save(draft)===false){status.textContent="Расположение изменилось на другом устройстве. Отмените правки и откройте редактор снова.";return;}
+    end();
   };
-  dialog.addEventListener("close", () => { dialog.remove(); origin?.focus(); }, { once: true });
-  document.body.append(dialog);
-  H.icons(dialog);
-  render();
-  dialog.showModal();
+  document.addEventListener("keydown",e=>{
+    if(e.key==="Escape"){e.preventDefault();e.stopPropagation();if(drag)cancelDrag();else end();}
+    else if(stage.contains(e.target))e.stopPropagation();
+  },{capture:false,signal:abort.signal});
+  root.dataset.editing="";root.prepend(stage);draw();root.scrollTop=0;bar.firstChild.focus();
+  return end;
 }

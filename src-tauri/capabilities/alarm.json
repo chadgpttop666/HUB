@@ -1,0 +1,7 @@
+{
+  "identifier": "alarm",
+  "description": "Ответ на сигнал без доступа к содержимому профиля",
+  "windows": ["alarm-*"],
+  "platforms": ["windows", "linux", "macOS"],
+  "permissions": ["allow-alarm-answer","core:window:allow-start-dragging"]
+}

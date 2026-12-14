@@ -53,6 +53,7 @@
     "allow-open-data-dir",
     "allow-notify",
     "allow-calendar-permissions",
+    "allow-alarm-tone",
     "allow-window-focused",
     "allow-app-entry",
     "allow-app-document",

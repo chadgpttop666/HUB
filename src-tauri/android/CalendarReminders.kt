@@ -60,7 +60,9 @@ class CalendarReminders(private val activity: Activity) : Plugin(activity) {
         val request = invoke.getArgs().optString("request")
         activity.runOnUiThread {
             try {
-                if (request == "notifications" && !CalendarSchedule.notificationsEnabled(activity)) {
+                if (request == "fullscreen" && Build.VERSION.SDK_INT >= 34) {
+                    activity.startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:${activity.packageName}")))
+                } else if (request == "notifications" && !CalendarSchedule.notificationsEnabled(activity)) {
                     val settings = if (Build.VERSION.SDK_INT >= 26) {
                         Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
                     } else {
@@ -196,11 +198,20 @@ object CalendarSchedule {
 
     fun alarmNotification(context: Context, id: String): Notification {
         channels(context)
+        val screen = PendingIntent.getActivity(context, 328,
+            Intent(context, CalendarAlarmActivity::class.java).putExtra("id", id)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return NotificationCompat.Builder(context, "hub-calendar-alarm")
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle("Будильник Хаба")
             .setContentText(if (id.startsWith("app:")) "Сработало напоминание приложения" else "Время события в календаре")
-            .setContentIntent(openHub(context))
+            .setContentIntent(screen)
+            .apply {
+                if (Build.VERSION.SDK_INT < 34 || notifications(context).canUseFullScreenIntent()) {
+                    setFullScreenIntent(screen, true)
+                }
+            }
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setOngoing(true)
@@ -283,36 +294,130 @@ class CalendarAlarmService : Service() {
         activeId = id
         val serviceType = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0
         ServiceCompat.startForeground(this, ALARM_NOTIFICATION, CalendarSchedule.alarmNotification(this, id), serviceType)
-        if (player == null) {
-            try {
-                val uri = RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_ALARM)
-                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-                player = MediaPlayer()
-                player?.apply {
-                    setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
-                    setDataSource(this@CalendarAlarmService, uri)
-                    setWakeMode(this@CalendarAlarmService, android.os.PowerManager.PARTIAL_WAKE_LOCK)
-                    isLooping = true
-                    setOnPreparedListener { it.start() }
-                    setOnErrorListener { _, _, _ -> stopSelf(); true }
-                    prepareAsync()
-                }
-            } catch (error: Exception) {
-                android.util.Log.w("HubCalendar", "Аудио будильника недоступно", error)
-                stopSelf()
-            }
-        }
+        if (player == null) playTone(java.io.File(applicationInfo.dataDir, "alarm-tone.wav").takeIf { it.isFile })
         handler.removeCallbacks(timeout)
         handler.postDelayed(timeout, MAX_RING_MS)
         return START_NOT_STICKY
     }
 
+    private fun playTone(custom: java.io.File?) {
+        fun failed() {
+            player?.release()
+            player = null
+            // Keep the visual alert and its actions even when both audio sources fail.
+            if (custom != null) playTone(null)
+        }
+        try {
+            val current = MediaPlayer()
+            player = current
+            current.apply {
+                setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                if (custom != null) {
+                    java.io.FileInputStream(custom).use { setDataSource(it.fd) }
+                } else {
+                    val uri = RingtoneManager.getActualDefaultRingtoneUri(this@CalendarAlarmService, RingtoneManager.TYPE_ALARM)
+                        ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                    setDataSource(this@CalendarAlarmService, uri)
+                }
+                setWakeMode(this@CalendarAlarmService, android.os.PowerManager.PARTIAL_WAKE_LOCK)
+                isLooping = true
+                setOnPreparedListener { if (player === it) it.start() }
+                setOnErrorListener { source, _, _ -> if (player === source) failed(); true }
+                prepareAsync()
+            }
+        } catch (error: Exception) {
+            android.util.Log.w("HubCalendar", "Аудио будильника недоступно", error)
+            failed()
+        }
+    }
+
     override fun onDestroy() {
         handler.removeCallbacks(timeout)
         player?.release()
+        player = null
         activeId = null
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         super.onDestroy()
+    }
+}
+
+// No event title, attachments or navigation to an unlocked profile on the lock screen.
+class CalendarAlarmActivity : Activity() {
+    private val handler = Handler(Looper.getMainLooper())
+    private var alarmId = ""
+    private val check = object : Runnable {
+        override fun run() {
+            if (CalendarAlarmService.activeId != alarmId) finish()
+            else handler.postDelayed(this, 500)
+        }
+    }
+
+    override fun onCreate(state: android.os.Bundle?) {
+        super.onCreate(state)
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+        }
+        alarmId = intent.getStringExtra("id") ?: run { finish(); return }
+        fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+        val layout = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER
+            setPadding(dp(24),dp(24),dp(24),dp(24))
+            setBackgroundColor(0xff191f1b.toInt())
+        }
+        fun line(label: String, size: Float) {
+            layout.addView(android.widget.TextView(this).apply {
+                text = label
+                textSize = size
+                gravity = android.view.Gravity.CENTER
+                setTextColor(0xffffefdc.toInt())
+                setPadding(0,dp(8),0,dp(8))
+            })
+        }
+        line("Хаб · Будильник", 18f)
+        line(android.text.format.DateFormat.getTimeFormat(this).format(java.util.Date()), 54f)
+        line(if (alarmId.startsWith("app:")) "Напоминание приложения" else "Время события в календаре", 20f)
+        fun action(label: String, snooze: Boolean) {
+            val b = android.widget.Button(this).apply {
+                text = label
+                isAllCaps = false
+                textSize = 17f
+                setTextColor(if (snooze) 0xffffefdc.toInt() else 0xff191f1b.toInt())
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = dp(18).toFloat()
+                    setColor(if (snooze) 0xff344139.toInt() else 0xffecc28b.toInt())
+                }
+                setOnClickListener {
+                    CalendarSchedule.stop(this@CalendarAlarmActivity, alarmId, snooze)
+                    finish()
+                }
+            }
+            layout.addView(b,android.widget.LinearLayout.LayoutParams(-1, dp(58)).apply { topMargin=dp(12) })
+        }
+        action("Отложить на 5 минут",true)
+        action("Выключить",false)
+        setContentView(android.widget.ScrollView(this).apply { isFillViewport=true; addView(layout) })
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        recreate()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        handler.post(check)
+    }
+
+    override fun onPause() {
+        handler.removeCallbacks(check)
+        super.onPause()
     }
 }

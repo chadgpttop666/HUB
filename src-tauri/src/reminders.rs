@@ -214,7 +214,7 @@ pub async fn calendar_permissions(app: AppHandle, request: String) -> Result<Per
     }
     #[cfg(target_os = "android")]
     {
-        if !["", "notifications", "exact"].contains(&request.as_str()) {
+        if !["", "notifications", "exact", "fullscreen"].contains(&request.as_str()) {
             return Err("Неизвестное разрешение".into());
         }
         app.state::<Android>()
@@ -311,7 +311,7 @@ mod windows {
         entries: Vec<Scheduled>,
         fired: HashSet<(String, u64)>,
         snoozed: BTreeMap<String, (u64, u64)>,
-        active: Option<(Scheduled, u64, Arc<Mutex<Option<bool>>>)>,
+        active: Option<(Scheduled, u64, Arc<Mutex<Option<bool>>>, Option<String>)>,
     }
 
     #[link(name = "winmm")]
@@ -324,10 +324,18 @@ mod windows {
         unsafe { PlaySoundW(std::ptr::null(), std::ptr::null_mut(), 0); }
     }
 
-    fn ring() {
+    fn ring(app: &AppHandle) {
         const SND_ALIAS: u32 = 0x0001_0000;
         const SND_ASYNC: u32 = 0x0001;
         const SND_LOOP: u32 = 0x0008;
+        if let Ok(path) = crate::alarm::path(app) {
+            if path.is_file() {
+                use std::os::windows::ffi::OsStrExt;
+                let file: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+                // SND_FILENAME | SND_NODEFAULT. Fall back to the system sound on error.
+                if unsafe { PlaySoundW(file.as_ptr(), std::ptr::null_mut(), 0x0002_0002 | SND_ASYNC | SND_LOOP) } != 0 { return; }
+            }
+        }
         let alias: Vec<u16> = "SystemExclamation\0".encode_utf16().collect();
         // SND_ALIAS resolves the system alias on this call. No audio buffer is borrowed.
         unsafe { PlaySoundW(alias.as_ptr(), std::ptr::null_mut(), SND_ALIAS | SND_ASYNC | SND_LOOP); }
@@ -337,20 +345,29 @@ mod windows {
         pub fn replace(&mut self, entries: Vec<Scheduled>) {
             self.fired.retain(|(id, at)| entries.iter().any(|e| &e.id == id && e.at == *at));
             self.snoozed.retain(|id, (at, _)| entries.iter().any(|e| &e.id == id && e.at == *at && e.kind == Kind::Alarm));
-            if self.active.as_ref().is_some_and(|(e, _, _)| !entries.contains(e)) { stop_sound(); }
+            if self.active.as_ref().is_some_and(|(e, _, _, _)| !entries.contains(e)) { stop_sound(); }
             self.entries = entries;
         }
 
         pub fn poll(&mut self, app: &AppHandle) {
             let now = now_ms();
-            if let Some((entry, started, choice)) = &self.active {
-                let result = *choice.lock().unwrap_or_else(|e| e.into_inner());
-                if result.is_some() || now.saturating_sub(*started) >= MAX_RING_MS {
+            if let Some((entry, started, choice, label)) = &self.active {
+                let mut result = *choice.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(label) = label {
+                    let answers = app.state::<crate::alarm::Answer>();
+                    let mut answer = answers.0.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some((id, snooze)) = answer.take() {
+                        if id == *label { result = Some(snooze); }
+                    }
+                    if app.get_webview_window(label).is_none() { result = Some(false); }
+                }
+                if result.is_some() || !self.entries.contains(entry) || now.saturating_sub(*started) >= MAX_RING_MS {
+                    if let Some(win) = label.as_ref().and_then(|id| app.get_webview_window(id)) { let _ = win.destroy(); }
                     stop_sound();
                     if result == Some(true) && self.entries.contains(entry) {
                         self.snoozed.insert(entry.id.clone(), (entry.at, now + SNOOZE_MS));
                     }
-                    if result.is_some() { self.active = None; }
+                    self.active = None;
                 }
             }
             for entry in &self.entries {
@@ -363,9 +380,15 @@ mod windows {
                 self.snoozed.remove(&entry.id);
                 if now.saturating_sub(due) > LATE_MS { continue; }
                 if entry.kind == Kind::Alarm {
-                    ring();
-                    crate::desktop::bring_to_front(app);
+                    ring(app);
                     let choice = Arc::new(Mutex::new(None));
+                    let label = format!("alarm-{now}");
+                    if crate::alarm::present(app, &label, entry.id.starts_with("app:")).is_ok() {
+                        self.active = Some((entry.clone(), now, choice, Some(label)));
+                        continue;
+                    }
+                    // Native fallback if Windows cannot create the WebView.
+                    crate::desktop::bring_to_front(app);
                     let response = Arc::clone(&choice);
                     app.dialog().message(if entry.id.starts_with("app:") { "Сработало напоминание приложения" } else { "Время события в календаре Хаба" })
                         .title("Будильник Хаба")
@@ -374,7 +397,7 @@ mod windows {
                             let snooze = matches!(result, MessageDialogResult::Custom(text) if text == "Отложить на 5 минут");
                             *response.lock().unwrap_or_else(|e| e.into_inner()) = Some(snooze);
                         });
-                    self.active = Some((entry.clone(), now, choice));
+                    self.active = Some((entry.clone(), now, choice, None));
                 } else {
                     let notification = app.notification().builder();
                     let notification = if entry.id.starts_with("app:") {

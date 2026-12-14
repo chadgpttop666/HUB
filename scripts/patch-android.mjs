@@ -68,7 +68,7 @@ if (!m.includes("android.permission.RECORD_AUDIO")) {
 for (const [permission, enabled] of optional) {
   if (!enabled) m = m.replace(new RegExp(`<uses-permission\\b[^>]*android:name="${permission.replaceAll(".", "\\.")}"[^>]*/>\\s*`, "g"), "");
 }
-for (const perm of [...optional.filter(([, enabled]) => enabled).map(([name]) => name), "android.permission.USE_BIOMETRIC", "android.permission.POST_NOTIFICATIONS", "android.permission.INTERNET", "android.permission.SCHEDULE_EXACT_ALARM", "android.permission.RECEIVE_BOOT_COMPLETED", "android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK", "android.permission.WAKE_LOCK"]) {
+for (const perm of [...optional.filter(([, enabled]) => enabled).map(([name]) => name), "android.permission.USE_BIOMETRIC", "android.permission.POST_NOTIFICATIONS", "android.permission.INTERNET", "android.permission.SCHEDULE_EXACT_ALARM", "android.permission.USE_FULL_SCREEN_INTENT", "android.permission.RECEIVE_BOOT_COMPLETED", "android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK", "android.permission.WAKE_LOCK"]) {
   if (!m.includes(perm)) m = m.replace(/<application/, `<uses-permission android:name="${perm}" />\n    <application`);
 }
 if (!m.includes("UpdateFileProvider")) {
@@ -77,6 +77,13 @@ if (!m.includes("UpdateFileProvider")) {
       android:exported="false" android:grantUriPermissions="true">
       <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/hub_update_paths" />
     </provider>
+  </application>`);
+}
+if (!m.includes("CalendarAlarmActivity")) {
+  m=m.replace("</application>",`    <activity android:name="local.hub.mobile.CalendarAlarmActivity" android:exported="false"
+      android:excludeFromRecents="true" android:showWhenLocked="true" android:turnScreenOn="true"
+      android:launchMode="singleTop" android:taskAffinity="local.hub.mobile.alarm"
+      android:theme="@android:style/Theme.Material.NoActionBar" />
   </application>`);
 }
 if (!m.includes("CalendarAlarmReceiver")) {
