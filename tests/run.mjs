@@ -3150,7 +3150,10 @@ await test("9 списков: 512 старых записей, подразде�
     const unsorted = app.locator(".lists-overview-card").filter({ hasText: "Без подраздела" });
     eq(await unsorted.locator(".lists-preview > span").count(), 3);
     await menuAction(reading.getByRole("button", { name: "Действия подраздела" }), "Ниже");
-    eq((await app.locator(".lists-overview-card strong").allTextContents()).slice(0, 2), ["Поездки", "Чтение"]);
+    // saveOrganization renders after its asynchronous write, not when the menu closes.
+    const headings = app.locator(".lists-overview-card strong");
+    await waitFor(async () => (await headings.first().textContent()) === "Поездки", 6000, "новый порядок подразделов");
+    eq((await headings.allTextContents()).slice(0, 2), ["Поездки", "Чтение"]);
     await box.reload();
     await openLists();
     await box.evaluate(() => window.__hubShell.openApp("nine-lists"));
