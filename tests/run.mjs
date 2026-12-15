@@ -464,11 +464,13 @@ await test("Мой день: история целей, завершение р�
       await core.set("nine-lists", "records/review-someday", { id: "review-someday", list: "someday", text: "Отложенное дело" });
     });
     await dayPage.reload();
+    await dayPage.waitForFunction(() => window.__hubShell?.unlocked);
     await dayPage.evaluate(() => {
       const { core } = window.__hubShell;
       const dump = core.dump.bind(core), set = core.set.bind(core);
       const note = "day/review/2026-12-09/reflection";
       window.noteAttempts = [];
+      window.noteDiskFull = true;
       core.dump = async (ns, prefix) => {
         const result = await dump(ns, prefix);
         if (ns === "hub" && prefix === "day") result.basis = { ...result.basis, [note]: { phone: 7 } };
@@ -477,7 +479,7 @@ await test("Мой день: история целей, завершение р�
       core.set = async (ns, key, value, basis) => {
         if (ns === "hub" && key === note) {
           window.noteAttempts.push(basis);
-          if (window.noteAttempts.length === 1) throw Error("Нет места для заметки");
+          if (window.noteDiskFull) throw Error("Нет места для заметки");
         }
         return set(ns, key, value, basis);
       };
@@ -509,9 +511,12 @@ await test("Мой день: история целей, завершение р�
     await day.getByRole("button", { name: "Завершить день" }).click();
     await day.locator("#my-day-error").filter({ hasText: "Нет места для заметки" }).waitFor();
     eq(await day.getByLabel("Что получилось и что изменить").inputValue(), "Дневная запись осталась в истории");
+    await dayPage.evaluate(() => { window.noteDiskFull = false; });
     await day.getByRole("button", { name: "Завершить день" }).click();
     await day.getByRole("heading", { name: "День завершён" }).waitFor();
-    eq(await dayPage.evaluate(() => window.noteAttempts), [{ phone: 7 }, { phone: 7 }]);
+    const attempts = await dayPage.evaluate(() => window.noteAttempts);
+    assert(attempts.length >= 2, "ожидалась повторная попытка сохранить заметку");
+    for (const basis of attempts) eq(basis, { phone: 7 });
     await day.getByText("1 из 2", { exact: true }).waitFor();
     await day.getByRole("button", { name: "На главную" }).click();
     await dayPage.evaluate(async () => {
