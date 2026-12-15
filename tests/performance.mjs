@@ -38,7 +38,9 @@ try {
   await page.waitForSelector(home);
   // Для Chromium сохраняем малый профиль, увеличивая только массив карточек.
   const data = [...fixture()];
-  data[0][2] = cards(n);
+  const records = data.find(([ns,key]) => ns === "repetition" && key === "localstorage/tb-records");
+  assert(records, "В профиле отсутствует база Повторения");
+  records[2] = cards(n);
   await page.evaluate(async rows => {
     for (const row of rows) await window.__hubShell.core.set(...row);
   },data);
@@ -79,12 +81,14 @@ try {
     }
     const last=String(n-1).padStart(5,"0");
     input(last); await paint();
-    const found=$("#section-search").textContent.includes(last);
+    const loaded=JSON.parse(localStorage.getItem("tb-records")).length;
+    const found=!!$("#section-search [data-sr='rec:i"+(n-1)+"']");
     input(""); await paint();
-    return {times,count,found};
+    return {times,count,found,loaded};
   },n,{timeout:180000});
   Object.assign(results,metrics.times);
-  console.log("cards",metrics.count,metrics.found);
+  console.log("cards",metrics.loaded,metrics.count,metrics.found);
+  assert.equal(metrics.loaded,n,"В редакторе должно быть ожидаемое количество карточек");
   assert(metrics.found && metrics.count>0);
   if (!baseline) {
     assert(metrics.count<=60);

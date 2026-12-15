@@ -16,7 +16,9 @@ const goalId = () => crypto.randomUUID();
 export function createMyDay(ctx) {
   let model = dayModel(), date = dayDate(), screen = "goals", step = "inbox", data, error = "", running = false;
   let dialog, edited, unlockSession = 0, request = 0, reading = 0, draftTimer;
-  let returnToReview = false, noteWrites = Promise.resolve();
+  let returnToReview = false;
+  const reflectionKey = target => `day/review/${target}/reflection`;
+  let displayedBasis = {}, renderedVersions = {};
   const drafts = new Map();
 
   function card() {
@@ -141,7 +143,7 @@ export function createMyDay(ctx) {
     if (step === "inbox") return `<p class="hub-muted">${ctx.inboxCount() ? H.plural(ctx.inboxCount(), ["запись", "записи", "записей"]) + " к разбору" : "Корзина пуста"}</p>${ctx.inboxCount() ? button("source", "Разобрать записи") : ""}`;
     if (step === "goals") return progress() + goalList();
     if (step === "notes") return `<label class="hub-field"><span class="hub-label">Что получилось и что изменить</span>
-      <textarea class="hub-input" id="my-day-reflection" rows="5" maxlength="4000">${esc(drafts.get(date) ?? model.review(date).reflection?.text ?? "")}</textarea></label>`;
+      <textarea class="hub-input" id="my-day-reflection" rows="5" maxlength="4000">${esc(drafts.get(date)?.text ?? model.review(date).reflection?.text ?? "")}</textarea></label>`;
     const labels = { lists: "Открыть бэклог", projects: "Открыть проекты", chronos: "Открыть журнал Хроноса", calendar: "Открыть календарь на завтра" };
     return `${data ? rows(data[step]) : '<p class="hub-muted" role="status">Загружаем данные…</p>'}${button("source", labels[step])}`;
   }
@@ -192,6 +194,10 @@ export function createMyDay(ctx) {
     dialog.dataset.dayScreen = screen;
     ctx.reviewTheme?.(dialog, screen === "review" || screen === "result");
     dialog.innerHTML = content + `<p role="status" class="hub-hint hub-hint--error" id="my-day-error"${error ? "" : " hidden"}>${esc(error)}</p>`;
+    renderedVersions = model.basis || {};
+    if (dialog.querySelector("#my-day-reflection")) {
+      displayedBasis = drafts.get(date)?.basis ?? model.basis?.[reflectionKey(date)] ?? {};
+    }
     if (animation) dialog.append(animation);
     if (focusQuery) dialog.querySelector(focusQuery)?.focus({ preventScroll: true });
     else if (screen === "edit" || screen === "once") dialog.querySelector('[name="title"]')?.focus();
@@ -219,10 +225,17 @@ export function createMyDay(ctx) {
     dialog.className = "hub-dialog my-day-dialog";
     dialog.setAttribute("aria-labelledby", "my-day-title");
     document.body.append(dialog);
+    dialog.addEventListener("cancel", event => {
+      event.preventDefault();
+      void act("close");
+    });
     dialog.addEventListener("close", () => { void flushNote(); });
     dialog.addEventListener("input", event => {
       if (event.target.id !== "my-day-reflection") return;
-      drafts.set(date, event.target.value);
+      // Сохраняем версию, которую видел автор, даже если в фоне обновилась модель.
+      const draft = drafts.get(date) || { basis: displayedBasis };
+      draft.text = event.target.value;
+      drafts.set(date, draft);
       clearTimeout(draftTimer);
       draftTimer = setTimeout(() => { void flushNote(); }, 350);
     });
@@ -283,24 +296,26 @@ export function createMyDay(ctx) {
     });
   }
 
-  const put = (key, value) => core.set("hub", `day/${key}`, { ...value, v: 1 });
+  const put = (key, value) => core.set("hub", `day/${key}`, { ...value, v: 1 }, renderedVersions[`day/${key}`] || {});
   const template = goal => put(`template/${goal.id}/${dayDate()}`, { title: goal.title, days: goal.days || [], order: goal.order,
     archived: goal.archived || false, type: goal.type, target: goal.target, restRule: goal.restRule,
     originalId: goal.originalId, rest: goal.rest, auto: goal.auto });
 
-  async function flushNote() {
-    clearTimeout(draftTimer);
-    const target = date, text = drafts.get(target), session = unlockSession;
-    if (text === undefined || !ctx.unlocked()) return noteWrites;
-    drafts.delete(target);
+  async function saveDraft(target, draft, session) {
+    const key = reflectionKey(target);
     try {
-      const save = noteWrites.then(() => {
-        if (session === unlockSession) return put(`review/${target}/reflection`, { text });
-      });
-      noteWrites = save.catch(() => {});
-      await save;
+      while (session === unlockSession && drafts.get(target) === draft) {
+        const text = draft.text;
+        draft.basis = await core.set("hub", key, { text, v: 1 }, draft.basis) || {};
+        if (session !== unlockSession) return true;
+        if (date === target) displayedBasis = draft.basis;
+        if (draft.text !== text) continue;
+        model.setReflection(target, { text, v: 1 });
+        (model.basis ??= {})[key] = draft.basis;
+        drafts.delete(target);
+      }
+      return true;
     } catch (failure) {
-      if (session === unlockSession && !drafts.has(target)) drafts.set(target, text);
       if (session === unlockSession) {
         error = String(failure.message || failure);
         const status = dialog?.querySelector("#my-day-error");
@@ -308,6 +323,16 @@ export function createMyDay(ctx) {
       }
       return false;
     }
+  }
+
+  async function flushNote() {
+    clearTimeout(draftTimer);
+    if (!ctx.unlocked()) return true;
+    const writes = [...drafts].map(([target, draft]) => {
+      draft.pending ??= saveDraft(target, draft, unlockSession).finally(() => { draft.pending = null; });
+      return draft.pending;
+    });
+    return (await Promise.all(writes)).every(Boolean);
   }
 
   async function run(work) {
@@ -357,7 +382,7 @@ export function createMyDay(ctx) {
   async function act(action, id) {
     if (running) return;
     const goal = model.regular(dayDate(), true).find(candidate => candidate.id === id);
-    if (action === "close") { await flushNote(); dialog.close(); return; }
+    if (action === "close") { if (await flushNote()) dialog.close(); return; }
     if (action === "date-picker") {
       const input = dialog.querySelector("#my-day-date");
       input.hidden = false;
@@ -367,7 +392,7 @@ export function createMyDay(ctx) {
     }
     if (action === "previous" || action === "next") { chooseDate(shiftDay(date, action === "next" ? 1 : -1)); return; }
     if (action === "source") {
-      await flushNote();
+      if (!await flushNote()) return;
       returnToReview = true;
       dialog.close();
       ctx.source(step, date);
@@ -383,15 +408,15 @@ export function createMyDay(ctx) {
     }
     const sequence = activeSteps();
     const index = sequence.findIndex(([id]) => id === step);
-    if (action === "step-back") { await flushNote(); if (index > 0) step = sequence[index - 1][0]; render(); return; }
+    if (action === "step-back") { if (!await flushNote()) return; if (index > 0) step = sequence[index - 1][0]; render(); return; }
     await run(async () => {
       if (action === "step-skip" || action === "step-done") {
-        await flushNote();
+        if (!await flushNote()) return;
         if (action === "step-done" && step === "goals" && atDate().pending) throw Error("Отметьте оставшиеся цели или пропустите этап");
         await put(`review/${date}/${step}`, { status: action === "step-skip" ? "skip" : "done" });
         if (sequence[index + 1]) step = sequence[index + 1][0];
       } else if (action === "finish" && sequence.every(([id]) => statusOf(id) || id === "notes")) {
-        await flushNote();
+        if (!await flushNote()) return;
         await put(`review/${date}/done`, { at: new Date().toISOString() });
         ctx.celebrate?.("review", dialog);
         screen = "result";
@@ -419,6 +444,8 @@ export function createMyDay(ctx) {
     request++;
     clearTimeout(draftTimer);
     drafts.clear();
+    displayedBasis = {};
+    renderedVersions = {};
     model = dayModel();
     returnToReview = false;
     dialog?.close();

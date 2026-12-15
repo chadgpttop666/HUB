@@ -96,7 +96,7 @@ export class HubState extends EventTarget {
       for (const x of json[old]) if (x?.id && !Object.hasOwn(json, prefix + x.id) && !list.some(y => y.id === x.id)) {
         if (!active()) return;
         (old === "inbox" && x.trashedAt ? this.trashItems : list).push(x);
-        await core.set(NS, prefix + x.id, x);
+        await this.save(prefix + x.id, x);
       }
       if (!active()) return;
       await core.remove(NS, old);
@@ -216,7 +216,10 @@ export class HubState extends EventTarget {
   pendingCaptures = new Set();
 
   addWithFiles(text, options, files, checkActive = () => {}) {
-    const job = this.saveCapture(text, options, files, checkActive);
+    return this.trackCapture(this.saveCapture(text, options, files, checkActive));
+  }
+
+  trackCapture(job) {
     this.pendingCaptures.add(job);
     const done = () => this.pendingCaptures.delete(job);
     job.then(done, done);
@@ -235,13 +238,13 @@ export class HubState extends EventTarget {
       for (const [index, file] of files.entries()) {
         checkActive();
         const key = attachmentKey(item.id, index);
+        await this.save(key, file);
         written.push(key);
-        await core.set(NS, key, file);
       }
       checkActive();
       await this.saveItem(item);
     } catch (error) {
-      await Promise.allSettled(written.map(key => core.remove(NS, key)));
+      await Promise.allSettled(written.map(key => this.save(key, undefined)));
       throw error;
     }
     if (!this.items.some(other => other.id === item.id)) this.items.push(item);
@@ -270,12 +273,22 @@ export class HubState extends EventTarget {
     return true;
   }
   take(id) {
-    const i = this.items.findIndex(x => x.id === id);
-    if (i < 0) return null;
-    const [item] = this.items.splice(i, 1);
-    this.dropItem(id);
-    this.changed("inbox");
-    return item;
+    return this.trackCapture(this.undoCapture(id));
+  }
+  async undoCapture(id) {
+    const item = this.openItems().find(entry => entry.id === id);
+    if (!item || this.trashChanges.has(id) || this.deliveries.some(d => d.item.id === id)) return null;
+    this.trashChanges.add(id);
+    try {
+      await this.dropItem(id);
+      this.items = this.items.filter(entry => entry.id !== id);
+      this.changed("inbox");
+      // Отмена добавления отличается от переноса, где файлы нужны получателю.
+      for (const [index] of (item.attachments || []).entries()) {
+        await this.removeAttachment(id, index);
+      }
+      return item;
+    } finally { this.trashChanges.delete(id); }
   }
   async setTrashed(id, trashed) {
     const item = (trashed ? this.items : this.trashItems).find(x => x.id === id);
@@ -301,6 +314,15 @@ export class HubState extends EventTarget {
     const key = `trash/${item.id}/${Date.parse(item.trashedAt)}`;
     return this.saveInboxMetric(key, { itemId: item.id, capturedAt: item.created, trashedAt: item.trashedAt });
   }
+  async removeAttachment(id, index) {
+    const key = attachmentKey(id, index);
+    // Мини-окно сообщает версию самой записи. Файлы запрашиваем при удалении.
+    if (!this.revisions.has(key)) {
+      const { basis } = await core.dumpKeys(NS, [key]);
+      if (basis?.[key] && !this.revisions.has(key)) this.revisions.set(key, basis[key]);
+    }
+    await this.save(key, undefined);
+  }
   async purgeTrashItem(id, trashedAt) {
     const current = () => this.trashItems.find(item => item.id === id && item.trashedAt === trashedAt);
     const item = current();
@@ -317,7 +339,7 @@ export class HubState extends EventTarget {
       }
       for (const [index] of (item.attachments || []).entries()) {
         if (!current()?.purging) return false;
-        await this.save(attachmentKey(id, index), undefined);
+        await this.removeAttachment(id, index);
       }
       if (!current()?.purging) return false;
       await this.dropItem(id);
@@ -345,6 +367,7 @@ export class HubState extends EventTarget {
 
   /* доставки: элемент ушёл из корзины, но приложение его ещё не забрало */
   async deliver(item, target, delayMs) {
+    if (this.trashChanges.has(item.id)) throw new Error("Дождитесь завершения операции с записью");
     if (captureNeedsReview(item) || captureNeedsReview(this.items.find(entry => entry.id === item.id))) {
       throw new Error("Сначала подтвердите происхождение записи");
     }
@@ -352,12 +375,15 @@ export class HubState extends EventTarget {
                 targetName: target.name || target.label, movedAt: new Date(Math.max(Date.now(), Date.parse(item.restoredAt) || 0)).toISOString(),
                 notBefore: new Date(Date.now() + delayMs).toISOString() };
     const key = `deliveries/${d.id}`;
-    await this.save(key, d);
-    try { await this.dropItem(item.id); }
-    catch (error) {
-      await this.save(key, undefined);
-      throw error;
-    }
+    this.trashChanges.add(item.id);
+    try {
+      await this.save(key, d);
+      try { await this.dropItem(item.id); }
+      catch (error) {
+        await this.save(key, undefined);
+        throw error;
+      }
+    } finally { this.trashChanges.delete(item.id); }
     this.items = this.items.filter(entry => entry.id !== item.id);
     if (!this.deliveries.some(delivery => delivery.id === d.id)) this.deliveries.push(d);
     this.changed("inbox");

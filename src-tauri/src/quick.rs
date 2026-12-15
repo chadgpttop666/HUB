@@ -12,7 +12,11 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 
 pub(crate) const ATTACHMENT_LIMIT: u64 = 128 * 1024 * 1024;
-use crypto_box::{PublicKey, SecretKey};
+use dryoc::classic::crypto_box::{crypto_box_seal, crypto_box_seal_open};
+use dryoc::constants::CRYPTO_BOX_SEALBYTES;
+use dryoc::dryocbox::StackKeyPair;
+use dryoc::types::ByteArray;
+use zeroize::Zeroizing;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -75,20 +79,20 @@ impl Quick {
 
     /// После входа: убедиться, что пара ключей есть, и забрать мысли, оставленные при запертом хабе.
     pub fn after_unlock(&self, store: &Store) -> Result<usize, String> {
-        let secret = match store.get_json("hub", SECRET_KEY)?.and_then(|v| v.as_str().map(str::to_string)) {
+        let keys = match store.get_json("hub", SECRET_KEY)?.and_then(|v| v.as_str().map(str::to_string)) {
             Some(b) => {
                 let bytes: [u8; 32] = B64.decode(b).map_err(|e| e.to_string())?.try_into().map_err(|_| "ключ корзины повреждён")?;
-                SecretKey::from(bytes)
+                StackKeyPair::from_secret_key(bytes.into())
             }
             None => {
-                let sk = SecretKey::generate(&mut rand::rngs::OsRng);
-                store.set_json_quiet("hub", SECRET_KEY, &json!(B64.encode(sk.to_bytes())))?;
-                sk
+                let keys = StackKeyPair::generate();
+                store.set_json_quiet("hub", SECRET_KEY, &json!(B64.encode(keys.secret_key.as_array())))?;
+                keys
             }
         };
-        let public = B64.encode(secret.public_key().as_bytes());
+        let public = B64.encode(keys.public_key.as_array());
         if fs::read_to_string(&self.public).ok().as_deref() != Some(public.as_str()) {
-            fs::write(&self.public, &public).map_err(|e| e.to_string())?;
+            write_atomic(&self.public, public.as_bytes())?;
         }
         let mut n = 0;
         let Ok(rd) = fs::read_dir(&self.pending) else { return Ok(0) };
@@ -97,7 +101,11 @@ impl Quick {
         for f in files {
             let opened = crate::safe_files::open(&f, false).ok()
                 .and_then(|file| crate::safe_files::bounded_read(file, LOCKED_BYTES_LIMIT).ok())
-                .and_then(|b| secret.unseal(&b).ok()).and_then(|plain| {
+                .and_then(|b| {
+                    let mut plain = Zeroizing::new(vec![0; b.len().checked_sub(CRYPTO_BOX_SEALBYTES)?]);
+                    crypto_box_seal_open(&mut plain, &b, keys.public_key.as_array(), keys.secret_key.as_array()).ok()?;
+                    Some(plain)
+                }).and_then(|plain| {
                 serde_json::from_slice::<Pending>(&plain).ok().or_else(|| {
                     let item: Value = serde_json::from_slice(&plain).ok()?;
                     item["id"].as_str()?;
@@ -181,9 +189,9 @@ impl Quick {
         if pending_count >= LOCKED_PENDING_LIMIT || pending_bytes >= LOCKED_BYTES_LIMIT {
             return Err("Очередь корзины заполнена. Войдите в Хаб, чтобы её разобрать".into());
         }
-        let sealed = PublicKey::from(bytes)
-            .seal(&mut rand::rngs::OsRng, &serde_json::to_vec(&pending).map_err(|e| e.to_string())?)
-            .map_err(|_| "мысль не запечаталась")?;
+        let plain = Zeroizing::new(serde_json::to_vec(&pending).map_err(|e| e.to_string())?);
+        let mut sealed = vec![0; plain.len() + CRYPTO_BOX_SEALBYTES];
+        crypto_box_seal(&mut sealed, &plain, &bytes).map_err(|_| "мысль не запечаталась")?;
         if pending_bytes + sealed.len() as u64 > LOCKED_BYTES_LIMIT {
             return Err("Очередь корзины заполнена. Войдите в Хаб, чтобы её разобрать".into());
         }
@@ -256,6 +264,27 @@ pub fn iso(ms: u64) -> String {
 mod tests {
     use super::*;
     use crate::crypto::DataKey;
+
+    #[test]
+    fn opens_pending_capture_from_1_1_1_and_retains_invalid_files() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Store::new(d.path().join("data"));
+        store.set_key(Some(DataKey::random()));
+        let q = Quick::new(d.path());
+        fs::create_dir_all(&q.pending).unwrap();
+        // Синтетическая очередь, созданная crypto_box 0.9.1 с тестовым ключом.
+        store.set_json_quiet("hub", SECRET_KEY, &json!(B64.encode([0x42; 32]))).unwrap();
+        let mut bytes = B64.decode("gk9Ms+T5VypwFORhLQ5g8PKGmoyCwUmyny1OlyD9MmyZH95MIjhjZqicc1m+vNGCJ7b34KC57zKQKlLZvBCxRq0qy/2Qugt4IAM083pnX5j8ft62HA4r02hGaEd+PjnkdxOA9iTnBhN4lnF/tTVeP604kER8m2GvbRnQLn2//UdFsJn6wvP5yPtNsKs/FYujjNrgbJ4lQJu2MwGdKgRoJxHI+eB/PBrU5w1uy7gGtbAs85WUWqyfKFfeGnzV1WkiwM0iT548ce9474ckG+6Nn7Qd6LfN8vTjJUtwqQ==").unwrap();
+        fs::write(q.pending.join("1.bin"), &bytes).unwrap();
+        bytes[42] ^= 1;
+        fs::write(q.pending.join("2.bin"), &bytes).unwrap();
+        fs::write(q.pending.join("3.bin"), b"short").unwrap();
+        assert_eq!(q.after_unlock(&store).unwrap(), 1);
+        assert_eq!(store.get_json("hub", "inbox/legacy111").unwrap().unwrap()["text"], "old capture");
+        assert_eq!(store.get_blob("hub", "inbox-files/legacy111/0").unwrap().unwrap(), b"abc");
+        assert_eq!(q.after_unlock(&store).unwrap(), 0);
+        assert_eq!(q.pending_count(), 2);
+    }
 
     #[test]
     fn locked_capture_is_sealed_and_arrives_after_unlock() {

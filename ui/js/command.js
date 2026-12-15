@@ -84,11 +84,13 @@ export function openCommand(ctx) {
   dlg.style.marginTop = "12vh";
   dlg.innerHTML = `<label class="hub-command__search"><i data-icon="search"></i>
       <input id="cmd-q" placeholder="Поиск · #метка · @ГГГГ-ММ-ДД" aria-label="Поиск" autocomplete="off" spellcheck="false"><kbd class="hub-kbd">Esc</kbd></label>
+    <p class="hub-hint hub-hint--error" role="alert" hidden></p>
     <div class="hub-command__list" role="listbox" id="cmd-list"></div>
     <div class="hub-command__foot"><span>${kbd(["↑", "↓"])} выбрать</span><span>${kbd(["Enter"])} открыть</span><span>${kbd(["Tab"])} к следующей группе</span><span>${kbd(["Esc"])} закрыть</span></div>`;
   document.body.appendChild(dlg);
   H.icons(dlg);
   const input = dlg.querySelector("#cmd-q"), list = dlg.querySelector("#cmd-list");
+  const failure = dlg.querySelector("[role=alert]");
   let all, pending=false, dirty=false;
   let rows = [], active = 0, groupStarts = [], alt = null;
 
@@ -102,15 +104,13 @@ export function openCommand(ctx) {
     const text = input.value.trim();
     if (!text || input.readOnly || !ctx.active()) return;
     input.readOnly = true;
+    failure.hidden = true;
     try {
       await ctx.capture(text);
       dlg.close();
     } catch (error) {
-      list.querySelector("[role=alert]")?.remove();
-      const message = document.createElement("p");
-      message.setAttribute("role", "alert");
-      message.textContent = `Не удалось сохранить — ${error.message || error}`;
-      list.prepend(message);
+      failure.textContent = `Не удалось сохранить — ${error.message || error}`;
+      failure.hidden = false;
       input.focus();
     } finally { input.readOnly = false; }
   }
@@ -119,6 +119,11 @@ export function openCommand(ctx) {
     const q = input.value;
     const groups = search(ctx, q, all);
     rows = []; groupStarts = []; alt = null;
+    list.setAttribute("aria-busy", String(pending && !all));
+    if (!groups.length && pending && !all) {
+      list.innerHTML = '<p class="hub-hint" role="status">Ищем в приложениях…</p>';
+      return;
+    }
     if (!groups.length) {
       const fixed = switchLayout(q.trim());
       alt = fixed && search(ctx, fixed, all).length ? fixed : null;
@@ -164,16 +169,25 @@ export function openCommand(ctx) {
     try{
       const data=await collect(ctx.enabled,ctx.active,ctx.items());
       if(!dirty&&dlg.open&&ctx.active()){all=data;active=0;render();}
-    }catch{if(dlg.open)list.insertAdjacentHTML("beforeend","<p>Поиск по модулям недоступен</p>");}
-    finally{pending=false;if(dirty&&dlg.open){dirty=false;void load();}}
+    } catch {
+      if (dlg.open) {
+        failure.textContent = "Не удалось выполнить поиск в приложениях";
+        failure.hidden = false;
+      }
+    } finally {
+      pending = false;
+      if (dirty && dlg.open) { dirty = false; void load(); }
+      if (!all && dlg.open) render();
+    }
   }
   function invalidate(){
     if(!dlg.open)return;
-    all=null;render();
-    if(pending)dirty=true;else void load();
+    all = null;
+    if (pending) dirty = true; else void load();
+    render();
   }
   window.addEventListener("hub-search-refresh",invalidate);
-  input.addEventListener("input", () => { active = 0; render(); void load(); });
+  input.addEventListener("input", () => { active = 0; failure.hidden = true; void load(); render(); });
   dlg.addEventListener("keydown", e => {
     if (e.key === "Escape") { e.preventDefault(); dlg.close(); return; }
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); toInbox(); return; }

@@ -361,6 +361,37 @@ await test("Hub API: JSON, Blob и indexedDB-подмена", async () => {
   eq(r, { json: { a: [1, "ё"] }, blob: "байты", keys: ["t/blob", "t/json"], idb: [2, "a"] }, "Hub API");
 });
 
+await test("IndexedDB: abort отменяет очистку, Blob и выдачу ключа", async () => {
+  const result = await appFrame().evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const open = indexedDB.open("rollback", 1);
+      open.onupgradeneeded = () => open.result.createObjectStore("s", { autoIncrement: true });
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    const write = () => db.transaction("s", "readwrite");
+    const finished = tx => new Promise(resolve => {
+      tx.oncomplete = () => resolve("complete");
+      tx.onabort = () => resolve("abort");
+    });
+    const first = write();
+    first.objectStore("s").add({ f: new Blob(["original"]) });
+    await finished(first);
+    const tx = write(), store = tx.objectStore("s");
+    store.put({ f: new Blob(["staged"]) }, 1);
+    const staged = store.get(1);
+    store.clear();
+    store.add({ text: "отменить" }).onsuccess = () => tx.abort();
+    const outcome = await finished(tx);
+    const next = write();
+    const original = next.objectStore("s").get(1);
+    const added = next.objectStore("s").add({ text: "сохранить" });
+    await finished(next);
+    return [outcome, await staged.result.f.text(), await original.result.f.text(), added.result];
+  });
+  eq(result, ["abort", "staged", "original", 2]);
+});
+
 await test("перезапуск: экран входа, неверный пароль, вход", async () => {
   await page.reload();
   await page.waitForSelector(".hub-lock");
@@ -433,6 +464,24 @@ await test("Мой день: история целей, завершение р�
       await core.set("nine-lists", "records/review-someday", { id: "review-someday", list: "someday", text: "Отложенное дело" });
     });
     await dayPage.reload();
+    await dayPage.evaluate(() => {
+      const { core } = window.__hubShell;
+      const dump = core.dump.bind(core), set = core.set.bind(core);
+      const note = "day/review/2026-12-09/reflection";
+      window.noteAttempts = [];
+      core.dump = async (ns, prefix) => {
+        const result = await dump(ns, prefix);
+        if (ns === "hub" && prefix === "day") result.basis = { ...result.basis, [note]: { phone: 7 } };
+        return result;
+      };
+      core.set = async (ns, key, value, basis) => {
+        if (ns === "hub" && key === note) {
+          window.noteAttempts.push(basis);
+          if (window.noteAttempts.length === 1) throw Error("Нет места для заметки");
+        }
+        return set(ns, key, value, basis);
+      };
+    });
     await dayPage.locator("[data-card=my-day] [data-card-action]").click();
     const day = dayPage.locator("#my-day-dialog");
     await day.getByRole("button", { name: "Предыдущий день" }).click();
@@ -458,7 +507,11 @@ await test("Мой день: история целей, завершение р�
     }
     await day.getByLabel("Что получилось и что изменить").fill("Дневная запись осталась в истории");
     await day.getByRole("button", { name: "Завершить день" }).click();
+    await day.locator("#my-day-error").filter({ hasText: "Нет места для заметки" }).waitFor();
+    eq(await day.getByLabel("Что получилось и что изменить").inputValue(), "Дневная запись осталась в истории");
+    await day.getByRole("button", { name: "Завершить день" }).click();
     await day.getByRole("heading", { name: "День завершён" }).waitFor();
+    eq(await dayPage.evaluate(() => window.noteAttempts), [{ phone: 7 }, { phone: 7 }]);
     await day.getByText("1 из 2", { exact: true }).waitFor();
     await day.getByRole("button", { name: "На главную" }).click();
     await dayPage.evaluate(async () => {

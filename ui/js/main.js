@@ -414,8 +414,8 @@ function cardHTML(c) {
     <div class="hub-card__app">${iconHTML(c.icon)}<span>${esc(c.name)}</span></div>
     ${c.loading
       ? `<div class="shell-card-skeleton"><div class="hub-skeleton hub-skeleton--title"></div><div class="hub-skeleton hub-skeleton--text"></div></div>`
-      : `<div class="hub-card__main">${esc(c.main)}</div>`}
-    ${c.note ? `<p class="hub-card__note">${esc(c.note)}</p>` : ""}
+      : `<div class="hub-card__main" title="${esc(c.main)}">${esc(c.main)}</div>`}
+    ${c.note ? `<p class="hub-card__note" title="${esc(c.note)}">${esc(c.note)}</p>` : ""}
     ${c.progress != null ? `<progress class="hub-progress" aria-label="Выполнение целей" max="1" value="${c.progress}"></progress>` : ""}
     ${list ? `<ul class="hub-card__list">${list.slice(0, 4).map(x =>
       `<li><label class="hub-check${x.done ? " hub-check--done" : ""}"><input type="checkbox" tabindex="-1" ${x.done ? "checked" : ""} onclick="return false"><span>${esc(x.text)}</span></label></li>`).join("")}</ul>
@@ -590,7 +590,7 @@ function setupCapture(form) {
     const n = state.visibleCount();
     if (compact) {
       showIdle();
-      toast(`В корзине — ${plural(n, UNSORTED)}`, { icon: "check", tone: "accent", action: "Отменить", onAction: undoCapture, timeout: 2600 });
+      toast(`В корзине — ${plural(n, UNSORTED)}`, { icon: "check", tone: "accent", action: "Отменить", onAction: () => undoCapture(item.id), timeout: 2600 });
       return;
     }
     clearTimeout(okTimer);
@@ -599,14 +599,14 @@ function setupCapture(form) {
     okTimer = setTimeout(() => { okTimer = null; showIdle(); }, 2600);
     bumpInboxCard();
   });
-  input.addEventListener("keydown", e => {
+  input.addEventListener("keydown", async e => {
     if (e.isComposing) return;
     if (matchesKey(e, "submit")) {
       e.preventDefault();
       if (!e.repeat) form.requestSubmit();
     } else if (matchesKey(e, "undo") && !input.value && lastAdded) {
       e.preventDefault();
-      undoCapture();
+      if (!await undoCapture() || !unlocked || input.value || lastAdded) return;
       clearTimeout(okTimer); okTimer = null;
       note.classList.remove("is-ok"); note.textContent = "Убрано из корзины";
       okTimer = setTimeout(() => { okTimer = null; showIdle(); }, 2600);
@@ -617,11 +617,16 @@ function setupCapture(form) {
   });
   showIdle();
 }
-function undoCapture() {
-  if (!lastAdded) return;
-  const item = state.take(lastAdded);
-  lastAdded = null;
-  return item;
+async function undoCapture(id = lastAdded) {
+  if (!id) return;
+  try {
+    const item = await state.take(id);
+    if (item && lastAdded === id) lastAdded = null;
+    return item;
+  } catch {
+    // HubState уже показал причину ошибки. Успех подтверждаем только после удаления.
+    return null;
+  }
 }
 function focusCapture() {
   if (view.name === "triage") { go("today"); return; }
@@ -1363,7 +1368,7 @@ function openPalette() {
       const item = await state.add(text);
       if (!item || !unlocked) return;
       lastAdded = item.id;
-      toast(`В корзине — ${plural(state.visibleItems().length, UNSORTED)}`, { icon: "check", tone: "accent", action: "Отменить", onAction: undoCapture, timeout: 2600 });
+      toast(`В корзине — ${plural(state.visibleItems().length, UNSORTED)}`, { icon: "check", tone: "accent", action: "Отменить", onAction: () => undoCapture(item.id), timeout: 2600 });
     },
     commands: [
       { id:"rules", label:"Правила и уведомления", icon:"bell", run:rules.open },
