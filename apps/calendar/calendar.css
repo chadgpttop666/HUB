@@ -1,6 +1,14 @@
-body { padding: clamp(12px, 2vw, 28px); background-color: var(--surface-strong); min-height: 100vh; }
+body { padding: calc(clamp(12px, 2vw, 28px) - var(--space-2)); }
 [hidden] { display: none !important; }
-.calendar { width: min(100%, 1560px); margin-inline: auto; display: grid; gap: var(--space-4); }
+.calendar {
+  width: min(100%, calc(1560px + 2 * var(--space-2)));
+  margin-inline: auto;
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-2);
+  background: var(--surface-strong);
+  border-radius: var(--radius-md);
+}
 .calendar-head, .calendar-toolbar, .calendar-actions, .week-nav, .import-buttons {
   display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2);
 }
