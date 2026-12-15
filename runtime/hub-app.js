@@ -99,14 +99,24 @@ document.addEventListener("contextmenu", event => event.preventDefault());
       } catch (err) { console.error("[hub] data.watch", err); }
     });
   }
+  function cachedChange(key) {
+    if (has.call(store, key)) return { key: key, value: store[key] };
+    if (has.call(blobMeta, key)) return { key: key, blob: blobMeta[key] };
+    return { key: key, deleted: true };
+  }
+  function applyCached(change) {
+    var key = change.key;
+    if (change.deleted) { delete store[key]; delete blobMeta[key]; }
+    else if (change.blob) { delete store[key]; blobMeta[key] = change.blob; }
+    else { store[key] = change.value; delete blobMeta[key]; }
+  }
   function receivePatch(payload) {
     var applied = [];
     payload.patch.forEach(function (change) {
       var key = change.key;
       if (writes.has(key)) return;
-      if (change.deleted) { delete store[key]; delete blobMeta[key]; }
-      else if (change.blob) { delete store[key]; blobMeta[key] = change.blob; }
-      else { store[key] = change.value; delete blobMeta[key]; }
+      applyCached(change);
+      if (key.startsWith(IDB)) idbCache = Object.create(null);
       applied.push(change);
     });
     send("data.seen", { token: payload.token, keys: applied.map(function (c) { return c.key; }) });
@@ -114,18 +124,25 @@ document.addEventListener("contextmenu", event => event.preventDefault());
     notifyChanges(applied, "external");
   }
   function writeData(method, key, value, change) {
-    var sequence = (writes.get(key) || 0) + 1;
-    writes.set(key, sequence);
+    // Несколько записей одного ключа могут ожидать ответа одновременно.
+    // Оболочка выполняет их по порядку. Возвращаем последнее подтверждённое значение.
+    var pending = writes.get(key) || { saved: cachedChange(key) };
+    pending.latest = change;
+    writes.set(key, pending);
+    applyCached(change);
     return call(method, { key: key, value: value }).then(function (result) {
-      if (writes.get(key) === sequence) {
+      pending.saved = change;
+      if (pending.latest === change) {
         writes.delete(key);
         updateLocalStorage([change]);
         notifyChanges([change], "local");
       }
       return result;
     }, function (error) {
-      if (writes.get(key) === sequence) {
+      if (pending.latest === change) {
         writes.delete(key);
+        applyCached(pending.saved);
+        updateLocalStorage([pending.saved]);
         if (watching) send("data.refresh", { key: key });
       }
       throw error;
@@ -142,19 +159,16 @@ document.addEventListener("contextmenu", event => event.preventDefault());
       checkKey(key);
       if (value === undefined) return data.remove(key);
       if (typeof Blob !== "undefined" && value instanceof Blob) {
-        delete store[key];
-        blobMeta[key] = { type: value.type || "application/octet-stream", size: value.size };
-        return writeData("data.set", key, value, { key: key, blob: blobMeta[key] });
+        var meta = { type: value.type || "application/octet-stream", size: value.size };
+        return writeData("data.set", key, value, { key: key, blob: meta });
       }
       var json = JSON.stringify(value);
       if (json === undefined) throw new TypeError("hub.data.set: значение не сохраняется в JSON");
-      store[key] = JSON.parse(json);
-      delete blobMeta[key];
-      return writeData("data.set", key, store[key], { key: key, value: store[key] });
+      var parsed = JSON.parse(json);
+      return writeData("data.set", key, parsed, { key: key, value: parsed });
     },
     remove: function (key) {
       checkKey(key);
-      delete store[key]; delete blobMeta[key];
       return writeData("data.remove", key, undefined, { key: key, deleted: true });
     },
     keys: function (prefix) {
@@ -432,9 +446,13 @@ document.addEventListener("contextmenu", event => event.preventDefault());
   Req.prototype = Object.create(Target.prototype);
 
   // кэш записей: база → хранилище → Map(ключ → запись как на диске)
-  var idbCache = {};
+  var idbCache = Object.create(null), transactions = new Map();
+  on("app.beforeLock", async function () {
+    const results = await Promise.all(Array.from(transactions.values()));
+    if (results.includes(false)) throw new Error("Запись в базу не завершена");
+  });
   function storeMap(dbName, stName) {
-    var dbc = idbCache[dbName] = idbCache[dbName] || {};
+    var dbc = idbCache[dbName] = idbCache[dbName] || Object.create(null);
     if (dbc[stName]) return dbc[stName];
     var map = new Map(), pre = idbRecPrefix(dbName, stName);
     Object.keys(store).forEach(function (key) {
@@ -468,10 +486,10 @@ document.addEventListener("contextmenu", event => event.preventDefault());
   };
   DB.prototype.deleteObjectStore = function (name) {
     if (!this._upgrading) throw domError("InvalidStateError", "deleteObjectStore вне onupgradeneeded");
-    var map = storeMap(this.name, name), self = this;
-    map.forEach(function (rec, k) { dropRecord(self.name, name, k, rec); });
+    var tx = this._upgrading, map = tx._map(name);
+    map.forEach(function (rec, k) { dropRecord(tx, name, k, rec); });
+    map.clear();
     delete this._meta.stores[name];
-    if (idbCache[this.name]) delete idbCache[this.name][name];
   };
   DB.prototype.transaction = function (names, mode) {
     if (this._closed) throw domError("InvalidStateError", "база закрыта");
@@ -486,9 +504,16 @@ document.addEventListener("contextmenu", event => event.preventDefault());
     Target.call(this);
     this.db = db; this.mode = mode; this._names = names; this.error = null;
     this.oncomplete = null; this.onerror = null; this.onabort = null;
-    this._pending = 0; this._chain = Promise.resolve(); this._done = false; this._aborted = false;
+    this._pending = 0; this._done = false; this._aborted = false; this._committing = false;
+    this._changes = new Map(); this._views = new Map();
     var self = this;
-    setTimeout(function () { self._maybeFinish(); }, 0);
+    var previous = transactions.get(db.name) || Promise.resolve();
+    this._chain = previous;
+    this._finished = new Promise(function (resolve) { self._resolve = resolve; });
+    var tail = previous.then(function () { return self._finished; });
+    transactions.set(db.name, tail);
+    tail.then(function () { if (transactions.get(db.name) === tail) transactions.delete(db.name); });
+    previous.then(function () { setTimeout(function () { self._maybeFinish(); }, 0); });
   }
   Tx.prototype = Object.create(Target.prototype);
   Object.defineProperty(Tx.prototype, "objectStoreNames", { get: function () { return this._names.slice(); } });
@@ -496,11 +521,55 @@ document.addEventListener("contextmenu", event => event.preventDefault());
     if (this._names.indexOf(name) < 0 && this.mode !== "versionchange") throw domError("NotFoundError", "хранилище не в транзакции: " + name);
     return new ObjStore(this, name);
   };
-  Tx.prototype.abort = function () { this._aborted = true; this._finish("abort"); };
-  Tx.prototype.commit = function () {};
+  Tx.prototype.abort = function () {
+    if (this._committing || this._done) throw domError("InvalidStateError", "транзакция уже завершена");
+    this._aborted = true;
+    this._finish("abort");
+  };
+  Tx.prototype._map = function (name) {
+    if (!this._views.has(name)) {
+      if (!this._cache) this._cache = idbCache;
+      var current = storeMap(this.db.name, name);
+      this._views.set(name, this.mode === "readonly" ? current : new Map(current));
+    }
+    return this._views.get(name);
+  };
+  Tx.prototype._read = function (key) {
+    return this._changes.has(key) ? Promise.resolve(this._changes.get(key)) : data.get(key);
+  };
+  Tx.prototype._commit = async function () {
+    // До commit все изменения (включая Blob и счётчики) видит только эта транзакция.
+    var undo = [];
+    try {
+      for (const [key, value] of this._changes) {
+        const previous = await data.get(key);
+        await data.set(key, value);
+        undo.push([key, previous]);
+      }
+    } catch (error) {
+      // Если ядро отклонило одну из записей, возвращаем уже записанные значения.
+      for (const [key, value] of undo.reverse()) {
+        try { await data.set(key, value); }
+        catch (failure) { console.error("[hub] не удалось откатить запись", failure); }
+      }
+      throw error;
+    }
+    if (this.mode !== "readonly") {
+      var db = this.db;
+      var cache = idbCache[db.name] = idbCache[db.name] || Object.create(null);
+      // Внешнее обновление сбрасывает кэш. В этом случае перечитаем его из store.
+      if (this._cache === idbCache) this._views.forEach(function (view, name) { cache[name] = view; });
+      if (this._meta) db._meta = this._meta;
+    }
+  };
+  Tx.prototype.commit = function () {
+    if (this._done || this._committing) throw domError("InvalidStateError", "транзакция уже завершена");
+    this._closed = true;
+    this._chain.then(() => this._maybeFinish());
+  };
   Tx.prototype._op = function (source, fn) {
     var self = this, req = new Req(source, self);
-    if (self._done) throw domError("TransactionInactiveError", "транзакция уже завершена");
+    if (self._done || self._closed || self._committing) throw domError("TransactionInactiveError", "транзакция уже завершена");
     self._pending++;
     self._chain = self._chain.then(function () {
       if (self._aborted) return;
@@ -514,10 +583,18 @@ document.addEventListener("contextmenu", event => event.preventDefault());
     }).then(function () { self._pending--; setTimeout(function () { self._maybeFinish(); }, 0); });
     return req;
   };
-  Tx.prototype._maybeFinish = function () { if (!this._pending && !this._done) this._finish("complete"); };
+  Tx.prototype._maybeFinish = function () {
+    if (this._pending || this._done || this._committing) return;
+    this._committing = true;
+    this._commit().then(() => this._finish("complete"), err => this._finish("error", err));
+  };
   Tx.prototype._finish = function (kind, err) {
     if (this._done) return;
     this._done = true;
+    this.error = err || null;
+    this._resolve(kind === "complete");
+    this._changes.clear();
+    this._views.clear();
     if (kind === "complete") this._fire("complete");
     else { if (kind === "error") this._fire("error", { error: err }); this._fire("abort"); }
   };
@@ -528,12 +605,14 @@ document.addEventListener("contextmenu", event => event.preventDefault());
     this.keyPath = meta.keyPath; this.autoIncrement = meta.autoIncrement;
     this.indexNames = []; this.indexNames.contains = function () { return false; };
   }
-  ObjStore.prototype._map = function () { return storeMap(this.transaction.db.name, this.name); };
+  ObjStore.prototype._map = function () { return this.transaction._map(this.name); };
   ObjStore.prototype._write = function () {
     if (this.transaction.mode === "readonly") throw domError("ReadOnlyError", "транзакция только для чтения");
   };
   ObjStore.prototype._keyOf = function (value, key) {
-    var meta = this.transaction.db._meta.stores[this.name];
+    var tx = this.transaction;
+    if (!tx._meta) tx._meta = tx.mode === "versionchange" ? tx.db._meta : data.peek(idbMetaKey(tx.db.name)) || clone(tx.db._meta);
+    var meta = tx._meta.stores[this.name];
     if (meta.keyPath != null) {
       var k = value == null ? undefined : value[meta.keyPath];
       if (k === undefined && meta.autoIncrement) { k = meta.next++; value[meta.keyPath] = k; }
@@ -546,30 +625,32 @@ document.addEventListener("contextmenu", event => event.preventDefault());
   ObjStore.prototype.add = function (value, key) { return this._putOrAdd(value, key, true); };
   ObjStore.prototype._putOrAdd = function (value, key, noOverwrite) {
     this._write();
-    var self = this, db = self.transaction.db, k = self._keyOf(value, key);
-    if (typeof k !== "string" && typeof k !== "number") throw domError("DataError", "ключ записи — строка или число");
-    var map = self._map();
-    return self.transaction._op(self, function () {
+    var self = this, tx = self.transaction, db = tx.db;
+    value = structuredClone(value);
+    return tx._op(self, function () {
+      var k = self._keyOf(value, key);
+      if (typeof k !== "string" && typeof k !== "number") throw domError("DataError", "ключ записи — строка или число");
+      var map = self._map();
       if (noOverwrite && map.has(k)) throw domError("ConstraintError", "запись с таким ключом уже есть");
-      var old = map.get(k), rec = {}, jobs = [];
+      var old = map.get(k), rec = Object.create(null);
       Object.keys(value).forEach(function (f) {
         var v = value[f];
         if (typeof Blob !== "undefined" && v instanceof Blob) {
           rec[f] = { $hubBlob: true, type: v.type || "", size: v.size, name: typeof File !== "undefined" && v instanceof File ? v.name : undefined };
-          jobs.push(data.set(idbBlobPrefix(db.name, self.name) + keyToken(k) + "/" + encPart(f), v));
+          tx._changes.set(idbBlobPrefix(db.name, self.name) + keyToken(k) + "/" + encPart(f), v);
         } else rec[f] = v;
       });
       rec = JSON.parse(JSON.stringify(rec));
       if (old) Object.keys(old).forEach(function (f) {
-        if (old[f] && old[f].$hubBlob && !(rec[f] && rec[f].$hubBlob)) jobs.push(data.remove(idbBlobPrefix(db.name, self.name) + keyToken(k) + "/" + encPart(f)));
+        if (old[f] && old[f].$hubBlob && !(rec[f] && rec[f].$hubBlob)) tx._changes.set(idbBlobPrefix(db.name, self.name) + keyToken(k) + "/" + encPart(f), undefined);
       });
       map.set(k, rec);
-      jobs.push(data.set(idbRecPrefix(db.name, self.name) + keyToken(k), rec));
-      if (db._meta.stores[self.name].autoIncrement) jobs.push(data.set(idbMetaKey(db.name), db._meta));
-      return Promise.all(jobs).then(function () { return k; });
+      tx._changes.set(idbRecPrefix(db.name, self.name) + keyToken(k), rec);
+      if (tx._meta.stores[self.name].autoIncrement) tx._changes.set(idbMetaKey(db.name), tx._meta);
+      return k;
     });
   };
-  function hydrate(dbName, stName, k, rec, full) {
+  function hydrate(tx, stName, k, rec, full) {
     var out = clone(rec), jobs = [];
     Object.keys(out).forEach(function (f) {
       var v = out[f];
@@ -579,7 +660,7 @@ document.addEventListener("contextmenu", event => event.preventDefault());
         try { Object.defineProperty(stub, "__hubLazy", { value: true }); } catch (e) { /* ничего */ }
         out[f] = stub; return;
       }
-      jobs.push(data.get(idbBlobPrefix(dbName, stName) + keyToken(k) + "/" + encPart(f)).then(function (b) {
+      jobs.push(tx._read(idbBlobPrefix(tx.db.name, stName) + keyToken(k) + "/" + encPart(f)).then(function (b) {
         b = b || new Blob([], { type: v.type });
         if (v.name && typeof File === "function") { try { b = new File([b], v.name, { type: v.type }); } catch (e) { /* без имени */ } }
         out[f] = b;
@@ -587,12 +668,11 @@ document.addEventListener("contextmenu", event => event.preventDefault());
     });
     return Promise.all(jobs).then(function () { return out; });
   }
-  function dropRecord(dbName, stName, k, rec) {
-    var jobs = [data.remove(idbRecPrefix(dbName, stName) + keyToken(k))];
+  function dropRecord(tx, stName, k, rec) {
+    tx._changes.set(idbRecPrefix(tx.db.name, stName) + keyToken(k), undefined);
     if (rec) Object.keys(rec).forEach(function (f) {
-      if (rec[f] && rec[f].$hubBlob) jobs.push(data.remove(idbBlobPrefix(dbName, stName) + keyToken(k) + "/" + encPart(f)));
+      if (rec[f] && rec[f].$hubBlob) tx._changes.set(idbBlobPrefix(tx.db.name, stName) + keyToken(k) + "/" + encPart(f), undefined);
     });
-    return Promise.all(jobs);
   }
   function inRange(k, q) {
     if (q === undefined || q === null) return true;
@@ -606,18 +686,18 @@ document.addEventListener("contextmenu", event => event.preventDefault());
     return count ? keys.slice(0, count) : keys;
   };
   ObjStore.prototype.get = function (q) {
-    var self = this, db = self.transaction.db;
+    var self = this;
     return self.transaction._op(self, function () {
       var k = self._keys(q, 1)[0];
       if (k === undefined) return undefined;
-      return hydrate(db.name, self.name, k, self._map().get(k), true);
+      return hydrate(self.transaction, self.name, k, self._map().get(k), true);
     });
   };
   ObjStore.prototype.getAll = function (q, count) {
-    var self = this, db = self.transaction.db;
+    var self = this;
     return self.transaction._op(self, function () {
       var map = self._map();
-      return Promise.all(self._keys(q, count).map(function (k) { return hydrate(db.name, self.name, k, map.get(k), false); }));
+      return Promise.all(self._keys(q, count).map(function (k) { return hydrate(self.transaction, self.name, k, map.get(k), false); }));
     });
   };
   ObjStore.prototype.getKey = function (q) { var self = this; return self.transaction._op(self, function () { return self._keys(q, 1)[0]; }); };
@@ -625,23 +705,16 @@ document.addEventListener("contextmenu", event => event.preventDefault());
   ObjStore.prototype.count = function (q) { var self = this; return self.transaction._op(self, function () { return self._keys(q).length; }); };
   ObjStore.prototype.delete = function (q) {
     this._write();
-    var self = this, db = self.transaction.db;
+    var self = this;
     return self.transaction._op(self, function () {
       var map = self._map();
-      return Promise.all(self._keys(q).map(function (k) { var rec = map.get(k); map.delete(k); return dropRecord(db.name, self.name, k, rec); }))
-        .then(function () { return undefined; });
+      self._keys(q).forEach(function (k) {
+        dropRecord(self.transaction, self.name, k, map.get(k));
+        map.delete(k);
+      });
     });
   };
-  ObjStore.prototype.clear = function () {
-    this._write();
-    var self = this, db = self.transaction.db;
-    return self.transaction._op(self, function () {
-      var map = self._map(), jobs = [];
-      map.forEach(function (rec, k) { jobs.push(dropRecord(db.name, self.name, k, rec)); });
-      map.clear();
-      return Promise.all(jobs).then(function () { return undefined; });
-    });
-  };
+  ObjStore.prototype.clear = function () { return this.delete(); };
   ObjStore.prototype.openCursor = ObjStore.prototype.openKeyCursor = ObjStore.prototype.index = ObjStore.prototype.createIndex = function () {
     throw domError("NotSupportedError", "курсоры и индексы в хабе пока не поддержаны — используйте getAll()");
   };
@@ -651,7 +724,8 @@ document.addEventListener("contextmenu", event => event.preventDefault());
       name = String(name);
       var req = new Req(null, null);
       req.onupgradeneeded = null; req.onblocked = null;
-      setTimeout(function () {
+      setTimeout(async function () {
+        while (transactions.has(name)) await transactions.get(name);
         var meta = data.peek(idbMetaKey(name)) || { version: 0, stores: {} };
         if (version === undefined) version = meta.version || 1;
         if (version < meta.version) { req.error = domError("VersionError", "версия базы меньше сохранённой"); req.readyState = "done"; req._fire("error"); return; }
@@ -665,7 +739,10 @@ document.addEventListener("contextmenu", event => event.preventDefault());
           db._upgrading = tx; req.transaction = tx;
           req._fire("upgradeneeded", { oldVersion: oldVersion, newVersion: version });
           db._upgrading = null; req.transaction = null;
-          after = data.set(idbMetaKey(name), meta);
+          if (!tx._done) tx._changes.set(idbMetaKey(name), meta);
+          after = tx._finished.then(function (ok) {
+            if (!ok) throw tx.error || domError("AbortError", "обновление базы отменено");
+          });
         }
         after.then(function () { req.readyState = "done"; req._fire("success"); },
                    function (e) { req.error = e; req.readyState = "done"; req._fire("error"); });
@@ -673,12 +750,18 @@ document.addEventListener("contextmenu", event => event.preventDefault());
       return req;
     },
     deleteDatabase: function (name) {
+      name = String(name);
       var req = new Req(null, null);
       setTimeout(function () {
-        var pre = IDB + encPart(name) + "/", jobs = [];
-        Object.keys(store).concat(Object.keys(blobMeta)).forEach(function (k) { if (k.indexOf(pre) === 0) jobs.push(data.remove(k)); });
-        delete idbCache[name];
-        Promise.all(jobs).then(function () { req.readyState = "done"; req._fire("success"); });
+        var pre = IDB + encPart(name) + "/";
+        var tx = new Tx(new DB(name, { version: 0, stores: {} }), [], "versionchange");
+        tx._op(null, function () {
+          Object.keys(store).concat(Object.keys(blobMeta)).forEach(function (k) {
+            if (k.startsWith(pre)) tx._changes.set(k, undefined);
+          });
+        });
+        tx.oncomplete = function () { delete idbCache[name]; req.readyState = "done"; req._fire("success"); };
+        tx.onabort = function () { req.error = tx.error; req.readyState = "done"; req._fire("error"); };
       }, 0);
       return req;
     },

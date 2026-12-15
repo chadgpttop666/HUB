@@ -65,6 +65,29 @@ fn validate_file(store: &Store, record: &Record, key: &str, size: Option<u64>) -
     }
 }
 
+// Пока идёт доставка, вложение принадлежит deliveries/<id> даже после удаления
+// записи из Корзины. Не удаляем одиночные файлы с диска во время обмена.
+fn inbox_files(ns: &str, records: &serde_json::Map<String, Value>) -> BTreeSet<String> {
+    let mut files = BTreeSet::new();
+    if ns != "hub" { return files; }
+    for (key, value) in records {
+        let (id, item) = if let Some(id) = key.strip_prefix("inbox/") { (id, value) }
+            else if key.starts_with("deliveries/") {
+                let Some(id) = value["item"]["id"].as_str() else { continue };
+                (id, &value["item"])
+            } else { continue };
+        if item["purging"] == true { continue; }
+        if let Some(attachments) = item["attachments"].as_array() {
+            for index in 0..attachments.len() { files.insert(format!("inbox-files/{id}/{index}")); }
+        }
+    }
+    files
+}
+
+fn unlinked_inbox_file(ns: &str, key: &str, linked: &BTreeSet<String>) -> bool {
+    ns == "hub" && key.starts_with("inbox-files/") && !linked.contains(key)
+}
+
 fn validate_links(store: &Store, record: &Record, value: &Value) -> Result<(), String> {
     if value["purging"] == true { return Ok(()); }
     match record.namespace.as_str() {
@@ -163,6 +186,7 @@ pub(crate) fn inspect(store:&Store)->Result<Inventory,String>{
         for ns in namespaces {
             let dump=store.backup_inventory(&ns)?;
             let usage=result.modules.entry(ns.clone()).or_default();
+            let linked = inbox_files(&ns, &dump.json);
             // Отсутствие родителя может быть временным при обмене. Только сообщаем.
             for path in dump.blobs.keys() {
                 let mut parts = path.split('/');
@@ -173,7 +197,9 @@ pub(crate) fn inspect(store:&Store)->Result<Inventory,String>{
                     ("nine-lists",Some("attachments"),Some(id),_) => Some(format!("records/{id}")),
                     _ => None,
                 };
-                if parent.is_some_and(|p| !dump.json.contains_key(&p)) { usage.unlinked += 1; }
+                if parent.is_some_and(|p| !dump.json.contains_key(&p)) || unlinked_inbox_file(&ns, path, &linked) {
+                    usage.unlinked += 1;
+                }
             }
             for (key,value) in dump.json {
                 if dump.blobs.contains_key(&key){return Err("Дублирование записи и файла".into());}
@@ -212,6 +238,11 @@ pub(crate) fn verified_archive(dir:&std::path::Path, store:&Store, password:&str
 pub(crate) fn write<W: Write + Seek>(
     output: W, store: &Store, password: &str, mut progress: impl FnMut(usize),
 ) -> Result<W, String> {
+    let session = store.session();
+    let check_session = || {
+        if store.session() != session { return Err("Создание копии прервано при смене сеанса".to_owned()); }
+        Ok(())
+    };
     let created = crypto::create(password)?;
     let header = serde_json::to_vec(&Header { version: VERSION, keys: created.file }).map_err(|e| e.to_string())?;
     let key = created.key;
@@ -219,16 +250,19 @@ pub(crate) fn write<W: Write + Seek>(
     add(&mut zip, HEADER, &header)?;
     let mut count = 0;
     let mut total = 0;
-    store.backup_snapshot(|namespaces| {
+    store.export_snapshot(|store, namespaces| {
         for ns in namespaces {
+            check_session()?;
             let dump = store.backup_inventory(&ns).map_err(|e| format!("Пространство {ns}: {e}"))?;
             if let Some(key) = dump.json.keys().find(|key| dump.blobs.contains_key(*key)) {
                 return Err(format!("В хранилище две версии записи: {ns}/{key}"));
             }
+            let linked = inbox_files(&ns, &dump.json);
             let json_records = dump.json.into_iter().map(|(key, value)| (key, Some(value), None));
             let blob_records = dump.blobs.into_iter().map(|(key, meta)| (key, None, Some(meta)));
             for (record_key, json, blob) in json_records.chain(blob_records) {
-                if !portable(&ns, &record_key) { continue; }
+                check_session()?;
+                if !portable(&ns, &record_key) || unlinked_inbox_file(&ns, &record_key, &linked) { continue; }
                 let mime = blob.as_ref().and_then(|meta| meta["type"].as_str()).map(str::to_owned);
                 let record = Record { namespace: ns.clone(), key: record_key, mime };
                 let metadata = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
@@ -258,6 +292,7 @@ pub(crate) fn write<W: Write + Seek>(
         Ok(())
     })?;
     progress(count);
+    check_session()?;
     let manifest = serde_json::to_vec(&Manifest { version: VERSION, count }).map_err(|e| e.to_string())?;
     add(&mut zip, MANIFEST, &crypto::seal_record(&key, &context(MANIFEST), &manifest))?;
     zip.finish().map_err(zip_error)
@@ -339,6 +374,42 @@ mod tests {
     const PASSWORD: &str = "тестовая копия";
 
     #[test]
+    fn export_allows_edits_and_keeps_the_original_attachment() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = std::sync::Arc::new(Store::new(dir.path().join("live")));
+        db.open_with_key(DataKey::random(), true).unwrap();
+        for index in 0..32 {
+            db.set_json("calendar", &format!("events/{index}"), &json!({"id":index})).unwrap();
+        }
+        db.set_blob("knowledge", "sample", "text/plain", b"before").unwrap();
+        let archive = write(Cursor::new(vec![]), &db, PASSWORD, |count| {
+            if count != 32 { return; }
+            let live = db.clone();
+            let (send, receive) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = send.send(live.set_blob("knowledge", "sample", "text/plain", b"after"));
+            });
+            receive.recv_timeout(std::time::Duration::from_secs(5)).expect("запись заблокирована").unwrap();
+        }).unwrap();
+        let restored = Store::new(dir.path().join("restored"));
+        restore(archive, &restored, PASSWORD, |_| {}).unwrap();
+        assert_eq!(restored.get_blob("knowledge", "sample").unwrap().unwrap(), b"before");
+        assert_eq!(db.get_blob("knowledge", "sample").unwrap().unwrap(), b"after");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn export_stops_on_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Store::new(dir.path().join("live"));
+        db.open_with_key(DataKey::random(), true).unwrap();
+        db.set_json("calendar", "events/one", &json!({})).unwrap();
+        let result = write(Cursor::new(vec![]), &db, PASSWORD, |_| db.set_key(None));
+        assert!(result.unwrap_err().contains("смене сеанса"));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
     fn failed_archive_write_never_modifies_source() {
         struct FullDisk(Cursor<Vec<u8>>);
         impl Seek for FullDisk {
@@ -371,6 +442,10 @@ mod tests {
         let record = json!({"text":"секретный текст", "attachments":[{"size":3}], "createdWhileLocked":true});
         source.set_json("hub", "inbox/test", &record).unwrap();
         source.set_blob("hub", "inbox-files/test/0", "application/pdf", b"pdf").unwrap();
+        source.set_blob("hub", "inbox-files/undone/0", "text/plain", b"private").unwrap();
+        source.set_blob("hub", "inbox-files/moving/0", "text/plain", b"sent").unwrap();
+        source.set_json("hub", "deliveries/transfer", &json!({"item":{"id":"moving","attachments":[{"size":4}]}})).unwrap();
+        assert_eq!(inspect(&source).unwrap().modules["hub"].unlinked, 1);
         source.set_json("hub", "settings", &json!({"theme":"forest"})).unwrap();
         source.set_json("hub", "device/inbox-secret", &json!("не переносится")).unwrap();
         source.set_json("calendar", "events/ноябрь", &json!({"title":"встреча"})).unwrap();
@@ -399,6 +474,9 @@ mod tests {
             assert_eq!(source.get_json(ns, key).unwrap(), target.get_json(ns, key).unwrap());
         }
         assert_eq!(target.get_blob("hub", "inbox-files/test/0").unwrap().unwrap(), b"pdf");
+        assert_eq!(target.get_blob("hub", "inbox-files/moving/0").unwrap().unwrap(), b"sent");
+        assert!(target.get_blob("hub", "inbox-files/undone/0").unwrap().is_none());
+        assert!(source.get_blob("hub", "inbox-files/undone/0").unwrap().is_some());
         assert_eq!(target.stat("hub", "inbox-files/test/0").unwrap().unwrap().mime.as_deref(), Some("application/pdf"));
         assert_eq!(target.get_blob("hub", package).unwrap().unwrap(), b"<html>");
         assert_eq!(target.get_blob("knowledge", &format!("{knowledge}/chunks/0")).unwrap().unwrap(), b"doc");

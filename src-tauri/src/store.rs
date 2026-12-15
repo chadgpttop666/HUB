@@ -70,7 +70,13 @@ enum Mutation {
 }
 
 pub(crate) fn local_only(ns: &str, key: &str) -> bool {
-    (ns == "hub" && (key == "settings-local" || key.starts_with("themes/") || key.starts_with("device/") || key.starts_with("conflicts/causal/") || key.starts_with("cards/")))
+    device_setting(ns, key) || (ns == "hub" && (key.starts_with("conflicts/causal/") || key.starts_with("cards/")))
+}
+
+// При замене базы оставляем настройки устройства. Карточки и конфликты
+// относятся к содержимому конкретной базы, переносить их в новую нельзя.
+fn device_setting(ns: &str, key: &str) -> bool {
+    (ns == "hub" && (key == "settings-local" || key.starts_with("themes/") || key.starts_with("device/")))
         || (ns == "calendar" && key == "device/calendar-import")
         || (ns == "knowledge" && (key == "localstorage/active-vault"
             || key.starts_with("localstorage/workspace-tabs%2F")
@@ -263,18 +269,27 @@ impl Store {
         if self.session() != session || self.change_stamp() != stamp {
             return Err("Местные данные изменились во время скачивания. Запустите восстановление ещё раз.".into());
         }
-        // Оформление и параметры устройства живут рядом с базой, но принадлежат этому устройству.
-        for key in ["themes", "settings-local", "device"] {
+        for key in ["themes", "device"] {
             let from = self.key_base("hub", key)?;
-            let to = staged.key_base("hub", key)?;
-            if from.is_dir() {
-                copy_data_dir(&from, &to)?;
+            if from.try_exists().map_err(|e| e.to_string())? {
+                copy_data_dir(&from, &staged.key_base("hub", key)?)?;
             }
-            let from = with_ext(&from, ".json");
-            let to = with_ext(&to, ".json");
-            if from.is_file() {
-                fs::create_dir_all(to.parent().expect("папка настроек")).map_err(|e| e.to_string())?;
-                fs::copy(from, to).map_err(|e| e.to_string())?;
+        }
+        // Имена вкладок и папок содержат экранированный идентификатор хранилища.
+        for (ns, parent) in [("hub", ""), ("calendar", "device"), ("knowledge", "localstorage")] {
+            let dir = if parent.is_empty() { self.ns_dir(ns)? } else { self.key_base(ns, parent)? };
+            if !dir.try_exists().map_err(|e| e.to_string())? { continue; }
+            let target = if parent.is_empty() { staged.ns_dir(ns)? } else { staged.key_base(ns, parent)? };
+            for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                if !entry.file_type().map_err(|e| e.to_string())?.is_file() { continue; }
+                let name = entry.file_name();
+                let Some((stem, "json" | "bin" | "type")) = name.to_str().and_then(|s| s.rsplit_once('.')) else { continue };
+                let Some(part) = decode_segment(stem) else { continue };
+                let key = if parent.is_empty() { part } else { format!("{parent}/{part}") };
+                if !device_setting(ns, &key) { continue; }
+                fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+                fs::copy(entry.path(), target.join(name)).map_err(|e| e.to_string())?;
             }
         }
         let restore_keys = self.root.join(".restore-keys");
@@ -335,6 +350,13 @@ impl Store {
         }
         let index = self.revisions.lock().unwrap_or_else(|e| e.into_inner());
         let current = index.namespaces.get(ns).and_then(|keys| keys.get(key));
+        // Два редактора одного устройства используют один счётчик. Если молча
+        // присоединить чужую локальную правку к контексту, она исчезнет без конфликта.
+        if let (Some(rev), Some(read)) = (current, basis.as_ref()) {
+            if rev.dev == index.device && !rev.in_clock(read) {
+                return Err("Запись уже изменена на этом устройстве. Сохраните свой текст отдельно и откройте запись заново.".into());
+            }
+        }
         let mut context = basis.unwrap_or_else(|| current.map(Revision::clock).unwrap_or_default());
         let mut previous = None;
         if let Some(revision) = current {
@@ -643,6 +665,31 @@ impl Store {
         write(namespaces)
     }
 
+    /// Ядро заменяет целые файлы через write_atomic. Жёсткие ссылки сохраняют
+    /// их зашифрованные версии на момент снимка даже при удалении оригинала.
+    pub(crate) fn export_snapshot(&self, write: impl FnOnce(&Store, Vec<String>) -> Result<(), String>) -> Result<(), String> {
+        let snapshot = self.root.parent().and_then(|dir| tempfile::tempdir_in(dir).ok());
+        let Some(dir) = snapshot else { return self.backup_snapshot(|names| write(self, names)) };
+        let frozen = Store::new(dir.path().to_owned());
+        let mut namespaces = None;
+        self.backup_snapshot(|names| {
+            let _files = self.guard();
+            for ns in &names {
+                if link_records(&self.root.join(ns), &frozen.root.join(ns)).is_err() {
+                    // Например, FAT не поддерживает жёсткие ссылки.
+                    return Ok(());
+                }
+            }
+            frozen.set_key(Some(self.data_key()?));
+            namespaces = Some(names);
+            Ok(())
+        })?;
+        match namespaces {
+            Some(names) => write(&frozen, names),
+            None => self.backup_snapshot(|names| write(self, names)),
+        }
+    }
+
     pub(crate) fn backup_inventory(&self, ns: &str) -> Result<Dump, String> {
         let mut out = Dump::default();
         let _files = self.guard();
@@ -781,6 +828,24 @@ pub(crate) fn install_cloud_rebuild(base: &Path, txn: &Path) -> Result<(), Strin
     write_atomic(&txn.join("committed"), b"")
 }
 
+fn link_records(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let path = dst.join(entry.file_name());
+        if kind.is_dir() {
+            link_records(&entry.path(), &path)?;
+        } else if !kind.is_file() {
+            // Не следуем по ссылкам и не скрываем ошибку проверки исходной базы.
+            return Err(std::io::ErrorKind::InvalidData.into());
+        } else if matches!(path.extension().and_then(|v| v.to_str()), Some("json" | "bin" | "type")) {
+            fs::hard_link(entry.path(), path)?;
+        }
+    }
+    Ok(())
+}
+
 fn copy_data_dir(src: &Path, dst: &Path) -> Result<(), String> {
     fs::create_dir_all(dst).map_err(|e| e.to_string())?;
     for entry in fs::read_dir(src).map_err(|e| e.to_string())? {
@@ -912,6 +977,21 @@ mod tests {
         let s = Store::new(dir.path().to_path_buf());
         s.set_key(Some(DataKey::random()));
         (dir, s)
+    }
+
+    #[test]
+    fn stale_local_editor_cannot_replace_or_delete_a_newer_write() {
+        let (_dir, s) = store();
+        s.init_revisions("pc", std::iter::empty());
+        let original = s.set_json_from("chronos", "timer", &json!("shared"), None).unwrap();
+        let latest = s.set_json_from("chronos", "timer", &json!("first"), original.clone()).unwrap();
+        let queued = s.changes();
+        assert!(s.set_json_from("chronos", "timer", &json!("second"), original.clone()).is_err());
+        assert!(s.set_blob_from("chronos", "timer", "text/plain", b"x", original.clone()).is_err());
+        assert!(s.remove_from("chronos", "timer", original).is_err());
+        assert_eq!(s.get_json("chronos", "timer").unwrap(), Some(json!("first")));
+        assert_eq!(s.changes(), queued);
+        s.set_json_from("chronos", "timer", &json!("agreed"), latest).unwrap();
     }
 
     #[test]
@@ -1137,6 +1217,14 @@ mod tests {
         let key = DataKey::random();
         old.open_with_key(key.clone(), false).unwrap();
         old.set_json("hub", "settings-local", &serde_json::json!({"theme":"fog"})).unwrap();
+        let local = [
+            ("calendar", "device/calendar-import"), ("knowledge", "localstorage/active-vault"),
+            ("knowledge", "localstorage/workspace-tabs%2Fdefault"), ("knowledge", "localstorage/folders-open%2Fbase"),
+            ("hub", "device/inbox-secret"),
+        ];
+        for (ns, key) in local { old.set_json(ns, key, &json!("device")).unwrap(); }
+        old.set_json("knowledge", "localstorage/other", &json!("old")).unwrap();
+        old.set_json("hub", "cards/calendar", &json!("old")).unwrap();
         old.set_json("hub", "inbox/local", &serde_json::json!("ожидает отправки")).unwrap();
         write_atomic(&base.join("sync/state.json"), b"previous").unwrap();
 
@@ -1149,6 +1237,11 @@ mod tests {
         old.install_cloud_data(session, stamp, &staged, || install_cloud_rebuild(base, &txn)).unwrap();
         recover_cloud_rebuild(base).unwrap();
         assert_eq!(old.get_json("hub", "settings-local").unwrap().unwrap()["theme"], "fog");
+        for (ns, key) in local {
+            assert_eq!(old.get_json(ns, key).unwrap(), Some(json!("device")), "{ns}/{key}");
+        }
+        assert!(old.get_json("knowledge", "localstorage/other").unwrap().is_none());
+        assert!(old.get_json("hub", "cards/calendar").unwrap().is_none());
         assert_eq!(old.get_json("hub", "inbox/local").unwrap(), None);
         assert_eq!(old.get_json("hub", "inbox/remote").unwrap(), Some(serde_json::json!("с Drive")));
         assert_eq!(fs::read(base.join("sync/state.json")).unwrap(), b"new");

@@ -128,11 +128,14 @@ export function dayModel(json = {}, plan = null, activity = [], statistics = {})
     const done = count("yes"), missed = count("no"), skipped = count("skip"), pending = count("unset");
     return { date, done, missed, skipped, pending, total: list.length - skipped, closed: Boolean(reviews.get(date)?.done?.at) };
   }
-  return { regular, goals, summary, review: date => reviews.get(date) || {}, settings: json["day/options"] || {} };
+  function setReflection(date, reflection) {
+    reviews.set(date, { ...reviews.get(date), reflection });
+  }
+  return { regular, goals, summary, review: date => reviews.get(date) || {}, setReflection, settings: json["day/options"] || {} };
 }
 
 export async function readDayModel(legacyAvailable = true, migrate = false, readActivity = () => [], statisticsAvailable = false) {
-  const [{ json }, legacy, activity, { json: statistics }] = await Promise.all([
+  const [{ json, basis = {} }, legacy, activity, { json: statistics }] = await Promise.all([
     core.dump("hub", "day"),
     legacyAvailable ? core.dumpKeys("repetition", [legacyPlanKey]) : { json: {} },
     readActivity(),
@@ -140,16 +143,16 @@ export async function readDayModel(legacyAvailable = true, migrate = false, read
   ]);
   const plan = legacy.json[legacyPlanKey], today = dayDate();
   const model = dayModel(json, plan, activity, statistics);
-  if (!migrate) return model;
+  if (!migrate) return { ...model, basis };
   for (const goal of model.regular(today).filter(goal => goal.originalId && !goal.since)) {
     if (Object.keys(json).some(key => key.startsWith(`day/template/${goal.id}/`))) continue;
     const key = `day/template/${goal.id}/${today}`;
     const value = { v: 1, title: goal.title, days: goal.days, order: goal.order, originalId: goal.originalId,
       type: goal.type, rest: goal.rest, auto: goal.auto };
-    await core.set("hub", key, value);
+    basis[key] = await core.set("hub", key, value, basis[key] || {}) || {};
     json[key] = value;
   }
-  return dayModel(json, plan, activity, statistics);
+  return { ...dayModel(json, plan, activity, statistics), basis };
 }
 
 export function timeOnDay(records, date, now = Date.now()) {

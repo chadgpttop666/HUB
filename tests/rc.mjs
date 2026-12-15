@@ -7,7 +7,8 @@ const port=7100+process.pid%1000;
 const server=spawn(process.execPath,["scripts/dev-server.mjs"],{env:{...process.env,PORT:String(port)},stdio:["ignore","pipe","inherit"]});
 const out="tests/out/rc";
 const report=[];
-const moduleAudit=process.argv.includes("--audit-modules") ? await readFile("node_modules/axe-core/axe.min.js","utf8") : null;
+const auditAllModules=process.argv.includes("--audit-modules");
+const moduleAudit=await readFile("node_modules/axe-core/axe.min.js","utf8");
 const moduleResults=[];
 let browser;
 const baseline=process.env.HUB_VISUAL_BASELINE;
@@ -88,7 +89,8 @@ try {
       }
       for(const width of [320,360,390,1366,1920]) {
         await page.setViewportSize({width,height:width<400?800:900});
-        if (moduleAudit && (width===360 || width===1366)) {
+        // Контраст календаря зависит от фона внутри отдельного документа.
+        if ((auditAllModules || id==="calendar") && (width===360 || width===1366)) {
           const child=await (await page.locator('iframe[data-app="'+id+'"]').elementHandle()).contentFrame();
           if (!await child.evaluate(()=>!!window.axe)) await child.evaluate(moduleAudit);
           const findings=await child.evaluate(async()=>{

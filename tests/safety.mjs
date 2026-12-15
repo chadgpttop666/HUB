@@ -88,6 +88,23 @@ try {
   await hub.waitForFunction(() => window.__hubShell.state.items.length === 2);
   assert.equal(await capture.inputValue(), "");
 
+  await hub.locator("#capture-main").evaluate(form => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(["example"], "memo.txt", {type:"text/plain"}));
+    form.dispatchEvent(new DragEvent("drop", {bubbles:true, cancelable:true, dataTransfer:transfer}));
+  });
+  await capture.fill("Запись с вложением");
+  await capture.press("Enter");
+  await hub.waitForFunction(() => window.__hubShell.state.items.length === 3);
+  const fileKey = await hub.evaluate(() => "inbox-files/" + window.__hubShell.state.items.at(-1).id + "/0");
+  assert.equal(await hub.evaluate(async key => (await window.__hubShell.core.get("hub", key))?.size, fileKey), 7);
+  await capture.press("Control+z");
+  await hub.waitForFunction(() => {
+    const {state} = window.__hubShell;
+    return state.items.length === 2 && state.pendingCaptures.size === 0;
+  });
+  assert.equal(await hub.evaluate(async key => !!await window.__hubShell.core.get("hub", key), fileKey), false);
+
   await hub.evaluate(() => window.__hubShell.openApp("knowledge"));
   const app = hub.frameLocator('iframe[data-app="knowledge"]');
   await hub.waitForFunction(() => window.__hubShell.host.frames.get("knowledge")?.watching);
@@ -123,4 +140,42 @@ try {
   });
   assert.deepEqual(records, {notes:[["Новое название","Последняя правка"]], items:2});
   console.log("Проверены повторная запись в Корзину и черновик при блокировке");
+
+  await hub.evaluate(() => window.__hubShell.openApp("repetition"));
+  const repetition = hub.frameLocator('iframe[data-app="repetition"]');
+  await repetition.locator("#tab-rep").waitFor();
+  await hub.evaluate(() => {
+    const {core} = window.__hubShell;
+    const set = core.set.bind(core);
+    core.set = async (ns, key, value, ...args) => {
+      if (ns === "repetition" && ((key === "localstorage/rollback" && value === "bad") ||
+          (key.startsWith("indexeddb/failure/s/") && value?.reject))) throw new Error("Нет места");
+      return set(ns, key, value, ...args);
+    };
+  });
+  const result = await repetition.locator("body").evaluate(async () => {
+    localStorage.setItem("rollback", "first");
+    localStorage.setItem("rollback", "bad");
+    await hub.data.set("barrier", true);
+    const db = await new Promise((resolve, reject) => {
+      const open = indexedDB.open("failure", 1);
+      open.onupgradeneeded = () => open.result.createObjectStore("s");
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    const tx = db.transaction("s", "readwrite");
+    tx.objectStore("s").put({ ok:true }, 1);
+    tx.objectStore("s").put({ reject:true }, 2);
+    const outcome = await new Promise(resolve => {
+      tx.oncomplete = () => resolve("complete");
+      tx.onabort = () => resolve("abort");
+    });
+    return [localStorage.getItem("rollback"), hub.data.peek("localstorage/rollback"), outcome];
+  });
+  assert.deepEqual(result, ["first", "first", "abort"]);
+  assert.deepEqual(await hub.evaluate(async () => {
+    const {json} = await window.__hubShell.core.dump("repetition");
+    return Object.keys(json).filter(key => key.startsWith("indexeddb/failure/s/"));
+  }), []);
+  console.log("Проверены отмена вложения, откат localStorage и отказ в середине транзакции IndexedDB");
 } finally { await browser?.close();server.kill(); }
