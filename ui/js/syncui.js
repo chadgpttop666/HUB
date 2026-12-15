@@ -436,16 +436,20 @@ async function preview(id, ctx) {
   let p;
   try { p = await core.folderPreview(id); }
   catch (e) { toast(`Пробный прогон не прошёл: ${e.message || e}`, { tone: "danger", icon: "circle-alert", timeout: 8000 }); return; }
+  const blocked = p.differ.length || (p.backup && p.download.length);
   const dlg = dialog(`<form method="dialog">
     <h2 class="hub-dialog__title">Пробный прогон</h2>
-    <p class="hub-dialog__body">Так пройдёт первая синхронизация. Пока не нажата «Начать», ничего не меняется; удалений при первой синхронизации не бывает.</p>
-    ${listPreview("Уйдёт на Drive", p.upload)}${listPreview("Придёт с Drive", p.download)}
-    ${listPreview("Есть в обоих местах и различается — останется более новая", p.differ)}
+    <p class="hub-dialog__body">${blocked
+      ? "Файлы остались на месте. Чтобы сохранить обе версии, переименуйте местный файл и повторите сверку."
+      : "Перед началом Хаб ещё раз сравнит содержимое файлов. Это может занять время и потребовать загрузки с Drive."}</p>
+    ${listPreview("С устройства на Drive", p.upload)}${listPreview(p.backup ? "Только в резервной копии на Drive" : "С Drive на устройство", p.download)}
+    ${listPreview("Содержимое различается, замена остановлена", p.differ)}
+    ${p.backup && p.download.length ? '<p class="hub-hint">Для резервной копии выберите пустую папку на Drive или сначала восстановите недостающие файлы.</p>' : ""}
     ${p.same ? `<p class="hub-hint" style="margin-top:var(--space-3)">Совпадают: ${p.same}</p>` : ""}
-    <div class="hub-dialog__actions"><button class="hub-btn hub-btn--quiet" value="cancel">Отмена</button>
-      <button class="hub-btn hub-btn--primary" value="start">Начать синхронизацию</button></div></form>`);
+    <div class="hub-dialog__actions"><button class="hub-btn hub-btn--quiet" value="cancel">${blocked ? "Закрыть" : "Отмена"}</button>
+      ${blocked ? "" : '<button class="hub-btn hub-btn--primary" value="start">Начать синхронизацию</button>'}</div></form>`);
   dlg.addEventListener("close", async () => {
-    if (dlg.returnValue !== "start") return;
+    if (blocked || dlg.returnValue !== "start") return;
     toast("Синхронизация папки пошла", { icon: "refresh-cw" });
     try { const c = await core.folderSync(id, "start"); toast(c.length ? `Готово, конфликтов: ${c.length}` : "Папка синхронизирована", { tone: "success", icon: "circle-check" }); }
     catch (e) { toast(`Не прошло: ${e.message || e}`, { tone: "danger", icon: "circle-alert", timeout: 8000 }); }

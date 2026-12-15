@@ -58,6 +58,14 @@ document.addEventListener("contextmenu", event => event.preventDefault());
       if (m.error) w.reject(new Error(m.error)); else w.resolve(m.result);
       return;
     }
+    if (m.event === "app.beforeLock") {
+      var handlers = (listeners["app.beforeLock"] || []).slice();
+      Promise.allSettled(handlers.map(function (fn) { return Promise.resolve().then(function () { return fn(); }); }))
+        .then(function (results) {
+          send("app.flushed", { token: m.payload, ok: results.every(function (r) { return r.status === "fulfilled"; }) });
+        });
+      return;
+    }
     if (m.event === "app.visibility") visible = !!m.payload;
     if (m.event === "app.shortcuts") shortcuts = m.payload || {};
     if (m.event === "data.patch") receivePatch(m.payload);
@@ -67,6 +75,8 @@ document.addEventListener("contextmenu", event => event.preventDefault());
     else if (m.event === "app.open" && !(listeners["app.open"] || []).length) pendingOpen = m;
     else if (m.event) emit(m.event, m.payload);
   });
+
+  send("app.runtimeReady");
 
   /* ───────── данные приложения ─────────
      Ключ — строка с «/» как разделителем, значение — любое JSON-значение или Blob.

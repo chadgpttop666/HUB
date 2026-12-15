@@ -22,7 +22,7 @@ use serde_json::{Map, Value};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -35,6 +35,7 @@ pub struct Store {
     changes: Mutex<BTreeMap<String, Change>>,
     last_change: AtomicU64,
     mutation: Mutex<()>,
+    recovery_needed: AtomicBool,
     revisions: Mutex<Revisions>,
 }
 
@@ -54,6 +55,18 @@ pub struct Change {
     pub context: Option<Clock>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<Op>,
+}
+
+// Один зашифрованный файл повтора на хранилище. Все локальные изменения
+// сериализованы mutation. После сбоя повторяем операцию с тем же номером версии.
+const INTENT: &str = "write.pending";
+const INTENT_CONTEXT: &[u8] = b"hub/outbox/write/v1";
+
+#[derive(Serialize, Deserialize)]
+enum Mutation {
+    Json,
+    Blob(String),
+    Delete,
 }
 
 pub(crate) fn local_only(ns: &str, key: &str) -> bool {
@@ -197,7 +210,7 @@ fn remove_if_exists(path: &Path) -> Result<(), String> {
 
 impl Store {
     pub fn new(root: PathBuf) -> Self {
-        Store { session: AtomicU64::new(0), root, lock: Mutex::new(()), key: RwLock::new(None), outbox: None, changes: Mutex::default(), last_change: AtomicU64::new(0), mutation: Mutex::default(), revisions: Mutex::default() }
+        Store { session: AtomicU64::new(0), root, lock: Mutex::new(()), key: RwLock::new(None), outbox: None, changes: Mutex::default(), last_change: AtomicU64::new(0), mutation: Mutex::default(), recovery_needed: AtomicBool::new(false), revisions: Mutex::default() }
     }
 
     pub fn with_outbox(root: PathBuf, outbox: PathBuf) -> Self {
@@ -207,6 +220,8 @@ impl Store {
     /// После входа восстанавливаем правки, подтверждённые перед закрытием процесса.
     pub fn load_outbox(&self) -> Result<(), String> {
         let Some(dir) = &self.outbox else { return Ok(()) };
+        let _g = self.mutation_guard();
+        self.recover_write(dir)?;
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -243,6 +258,7 @@ impl Store {
         &self, session: u64, stamp: u64, staged: &Store, install: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         let _mutation = self.mutation_guard();
+        self.recover_if_needed()?;
         let _files = self.guard();
         if self.session() != session || self.change_stamp() != stamp {
             return Err("Местные данные изменились во время скачивания. Запустите восстановление ещё раз.".into());
@@ -340,6 +356,66 @@ impl Store {
         Ok(Some(Change { ns: ns.into(), key: key.into(), ts, context: Some(context), previous }))
     }
 
+    fn stage_write(&self, dir: &Path, change: &Change, op: &Mutation, bytes: &[u8]) -> Result<(), String> {
+        // JSON-заголовок не содержит буквальных переводов строки. Blob кладём
+        // без преобразования в base64, вся запись защищена общим тегом AEAD.
+        let mut plain = serde_json::to_vec(&(change, op)).map_err(|e| e.to_string())?;
+        plain.push(b'\n');
+        plain.extend_from_slice(bytes);
+        let sealed = crypto::seal_record(&self.data_key()?, INTENT_CONTEXT, &plain);
+        write_atomic(&dir.join(INTENT), &sealed)?;
+        self.recovery_needed.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    fn recover_write(&self, dir: &Path) -> Result<(), String> {
+        let sealed = match fs::read(dir.join(INTENT)) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("Очередь синхронизации: {e}")),
+        };
+        self.recovery_needed.store(true, Ordering::Release);
+        let plain = crypto::open_record(&self.data_key()?, INTENT_CONTEXT, &sealed)?;
+        let end = plain.iter().position(|b| *b == b'\n').ok_or("Повреждена незавершённая запись")?;
+        let (change, op): (Change, Mutation) = serde_json::from_slice(&plain[..end]).map_err(|e| e.to_string())?;
+        self.last_change.fetch_max(change.ts, Ordering::Relaxed);
+        self.finish_write(&change.ns, &change.key, &op, &plain[end + 1..], Some(change.clone()))?;
+        Ok(())
+    }
+
+    // Вызывается под mutation, в том числе перед чтением для отправки в облако.
+    pub(crate) fn recover_if_needed(&self) -> Result<(), String> {
+        if self.recovery_needed.load(Ordering::Acquire) {
+            if let Some(dir) = &self.outbox { self.recover_write(dir)?; }
+        }
+        Ok(())
+    }
+
+    fn write_local(&self, ns: &str, key: &str, basis: Option<Clock>, op: Mutation, bytes: &[u8]) -> Result<Option<Clock>, String> {
+        let _g = self.mutation_guard();
+        self.recover_if_needed()?;
+        self.key_base(ns, key)?;
+        let change = self.prepare_change(ns, key, basis)?;
+        if let (Some(dir), Some(change)) = (&self.outbox, &change) {
+            self.stage_write(dir, change, &op, bytes)?;
+        }
+        self.finish_write(ns, key, &op, bytes, change)
+    }
+
+    fn finish_write(&self, ns: &str, key: &str, op: &Mutation, bytes: &[u8], change: Option<Change>) -> Result<Option<Clock>, String> {
+        match op {
+            Mutation::Json => self.set_json_bytes(ns, key, bytes)?,
+            Mutation::Blob(mime) => self.set_blob_quiet(ns, key, mime, bytes)?,
+            Mutation::Delete => self.remove_quiet(ns, key)?,
+        }
+        let clock = self.record(change)?;
+        if let (Some(dir), Some(_)) = (&self.outbox, &clock) {
+            remove_if_exists(&dir.join(INTENT))?;
+            self.recovery_needed.store(false, Ordering::Release);
+        }
+        Ok(clock)
+    }
+
     fn record(&self, change: Option<Change>) -> Result<Option<Clock>, String> {
         let Some(change) = change else { return Ok(None) };
         let ns = &change.ns;
@@ -350,12 +426,11 @@ impl Store {
         let clock = revision.clock();
         self.set_revision(ns, key, revision);
         let mut changes = self.changes.lock().unwrap_or_else(|e| e.into_inner());
-        // Даже при ошибке диска сохраняем правку для повтора в текущем сеансе.
-        changes.insert(id.clone(), change.clone());
         if let Some(dir) = &self.outbox {
             let bytes = serde_json::to_vec(&change).map_err(|e| e.to_string())?;
             write_atomic(&dir.join(format!("{id}.sealed")), &crypto::seal(&self.data_key()?, &bytes))?;
         }
+        changes.insert(id, change);
         Ok(Some(clock))
     }
 
@@ -403,11 +478,18 @@ impl Store {
             return Err(format!("ключ — от 1 до {MAX_KEY} байт"));
         }
         let mut p = self.ns_dir(ns)?;
-        for seg in key.split('/') {
+        let mut parts = key.split('/').peekable();
+        while let Some(seg) = parts.next() {
             if seg.is_empty() || seg == "." || seg == ".." {
                 return Err(format!("в ключе пустая часть или «.»/«..»: {key}"));
             }
-            p.push(encode_segment(seg));
+            let encoded = encode_segment(seg);
+            // Не оставляем в журнале операцию с заведомо недопустимым именем файла.
+            let suffix = if parts.peek().is_none() { ".json".len() } else { 0 };
+            if encoded.len() + suffix > 255 {
+                return Err("Слишком длинная часть ключа".into());
+            }
+            p.push(encoded);
         }
         Ok(p)
     }
@@ -421,19 +503,22 @@ impl Store {
     }
 
     pub fn set_json_from(&self, ns: &str, key: &str, value: &Value, basis: Option<Clock>) -> Result<Option<Clock>, String> {
-        let _g = self.mutation_guard();
-        let change = self.prepare_change(ns, key, basis)?;
-        self.set_json_quiet(ns, key, value)?;
-        self.record(change)
+        self.write_local(ns, key, basis, Mutation::Json, &Self::json_bytes(value)?)
     }
 
     /// Запись без отметки для синхронизации — так применяются изменения с других устройств.
     pub fn set_json_quiet(&self, ns: &str, key: &str, value: &Value) -> Result<(), String> {
-        let base = self.key_base(ns, key)?;
+        self.set_json_bytes(ns, key, &Self::json_bytes(value)?)
+    }
+
+    fn json_bytes(value: &Value) -> Result<Vec<u8>, String> {
         let compact = serde_json::to_vec(value).map_err(|e| e.to_string())?;
-        // маленькие файлы — с отступами, чтобы их было удобно читать глазами
-        let bytes = if compact.len() < 64 * 1024 { serde_json::to_vec_pretty(value).map_err(|e| e.to_string())? } else { compact };
-        let bytes = crypto::seal_record(&self.data_key()?, &record_context(ns, key, "json"), &bytes);
+        if compact.len() < 64 * 1024 { serde_json::to_vec_pretty(value).map_err(|e| e.to_string()) } else { Ok(compact) }
+    }
+
+    fn set_json_bytes(&self, ns: &str, key: &str, bytes: &[u8]) -> Result<(), String> {
+        let base = self.key_base(ns, key)?;
+        let bytes = crypto::seal_record(&self.data_key()?, &record_context(ns, key, "json"), bytes);
         let _g = self.guard();
         write_atomic(&with_ext(&base, ".json"), &bytes)?;
         remove_if_exists(&with_ext(&base, ".bin"))?;
@@ -446,10 +531,7 @@ impl Store {
     }
 
     pub fn set_blob_from(&self, ns: &str, key: &str, mime: &str, bytes: &[u8], basis: Option<Clock>) -> Result<Option<Clock>, String> {
-        let _g = self.mutation_guard();
-        let change = self.prepare_change(ns, key, basis)?;
-        self.set_blob_quiet(ns, key, mime, bytes)?;
-        self.record(change)
+        self.write_local(ns, key, basis, Mutation::Blob(mime.into()), bytes)
     }
 
     pub fn set_blob_quiet(&self, ns: &str, key: &str, mime: &str, bytes: &[u8]) -> Result<(), String> {
@@ -515,10 +597,7 @@ impl Store {
     }
 
     pub fn remove_from(&self, ns: &str, key: &str, basis: Option<Clock>) -> Result<Option<Clock>, String> {
-        let _g = self.mutation_guard();
-        let change = self.prepare_change(ns, key, basis)?;
-        self.remove_quiet(ns, key)?;
-        self.record(change)
+        self.write_local(ns, key, basis, Mutation::Delete, &[])
     }
 
     pub fn remove_quiet(&self, ns: &str, key: &str) -> Result<(), String> {
@@ -548,6 +627,7 @@ impl Store {
     /// A snapshot holds the mutation guard across all namespaces, including blob reads.
     pub(crate) fn backup_snapshot(&self, write: impl FnOnce(Vec<String>) -> Result<(), String>) -> Result<(), String> {
         let _mutation = self.mutation_guard();
+        self.recover_if_needed()?;
         self.data_key()?;
         let mut namespaces = Vec::new();
         for entry in fs::read_dir(&self.root).map_err(|e| e.to_string())? {
@@ -832,6 +912,60 @@ mod tests {
         let s = Store::new(dir.path().to_path_buf());
         s.set_key(Some(DataKey::random()));
         (dir, s)
+    }
+
+    #[test]
+    fn failed_outbox_does_not_change_the_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let outbox = dir.path().join("outbox");
+        let s = Store::with_outbox(dir.path().join("data"), outbox.clone());
+        s.set_key(Some(DataKey::random()));
+        s.set_json_quiet("hub", "test", &json!("было")).unwrap();
+        assert!(s.set_json("hub", &"ю".repeat(80), &json!("не запишется")).is_err());
+        assert!(!outbox.join(INTENT).exists());
+        fs::write(&outbox, b"blocked").unwrap();
+        assert!(s.set_json("hub", "test", &json!("стало")).is_err());
+        assert!(s.set_blob("hub", "test", "text/plain", b"x").is_err());
+        assert!(s.remove("hub", "test").is_err());
+        assert_eq!(s.get_json("hub", "test").unwrap(), Some(json!("было")));
+        assert!(s.changes().is_empty());
+    }
+
+    #[test]
+    fn interrupted_writes_recover_data_and_one_matching_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let outbox = dir.path().join("outbox");
+        let key = DataKey::random();
+        let open = || {
+            let s = Store::with_outbox(dir.path().join("data"), outbox.clone());
+            s.set_key(Some(key.clone()));
+            s.load_outbox().unwrap();
+            s
+        };
+        let payload = b"private content";
+        let json_value = json!("text\nnext");
+        let text = Store::json_bytes(&json_value).unwrap();
+        for op in [Mutation::Json, Mutation::Blob("image/png".into()), Mutation::Delete] {
+            let s = open();
+            let c = s.prepare_change("hub", "item", None).unwrap().unwrap();
+            let bytes: &[u8] = match op { Mutation::Json => &text, Mutation::Blob(_) => payload, Mutation::Delete => &[] };
+            s.stage_write(&outbox, &c, &op, bytes).unwrap();
+            assert!(!fs::read(outbox.join(INTENT)).unwrap().windows(payload.len()).any(|w| w == payload));
+            // Остановка после записи данных, но до отметки в очереди.
+            if let Mutation::Json = &op { s.set_json_quiet("hub", "item", &json_value).unwrap(); }
+            drop(s);
+            let restored = open();
+            match op {
+                Mutation::Json => assert_eq!(restored.get_json("hub", "item").unwrap(), Some(json_value.clone())),
+                Mutation::Blob(mime) => {
+                    assert_eq!(restored.get_blob("hub", "item").unwrap().unwrap(), payload);
+                    assert_eq!(restored.stat("hub", "item").unwrap().unwrap().mime, Some(mime));
+                }
+                Mutation::Delete => assert!(restored.stat("hub", "item").unwrap().is_none()),
+            }
+            assert!(!outbox.join(INTENT).exists());
+            assert_eq!(open().changes(), vec![c]);
+        }
     }
 
     #[test]

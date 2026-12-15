@@ -92,8 +92,28 @@ export function openCommand(ctx) {
   let all, pending=false, dirty=false;
   let rows = [], active = 0, groupStarts = [], alt = null;
 
-  const done = fn => { dlg.close(); if (fn) setTimeout(()=>{if(ctx.active())fn();}, 0); };
-  const toInbox = () => { const t = input.value.trim(); if (t) done(() => ctx.capture(t)); };
+  const done = fn => {
+    if (input.readOnly) return;
+    if (fn === toInbox) return toInbox();
+    dlg.close();
+    if (fn) setTimeout(() => { if (ctx.active()) fn(); }, 0);
+  };
+  async function toInbox() {
+    const text = input.value.trim();
+    if (!text || input.readOnly || !ctx.active()) return;
+    input.readOnly = true;
+    try {
+      await ctx.capture(text);
+      dlg.close();
+    } catch (error) {
+      list.querySelector("[role=alert]")?.remove();
+      const message = document.createElement("p");
+      message.setAttribute("role", "alert");
+      message.textContent = `Не удалось сохранить — ${error.message || error}`;
+      list.prepend(message);
+      input.focus();
+    } finally { input.readOnly = false; }
+  }
 
   function render() {
     const q = input.value;
@@ -123,7 +143,7 @@ export function openCommand(ctx) {
     if (q.trim()) {
       html += `<div class="hub-menu__label">Корзина</div><div class="hub-menu__item" role="option" data-row="${rows.length}"><i data-icon="lightbulb"></i><span>Положить «${esc(short(q.trim(), 40))}» в корзину как мысль</span><span class="hub-menu__meta">${kbd(["Ctrl", "Enter"])}</span></div>`;
       groupStarts.push(rows.length);
-      rows.push({ run: () => ctx.capture(q.trim()) });
+      rows.push({ run: toInbox });
     }
     list.innerHTML = html;
     H.icons(list);

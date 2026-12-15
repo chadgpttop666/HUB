@@ -180,6 +180,27 @@ function flushDrafts() {
   for (const id of drafts.keys()) void persist(id);
 }
 
+async function saveBeforeLock() {
+  const results = await Promise.allSettled([...drafts.keys()].map(async id => {
+    const job = saveJob(id);
+    stopTimer(job);
+    // Введённый во время предыдущей записи текст ещё остаётся в drafts.
+    if (job.pending) await job.pending;
+    if (!shouldSave(id)) return;
+    await persist(id);
+    if (!shouldSave(id)) return;
+    if (!job.conflict) throw new Error("Черновик не сохранился");
+    // Удалённая версия уже сменилась. Оставляем черновик отдельной заметкой.
+    const copy = crypto.randomUUID(), now = Date.now();
+    const draft = drafts.get(id);
+    await hub.data.set(prefix + copy, {
+      ...draft, id: copy, title: `${noteName(draft)} — черновик`.slice(0, title.maxLength),
+      createdAt: now, updatedAt: now,
+    });
+  }));
+  if (results.some(result => result.status === "rejected")) throw new Error("Не все заметки сохранились");
+}
+
 function findNote(target) {
   const direct = getNote(target);
   if (visibleInVault(direct)) return direct;
@@ -1287,6 +1308,7 @@ async function start() {
     event.preventDefault();
     void persist(activeId, true);
   });
+  hub.on("app.beforeLock", saveBeforeLock);
   hub.on("app.visibility", visible => {
     if (!visible) { flushDrafts(); pdfView?.save(); }
   });

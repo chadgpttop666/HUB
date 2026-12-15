@@ -573,14 +573,18 @@ function setupCapture(form) {
     const text = input.value.trim();
     if (!text && !files().length) { note.textContent = "Напишите мысль или прикрепите файл"; return; }
     let item;
-    if (files().length) {
-      saving = true; attach.disabled = true; send.disabled = true; input.readOnly = true;
-      try { item = await state.addWithFiles(text, {}, files(), () => { if (!unlocked) throw new Error("Хаб заперт"); }); }
-      catch (error) { toast(`Не удалось прикрепить файлы — ${error.message || error}`, { tone: "danger" }); }
-      finally { saving = false; attach.disabled = false; input.readOnly = false; send.disabled = !input.value.trim() && !files().length; }
-      if (item) captureFiles.delete(form);
-    } else item = state.add(text);
-    if (!item) return;
+    saving = true; attach.disabled = true; send.disabled = true; input.readOnly = true;
+    try {
+      item = await state.addWithFiles(text, {}, files(), () => { if (!unlocked) throw new Error("Хаб заперт"); });
+    } catch (error) {
+      note.classList.remove("is-ok");
+      note.textContent = `Не удалось сохранить — ${error.message || error}`;
+      return;
+    } finally {
+      saving = false; attach.disabled = false; input.readOnly = false; send.disabled = !input.value.trim() && !files().length;
+    }
+    if (!item || !unlocked) return;
+    captureFiles.delete(form);
     lastAdded = item.id;
     input.value = ""; send.disabled = true;
     const n = state.visibleCount();
@@ -1355,7 +1359,12 @@ function openPalette() {
     iconHTML: icon => iconHTML(icon),
     openApp, enabled:builtIn, day:(id,mode)=>myDay.open(mode,id.split("/")[0]), active:()=>unlocked&&hubReady&&!locking&&hubDataQueue===session,
     openItem: id => { startTriage(); const i = state.visibleItems().findIndex(x => x.id === id); if (i >= 0) { tri.pos = i; renderTriage(); } },
-    capture: text => { const item = state.add(text); if (item) { lastAdded = item.id; toast(`В корзине — ${plural(state.visibleItems().length, UNSORTED)}`, { icon: "check", tone: "accent", action: "Отменить", onAction: undoCapture, timeout: 2600 }); } },
+    capture: async text => {
+      const item = await state.add(text);
+      if (!item || !unlocked) return;
+      lastAdded = item.id;
+      toast(`В корзине — ${plural(state.visibleItems().length, UNSORTED)}`, { icon: "check", tone: "accent", action: "Отменить", onAction: undoCapture, timeout: 2600 });
+    },
     commands: [
       { id:"rules", label:"Правила и уведомления", icon:"bell", run:rules.open },
       { id: "capture", label: "Новая мысль", icon: "lightbulb", keys: shortcutLabels(getShortcut("capture")), words: "корзина ввод", run: () => focusCapture() },
@@ -1594,7 +1603,16 @@ async function lockNow() {
   stopEditing?.();
   rules.stop();
   voiceCapture.lock();
-  await myDay.flushNote();
+  // Сразу скрываем открытые документы. Зависший модуль не должен отменять блокировку.
+  document.body.inert = true;
+  document.body.style.visibility = "hidden";
+  let timer;
+  const saved = await Promise.race([
+    Promise.allSettled([host?.flushBeforeLock(), myDay.flushNote(), ...state.pendingCaptures])
+      .then(results => results.every(r => r.status === "fulfilled" && r.value !== false)),
+    new Promise(resolve => { timer = setTimeout(() => resolve(false), 5000); }),
+  ]);
+  clearTimeout(timer);
   unlocked = false;
   hubReady = false;
   myDay.reset();
@@ -1619,9 +1637,13 @@ async function lockNow() {
   state.items = []; state.trashItems = []; state.cards = {}; state.deliveries = []; state.conflicts = [];
   for (const sel of ["#today-cards", "#triage", "#settings"]) { const el = $(sel); if (el) el.innerHTML = ""; }
   applyTheme();
-  await runLock();
+  const unlock = runLock();
+  document.body.style.visibility = "";
+  document.body.inert = false;
+  await unlock;
   locking = false;
   await enterHub();
+  if (!saved) toast("При блокировке не все записи удалось подтвердить. Проверьте последние правки.", { tone: "danger", timeout: 10000 });
 }
 
 core.onQuickCapture?.(capture => {

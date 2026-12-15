@@ -306,6 +306,7 @@ export function createMyDay(ctx) {
         const status = dialog?.querySelector("#my-day-error");
         if (status) { status.textContent = error; status.hidden = false; }
       }
+      return false;
     }
   }
 

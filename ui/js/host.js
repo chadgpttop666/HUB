@@ -150,6 +150,7 @@ export class AppHost {
     const session = f.session = randomToken();
     f.basis = new Map(Object.entries(dump.basis || {}));
     f.keys = new Set([...Object.keys(dump.json), ...Object.keys(dump.blobs)]);
+    f.runtimeReady = false;
     f.watching = false;
     f.patches = new Map();
     f.patchId = 0;
@@ -207,6 +208,20 @@ export class AppHost {
     this.frames.delete(id);
     clearTimeout(f?.deliveryTimer);
     if (this.active === id) this.active = null;
+  }
+
+  async flushBeforeLock() {
+    const results = await Promise.all([...this.frames].map(async ([id, frame]) => {
+      // Дожидаемся и обработчиков страницы, и уже принятых оболочкой записей.
+      const ok = !frame.runtimeReady || await new Promise(resolve => {
+        const token = randomToken();
+        frame.flush = { token, resolve };
+        this.post(id, "app.beforeLock", token);
+      });
+      await frame.queue;
+      return ok;
+    }));
+    return results.every(Boolean);
   }
 
   /* замок: страницы приложений держат расшифрованные данные в памяти — убрать их целиком */
@@ -587,6 +602,13 @@ export class AppHost {
     };
     try {
       switch (m.method) {
+        case "app.runtimeReady": f.runtimeReady = true; break;
+        case "app.flushed":
+          if (f.flush && p.token === f.flush.token) {
+            f.flush.resolve(p.ok === true);
+            f.flush = null;
+          }
+          break;
         case "data.get": reply(await core.get(id, String(p.key))); break;
         case "chronos.widget":
           if (id !== "chronos" || this.apps.get(id)?.source !== "builtin") throw new Error("Доступно встроенному Хроносу");

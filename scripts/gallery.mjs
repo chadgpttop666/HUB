@@ -56,7 +56,7 @@ try {
     await p.waitForSelector(".hub-lock");await p.keyboard.press("Space");
     await p.fill(".hub-lock__form input","gallery");await p.keyboard.press("Enter");
     await p.waitForSelector("#screen-today:not([hidden])");
-    await p.evaluate(()=>{for(const t of ["Составить маршрут по набережной","Спросить у гида про водонапорную башню","Заказать сканы из архива"])window.__hubShell.state.add(t);});
+    await p.evaluate(async()=>{for(const t of ["Составить маршрут по набережной","Спросить у гида про водонапорную башню","Заказать сканы из архива"])await window.__hubShell.state.add(t);});
     await p.waitForTimeout(1400);
     return p;
   }

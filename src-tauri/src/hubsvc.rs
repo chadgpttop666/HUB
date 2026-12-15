@@ -1231,6 +1231,16 @@ pub async fn sync_connect(hub: State<'_, Hub>, store: State<'_, Store>, target: 
         Some(kf) if kf.id == local.id => false,
         Some(_) => return Err("На этом Drive уже есть другой хаб. Сохраните местную базу и используйте отдельный чистый профиль. Выберите «Подключить к существующему».".into()),
     };
+    if first {
+        // Отсутствие keys.json ещё не означает, что каталог пуст. Проверяем
+        // исходный каталог, чтобы увидеть и данные с другим ключом шифрования.
+        let base = Rclone::base(&target)?;
+        let listing = base.run(&["lsf", "--recursive", "--files-only", &rclone::base_path(&target, "crypt")], None);
+        if !listing.ok && !listing.not_found() { return Err(listing.err()); }
+        if !listing.stdout.is_empty() {
+            return Err("На Drive есть данные Хаба без файла ключей. Проверьте прежнее подключение или выберите пустое хранилище.".into());
+        }
+    }
     // проверка, что crypt работает (и rclone на месте), до сохранения
     let r = Rclone::with_crypt(&target, &key)?;
     let o = r.run(&["mkdir", &format!("{}:hub", rclone::CRYPT)], None);
@@ -1242,14 +1252,21 @@ pub async fn sync_connect(hub: State<'_, Hub>, store: State<'_, Store>, target: 
         if hub.busy.load(Ordering::SeqCst) || store.session() != session {
             return Err("Сеанс изменился или идёт обмен. Повторите подключение.".into());
         }
+        let st = rt.state.as_mut().ok_or("Состояние синхронизации недоступно")?;
+        if first {
+            sync::prepare_empty_target(&store, st)?;
+            // База bisync от прежнего Drive не описывает новую папку.
+            for folder in rt.folders.values_mut() {
+                folder.started = false;
+                folder.last_sync = None;
+                folder.problem = None;
+            }
+        } else {
+            st.bootstrapped = true;
+        }
         rt.target = Some(target);
         rt.rclone = Some(r);
         rt.keys_pending = first;
-        if let Some(st) = rt.state.as_mut() {
-            if !first {
-                st.bootstrapped = true;
-            }
-        }
         hub.save_runtime(&store, &mut rt)?;
     }
     hub.poke();

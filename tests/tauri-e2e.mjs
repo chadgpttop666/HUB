@@ -153,7 +153,7 @@ try {
   });
 
   await test("ПК: мысль в корзину уходит на «Drive» зашифрованной", async () => {
-    const t0 = await pc.js(async () => { window.__hubShell.state.add("мысль с ПК для телефона"); return Date.now(); });
+    const t0 = await pc.js(async () => { await window.__hubShell.state.add("мысль с ПК для телефона"); return Date.now(); });
     await pc.until(async t0 => { const s = await window.__hubShell.core.syncStatus(); return s.lastSync > t0 + 500 && s.state === "idle"; }, 40000, "синхронизация после правки", t0)
       .catch(async e => { throw new Error(`${e.message}: ${JSON.stringify(await pc.js(async () => window.__hubShell.core.syncStatus()))}, t0=${t0}`); });
     const files = []; (function walk(d) { for (const f of readdirSync(d)) { const p = join(d, f); statSync(p).isDirectory() ? walk(p) : files.push(p); } })(join(W, "drive"));
@@ -208,7 +208,7 @@ try {
   });
 
   await test("Обратно: мысль с телефона доходит до ПК, ПК перечитывает данные", async () => {
-    const t1 = await phone.js(async () => { window.__hubShell.state.add("ответ с телефона"); return Date.now(); });
+    const t1 = await phone.js(async () => { await window.__hubShell.state.add("ответ с телефона"); return Date.now(); });
     await phone.until(async t1 => {
       const s = await window.__hubShell.core.syncStatus();
       return s.lastSent?.at > t1 && s.lastSent.count > 0 && s.pending === 0;
@@ -253,9 +253,9 @@ try {
   await test("9 списков: запись и мусор синхронизируются, восстановление доходит обратно", async () => {
     const ids = await pc.js(async () => {
       const { state, go } = window.__hubShell;
-      const discarded = state.add("Мусор с ПК");
+      const discarded = await state.add("Мусор с ПК");
       await state.setTrashed(discarded.id, true);
-      const project = state.add("Проект с ПК");
+      const project = await state.add("Проект с ПК");
       go("triage");
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", code: "ArrowLeft", bubbles: true }));
       if (document.querySelector("#triage-item")?.dataset.id !== project.id) throw new Error("Выбрана другая мысль");

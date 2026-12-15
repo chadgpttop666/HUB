@@ -42,6 +42,10 @@ pub struct State {
     pub seen: BTreeMap<String, u64>,
     #[serde(default)]
     applied_ahead: BTreeMap<String, BTreeSet<u64>>,
+    /// Подтверждённые отрезки [начало, конец]. В 1.1.0 курсор мог перескочить
+    /// ещё невидимый пакет, поэтому старую историю проверяем заново один раз.
+    #[serde(default)]
+    confirmed: BTreeMap<String, BTreeMap<u64, u64>>,
     /// ключ → (время, устройство) последней известной версии
     pub versions: BTreeMap<String, (u64, String)>,
     #[serde(default)]
@@ -154,6 +158,25 @@ impl Revision {
 }
 
 impl State {
+    fn confirmed_range(&self, dev: &str, first: u64, last: u64) -> bool {
+        self.confirmed.get(dev).and_then(|ranges| ranges.range(..=first).next_back())
+            .is_some_and(|(_, end)| *end >= last)
+    }
+
+    fn confirm(&mut self, dev: &str, seq: u64) {
+        let ranges = self.confirmed.entry(dev.into()).or_default();
+        let mut start = seq;
+        if let Some((&left, &end)) = ranges.range(..=seq).next_back() {
+            if end >= seq { return; }
+            if end + 1 == seq { start = left; }
+        }
+        let end = seq.checked_add(1).and_then(|next| ranges.remove(&next)).unwrap_or(seq);
+        ranges.insert(start, end);
+        let cursor = self.seen.entry(dev.into()).or_default();
+        *cursor = (*cursor).max(seq);
+        self.peers.entry(dev.into()).or_default().applied_seq = *cursor;
+    }
+
     pub(crate) fn retain_sequences(&mut self, previous: &Self) {
         for (dev, n) in previous.reserved.iter().chain(previous.seen.iter())
             .chain(std::iter::once((&previous.device, &previous.seq))) {
@@ -167,7 +190,8 @@ impl State {
         // Номер резервируется до загрузки. Проверяем известные пакеты и версии, без требования сплошной нумерации.
         let missing = |dev: &String, n: &u64| self.seen.get(dev).copied().unwrap_or(0) < *n
             && !self.applied_ahead.get(dev).is_some_and(|set| set.contains(n));
-        if local.seen.iter().any(|(dev, n)| missing(dev, n))
+        if local.confirmed.iter().any(|(dev, ranges)| ranges.iter().any(|(&start, &end)| !self.confirmed_range(dev, start, end)))
+            || local.seen.iter().any(|(dev, n)| missing(dev, n))
             || local.applied_ahead.iter().any(|(dev, list)| list.iter().any(|n| missing(dev, n))) {
             return Err("В облаке отсутствуют уже известные пакеты. Повторите после полного обмена.".into());
         }
@@ -286,6 +310,8 @@ pub struct Report {
     pub journals_found: Option<usize>,
     pub journals_downloaded: usize,
     pub journals_applied: usize,
+    #[serde(skip)]
+    deferred: BTreeMap<String, BTreeSet<u64>>,
     pub attachment: Option<String>,
     pub conflicts: usize,
     /// пространства, которые поменялись из-за чужих правок — их надо перечитать
@@ -300,6 +326,7 @@ fn crypt(path: &str) -> String {
 /// Отметить изменения, накопленные хранилищем: они уйдут в журнал.
 pub fn absorb(store: &Store, st: &mut State) -> Result<BTreeSet<String>, String> {
     let _g = store.mutation_guard();
+    store.recover_if_needed()?;
     let mut conflicts_changed = BTreeSet::new();
     // Старые версии отправляли вычисляемые карточки «Сегодня». Оставляем локальный
     // кэш доступным, а уже подготовленные операции исключаем из обмена.
@@ -349,6 +376,45 @@ pub fn checkpoint(store: &Store, st: &State, path: &Path, key: &DataKey) -> Resu
     save_sealed(path, key, st)?;
     store.acknowledge_changes(|c| local_only(&c.ns, &c.key)
         || st.versions.get(&id_of(&c.ns, &c.key)).is_some_and(|(ts, dev)| *ts == c.ts && *dev == st.device))
+}
+
+/// Новое пустое хранилище не имеет ни старых пакетов, ни файлов. Сохраняем
+/// идентификатор, резерв номеров и причинную историю, в том числе для удалений.
+pub(crate) fn prepare_empty_target(store: &Store, st: &mut State) -> Result<(), String> {
+    absorb(store, st)?;
+    if st.branches.values().any(|heads| heads.iter().any(|op| !op.same_value(&heads[0]))) {
+        return Err("Сначала разрешите конфликты записей, чтобы перенести все изменения.".into());
+    }
+    let now = now_ms();
+    for id in st.versions.keys().cloned().collect::<Vec<_>>() {
+        let (ns, key) = split_id(&id);
+        if local_only(ns, key) { continue; }
+        let rev = st.revision(&id).expect("известная версия");
+        // Все операции сегмента принадлежат отправителю. Перенос чужой версии
+        // создаёт локальную ревизию, включающую исходную в свой контекст.
+        let ts = if rev.dev == st.device && !st.branches.contains_key(&id) { rev.ts } else {
+            let clock = rev.clock();
+            let ts = now.max(clock.values().copied().max().unwrap_or(0).saturating_add(1));
+            st.contexts.insert(id.clone(), clock);
+            st.versions.insert(id.clone(), (ts, st.device.clone()));
+            st.branches.remove(&id);
+            ts
+        };
+        st.dirty.insert(id, ts);
+    }
+    st.bootstrapped = false;
+    st.blobs.clear();
+    st.seen.clear();
+    st.applied_ahead.clear();
+    st.confirmed.clear();
+    st.peers.clear();
+    st.snapshot_days.clear();
+    st.last_sync = None;
+    st.last_sent = None;
+    st.last_received = None;
+    st.last_downloaded = None;
+    st.attach(store);
+    Ok(())
 }
 
 /// Первое устройство: всё, что уже есть в хабе, — в журнал.
@@ -411,13 +477,22 @@ pub fn exchange(
         send_error = push(store, r, st, report, false, &mut progress).err();
     }
     progress(ExchangeStep::Receiving, st, report)?;
-    let received = pull(store, r, st, report, &mut progress);
-    if report.received > 0 { st.last_downloaded = Some(Transfer { at: now_ms(), count: report.received }); }
-    if report.applied > 0 { st.last_received = Some(Transfer { at: now_ms(), count: report.applied }); }
+    let mut received = pull(store, r, st, report, &mut progress);
     if send_error.is_none() && !st.dirty.is_empty() {
         progress(ExchangeStep::Sending, st, report)?;
         send_error = push(store, r, st, report, true, &mut progress).err();
     }
+    // Входящий пакет мог ждать отправки местного вложения для того же ключа.
+    // Делаем не более одного повтора. Не отмечаем неполный обмен успешным.
+    if received.is_ok() && send_error.is_none() && !report.deferred.is_empty() {
+        progress(ExchangeStep::Receiving, st, report)?;
+        received = pull(store, r, st, report, &mut progress);
+        if received.is_ok() && report.journals_found != Some(report.journals_applied) {
+            received = Err(SyncError::msg("Часть записей ещё изменяется. Хаб повторит обмен."));
+        }
+    }
+    if report.received > 0 { st.last_downloaded = Some(Transfer { at: now_ms(), count: report.received }); }
+    if report.applied > 0 { st.last_received = Some(Transfer { at: now_ms(), count: report.applied }); }
     if report.pushed > 0 { st.last_sent = Some(Transfer { at: now_ms(), count: report.pushed }); }
     received?;
     if let Some(error) = send_error {
@@ -441,7 +516,7 @@ pub struct SyncError {
 impl SyncError {
     pub fn from_output(o: &crate::rclone::Output) -> Self {
         let s = o.stderr.to_ascii_lowercase();
-        if s.contains("safety abort") || s.contains("too many deletes") {
+        if s.contains("safety abort") || s.contains("too many deletes") || s.contains("--max-delete threshold reached") {
             return Self { kind: "safety-abort".into(), message: "Стоп-кран остановил массовое удаление. Проверьте файлы перед продолжением.".into(), code: "safety-abort".into() };
         }
         if s.contains("--resync") {
@@ -513,15 +588,17 @@ pub(crate) fn pull(
     let o = r.run(&args, None);
     if !o.ok && !o.not_found() { return Err(SyncError::from_output(&o)); }
     let listing = String::from_utf8_lossy(&o.stdout);
+    let retry = std::mem::take(&mut rep.deferred);
     let mut listed = BTreeMap::<&str, BTreeSet<u64>>::new();
     let mut segments: Vec<_> = listing.lines().filter_map(|line| {
         let (size, path) = line.split_once(';')?;
         let (dir, file) = path.split_once('/')?;
         let dev = dir.strip_prefix("changes-")?;
         let seq = file.strip_suffix(".json")?.parse().ok()?;
-        if dev == st.device || seq <= st.seen.get(dev).copied().unwrap_or(0) || !crate::store::valid_ns(dev) {
+        if dev == st.device || seq == 0 || !crate::store::valid_ns(dev) || st.confirmed_range(dev, seq, seq) {
             return None;
         }
+        if !retry.is_empty() && !retry.get(dev).is_some_and(|seqs| seqs.contains(&seq)) { return None; }
         if !listed.entry(dev).or_default().insert(seq)
             || st.applied_ahead.get(dev).is_some_and(|applied| applied.contains(&seq)) {
             return None;
@@ -539,7 +616,7 @@ pub(crate) fn pull(
     }).collect();
     ordered.sort_unstable_by_key(|(rank, entry)| (*rank, entry.dev));
     let segments: Vec<_> = ordered.into_iter().map(|(_, entry)| entry).collect();
-    rep.journals_found = Some(segments.len());
+    if retry.is_empty() { rep.journals_found = Some(segments.len()); }
     progress(ExchangeStep::Downloading, st, rep)?;
     let mut first_error = None;
     let mut remaining = segments.as_slice();
@@ -558,9 +635,11 @@ pub(crate) fn pull(
             let PendingSegment { dev, seq, .. } = *entry;
             match prefetched.remove(&(dev, seq)).map_or_else(|| entry.read(r), Ok) {
                 Ok(seg) => {
-                    rep.journals_downloaded += 1;
-                    rep.files_received += seg.ops.iter().filter(|op| op.blob.is_some()).count();
-                    rep.received += seg.ops.len();
+                    if retry.is_empty() {
+                        rep.journals_downloaded += 1;
+                        rep.files_received += seg.ops.iter().filter(|op| op.blob.is_some()).count();
+                        rep.received += seg.ops.len();
+                    }
                     complete.insert((dev, seq), true);
                     let peer = st.peers.entry(dev.into()).or_default();
                     if seq > peer.received_seq {
@@ -582,7 +661,10 @@ pub(crate) fn pull(
             }
             match apply(store, r, st, op, rep) {
                 Ok(true) => {}
-                Ok(false) => { complete.insert(journal, false); }
+                Ok(false) => {
+                    complete.insert(journal, false);
+                    rep.deferred.entry(journal.0.into()).or_default().insert(journal.1);
+                }
                 Err(error) => {
                     complete.insert(journal, false);
                     first_error.get_or_insert(error);
@@ -598,12 +680,10 @@ pub(crate) fn pull(
         }
         // Продвигаем курсор только через проверенные журналы. Успехи после пропуска сохраняются отдельно.
         for (dev, numbers) in &mut listed {
-            let Some(applied) = st.applied_ahead.get_mut(*dev) else { continue };
             while let Some(seq) = numbers.first().copied() {
-                if !applied.remove(&seq) { break; }
+                if !st.applied_ahead.get_mut(*dev).is_some_and(|applied| applied.remove(&seq)) { break; }
                 numbers.pop_first();
-                st.seen.insert((*dev).into(), seq);
-                st.peers.entry((*dev).into()).or_default().applied_seq = seq;
+                st.confirm(dev, seq);
             }
         }
         st.applied_ahead.retain(|_, seqs| !seqs.is_empty());
@@ -673,6 +753,7 @@ fn apply(store: &Store, r: &Rclone, st: &mut State, op: Op, rep: &mut Report) ->
     let key = op.key.clone();
     let can_apply = || !st.dirty.contains_key(&id) && store.pending_at(&ns, &key).is_none();
     let lock = store.mutation_guard();
+    store.recover_if_needed().map_err(SyncError::msg)?;
     if !can_apply() { return Ok(false); }
     let current = st.revision(&id);
     let incoming = op.revision();
@@ -704,6 +785,7 @@ fn apply(store: &Store, r: &Rclone, st: &mut State, op: Op, rep: &mut Report) ->
             drop(lock.take());
             let bytes = read_remote_blob(r, sha)?;
             lock = Some(store.mutation_guard());
+            store.recover_if_needed().map_err(SyncError::msg)?;
             if !can_apply() { return Ok(false); }
             Some(bytes)
         } else { None }
@@ -758,6 +840,7 @@ fn push(
         let (ns, key) = split_id(&id);
         let entry = (|| {
             let _g = store.mutation_guard();
+            store.recover_if_needed()?;
             if store.pending_at(ns, key).is_some_and(|pending| pending != ts) { return Ok(None); }
             let stat = store.stat(ns, key)?;
             if stat.is_some_and(|stat| stat.kind != "json") != blobs { return Ok(None); }
@@ -930,9 +1013,10 @@ pub struct Preview {
     pub upload: Vec<String>,
     /// есть только на Drive — придут сюда
     pub download: Vec<String>,
-    /// есть в обоих местах и различаются — останется более новая
+    /// Есть в обоих местах с разным содержимым. Автозамена запрещена.
     pub differ: Vec<String>,
     pub same: usize,
+    pub backup: bool,
 }
 
 /// Пробный прогон: что сделает первая синхронизация. Ничего не меняет.
@@ -943,7 +1027,7 @@ pub fn folder_preview(r: &Rclone, def: &FolderDef, path: &Path) -> Result<Previe
         return Err(SyncError::from_output(&mk));
     }
     let local = path.to_string_lossy().to_string();
-    let mut args: Vec<String> = vec!["check".into(), local, remote, "--size-only".into(), "--combined".into(), "-".into()];
+    let mut args: Vec<String> = vec!["check".into(), local, remote, "--download".into(), "--combined".into(), "-".into()];
     args.extend(filter_args(def));
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
     let o = r.run(&argv, None);
@@ -952,16 +1036,19 @@ pub fn folder_preview(r: &Rclone, def: &FolderDef, path: &Path) -> Result<Previe
         return Err(SyncError::from_output(&o));
     }
     // rclone check --combined (проверено на 1.76): «+» — только здесь, «-» — только на Drive, «*» — различаются, «=» — одинаковые
-    let mut p = Preview::default();
+    let mut p = Preview { backup: def.mode == "backup", ..Default::default() };
     for line in o.text().lines() {
-        let Some((mark, name)) = line.split_once(' ') else { continue };
+        let (mark, name) = line.split_once(' ').ok_or_else(|| SyncError::msg("Не удалось разобрать результат сверки файлов"))?;
         match mark {
             "+" => p.upload.push(name.into()),
             "-" => p.download.push(name.into()),
             "*" => p.differ.push(name.into()),
             "=" => p.same += 1,
-            _ => {}
+            _ => return Err(SyncError::msg(format!("Не удалось проверить файл «{name}». Повторите сверку."))),
         }
+    }
+    if !o.ok && p.differ.is_empty() && p.upload.is_empty() && p.download.is_empty() {
+        return Err(SyncError::from_output(&o));
     }
     Ok(p)
 }
@@ -978,12 +1065,34 @@ pub fn folder_sync(r: &Rclone, def: &FolderDef, path: &Path, workdir: &Path, res
     if !path.is_dir() {
         return Err(SyncError::msg(format!("папки нет: {}", path.display())));
     }
+    if resync {
+        // Между пробным прогоном и подтверждением файлы могли измениться.
+        // Та же защита действует при восстановлении и прямом вызове команды.
+        let preview = folder_preview(r, def, path)?;
+        if !preview.differ.is_empty() || (preview.backup && !preview.download.is_empty()) {
+            return Err(SyncError {
+                kind: "needs-resync".into(), code: "folder-differences".into(),
+                message: "Обнаружены разные версии или файлы только в резервной копии. Проверьте пробный прогон. Файлы оставлены на месте.".into(),
+            });
+        }
+    }
     fs::create_dir_all(workdir).map_err(|e| SyncError::msg(e.to_string()))?;
     let remote = remote_of(def);
     let local = path.to_string_lossy().to_string();
     let wd = workdir.to_string_lossy().to_string();
     let mut args: Vec<String> = if def.mode == "backup" {
-        vec!["sync".into(), local, remote, "--max-delete".into(), "50%".into()]
+        let mut a = vec!["sync".to_string(), local, remote.clone()];
+        if !force {
+            // В отличие от bisync, sync принимает количество, а не процент.
+            let mut size = vec!["size".to_string(), remote, "--json".into()];
+            size.extend(filter_args(def));
+            let out = r.run(&size.iter().map(String::as_str).collect::<Vec<_>>(), None);
+            if !out.ok { return Err(SyncError::from_output(&out)); }
+            let count = serde_json::from_slice::<Value>(&out.stdout).ok()
+                .and_then(|v| v["count"].as_u64()).ok_or_else(|| SyncError::msg("Не удалось проверить число файлов на Drive"))?;
+            a.extend(["--max-delete".into(), (count / 2).to_string()]);
+        }
+        a
     } else {
         let mk = r.run(&["mkdir", &remote], None);
         if !mk.ok {
@@ -1006,9 +1115,6 @@ pub fn folder_sync(r: &Rclone, def: &FolderDef, path: &Path, workdir: &Path, res
         }
         a
     };
-    if def.mode == "backup" && force {
-        args.retain(|x| x != "--max-delete" && x != "50%");
-    }
     args.extend(filter_args(def));
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
     let o = r.run(&argv, None);
@@ -1142,6 +1248,96 @@ mod tests {
         std::env::var("HUB_RCLONE").ok()?;
         let t = Target { kind: "local".into(), path: drive.to_string_lossy().to_string(), ..Default::default() };
         Some(Rclone::with_crypt(&t, key).unwrap())
+    }
+
+    #[test]
+    fn late_segment_survives_restart_and_old_cursors_are_rechecked() {
+        let drive = tempfile::tempdir().unwrap();
+        let key = DataKey::random();
+        let Some(r) = rc(drive.path(), &key) else { return };
+        let mut pc = dev("pc", &key);
+        let mut phone = dev("phone", &key);
+        for id in ["first", "second"] {
+            pc.store.set_json("calendar", id, &json!(id)).unwrap();
+            sync_hub(&pc.store, &r, &mut pc.st).unwrap();
+        }
+        let src = crypt("hub/changes-pc/00000001.json");
+        let hold = crypt("hold");
+        assert!(r.run(&["moveto", &src, &hold], None).ok);
+        assert_eq!(sync_hub(&phone.store, &r, &mut phone.st).unwrap().applied, 1);
+        assert_eq!(phone.st.seen["pc"], 2);
+        assert_eq!(sync_hub(&phone.store, &r, &mut phone.st).unwrap().journals_found, Some(0));
+        let path = phone._dir.path().join("state.json");
+        checkpoint(&phone.store, &phone.st, &path, &key).unwrap();
+        phone.st = load_sealed(&path, &key).unwrap();
+        phone.st.attach(&phone.store);
+        let mut previous = serde_json::to_value(&phone.st).unwrap();
+        previous.as_object_mut().unwrap().remove("confirmed");
+        assert!(r.run(&["moveto", &hold, &src], None).ok);
+        let received = sync_hub(&phone.store, &r, &mut phone.st).unwrap();
+        assert_eq!(received.journals_found, Some(1));
+        assert_eq!(received.applied, 1);
+        assert_eq!(phone.st.seen["pc"], 2);
+        assert_eq!(phone.st.confirmed["pc"], BTreeMap::from([(1, 2)]));
+        assert_eq!(phone.store.get_json("calendar", "first").unwrap(), Some(json!("first")));
+        let mut old = dev("old", &key);
+        old.st = serde_json::from_value(previous).unwrap();
+        old.store.set_json_quiet("calendar", "second", &json!("second")).unwrap();
+        old.st.attach(&old.store);
+        assert_eq!(sync_hub(&old.store, &r, &mut old.st).unwrap().applied, 1);
+        assert_eq!(sync_hub(&old.store, &r, &mut old.st).unwrap().journals_found, Some(0));
+    }
+
+    #[test]
+    fn concurrent_blobs_are_resolved_before_success_is_reported() {
+        let drive = tempfile::tempdir().unwrap();
+        let key = DataKey::random();
+        let Some(r) = rc(drive.path(), &key) else { return };
+        let mut pc = dev("pc", &key);
+        let mut phone = dev("phone", &key);
+        pc.store.set_blob("books", "cover", "text/plain", b"first").unwrap();
+        phone.store.set_blob("books", "cover", "text/plain", b"second").unwrap();
+        sync_hub(&pc.store, &r, &mut pc.st).unwrap();
+        let report = sync_hub(&phone.store, &r, &mut phone.st).unwrap();
+        assert_eq!(report.conflicts, 1);
+        assert_eq!(report.journals_found, Some(1));
+        assert_eq!(report.journals_downloaded, 1);
+        assert_eq!(report.journals_applied, 1);
+        assert_eq!(sync_hub(&phone.store, &r, &mut phone.st).unwrap().journals_found, Some(0));
+    }
+
+    #[test]
+    fn switching_to_empty_target_resends_files_and_received_records() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let key = DataKey::random();
+        let Some(first) = rc(a.path(), &key) else { return };
+        let second = rc(b.path(), &key).unwrap();
+        let mut pc = dev("pc", &key);
+        let mut phone = dev("phone", &key);
+        pc.store.set_json("calendar", "old", &json!("original")).unwrap();
+        pc.store.set_blob("books", "file", "text/plain", b"file").unwrap();
+        pc.store.set_json("hub", "settings-local", &json!("private")).unwrap();
+        bootstrap(&pc.store, &mut pc.st).unwrap();
+        sync_hub(&pc.store, &first, &mut pc.st).unwrap();
+        phone.store.set_json("knowledge", "notes/1", &json!("remote")).unwrap();
+        sync_hub(&phone.store, &first, &mut phone.st).unwrap();
+        sync_hub(&pc.store, &first, &mut pc.st).unwrap();
+        assert!(!pc.st.blobs.is_empty());
+        assert!(pc.st.dirty.is_empty());
+        prepare_empty_target(&pc.store, &mut pc.st).unwrap();
+        assert!(!pc.st.bootstrapped);
+        assert!(pc.st.blobs.is_empty());
+        assert!(pc.st.peers.is_empty());
+        bootstrap(&pc.store, &mut pc.st).unwrap();
+        assert_eq!(sync_hub(&pc.store, &second, &mut pc.st).unwrap().pushed, 3);
+        assert_eq!(sync_hub(&pc.store, &second, &mut pc.st).unwrap().pushed, 0);
+        let mut other = dev("tablet", &key);
+        sync_hub(&other.store, &second, &mut other.st).unwrap();
+        assert_eq!(other.store.get_json("calendar", "old").unwrap(), Some(json!("original")));
+        assert_eq!(other.store.get_blob("books", "file").unwrap().unwrap(), b"file");
+        assert_eq!(other.store.get_json("knowledge", "notes/1").unwrap(), Some(json!("remote")));
+        assert!(other.store.get_json("hub", "settings-local").unwrap().is_none());
     }
 
     #[test]
@@ -1504,6 +1700,7 @@ mod tests {
         sync_hub(&pc.store, &r, &mut pc.st).unwrap();
         sync_hub(&phone.store, &r, &mut phone.st).unwrap();
         phone.st.seen.clear(); // Повторное чтение прежних операций после выбора.
+        phone.st.confirmed.clear();
         sync_hub(&phone.store, &r, &mut phone.st).unwrap();
         for device in [&pc, &phone] {
             assert_eq!(device.store.get_json(ns, same).unwrap(), Some(Value::Null));
@@ -1582,6 +1779,45 @@ mod tests {
         assert_eq!(sync_hub(&receiver.store, &rclone, &mut receiver.st).unwrap().applied, 1);
         assert_eq!(receiver.st.last_received.unwrap().count, 1);
         assert_eq!(receiver.store.get_json("hub", "inbox/retained").unwrap(), Some(json!({"text": "до перезапуска"})));
+    }
+
+    #[test]
+    fn preview_checks_content_and_resync_never_overwrites_different_files() {
+        let drive = tempfile::tempdir().unwrap();
+        let key = DataKey::random();
+        let Some(r) = rc(drive.path(), &key) else { return };
+        let local = tempfile::tempdir().unwrap();
+        let wd = tempfile::tempdir().unwrap();
+        let file = local.path().join("notes.md");
+        let def = FolderDef { id: "docs".into(), name: "docs".into(), mode: "two-way".into(), exclude: vec![] };
+        fs::write(&file, b"old").unwrap();
+        let modified = fs::metadata(&file).unwrap().modified().unwrap();
+        folder_sync(&r, &def, local.path(), wd.path(), true, false).unwrap();
+        assert_eq!(folder_preview(&r, &def, local.path()).unwrap().same, 1);
+        fs::write(&file, b"new").unwrap();
+        fs::File::options().write(true).open(&file).unwrap().set_modified(modified).unwrap();
+        let preview = folder_preview(&r, &def, local.path()).unwrap();
+        assert_eq!(preview.same, 0);
+        assert_eq!(preview.differ, ["notes.md"]);
+        assert_eq!(folder_sync(&r, &def, local.path(), wd.path(), true, false).unwrap_err().kind, "needs-resync");
+        assert_eq!(fs::read(&file).unwrap(), b"new");
+        assert_eq!(r.run(&["cat", &crypt("folders/docs/notes.md")], None).stdout, b"old");
+    }
+
+    #[test]
+    fn backup_uses_file_count_for_delete_limit() {
+        let drive = tempfile::tempdir().unwrap();
+        let key = DataKey::random();
+        let Some(r) = rc(drive.path(), &key) else { return };
+        let local = tempfile::tempdir().unwrap();
+        let wd = tempfile::tempdir().unwrap();
+        let def = FolderDef { id: "backup".into(), name: "copy".into(), mode: "backup".into(), exclude: vec![] };
+        fs::write(local.path().join("doc.md"), b"keep").unwrap();
+        folder_sync(&r, &def, local.path(), wd.path(), true, false).unwrap();
+        fs::remove_file(local.path().join("doc.md")).unwrap();
+        assert!(folder_sync(&r, &def, local.path(), wd.path(), true, false).is_err());
+        assert_eq!(folder_sync(&r, &def, local.path(), wd.path(), false, false).unwrap_err().kind, "safety-abort");
+        assert_eq!(r.run(&["cat", &crypt("folders/backup/doc.md")], None).stdout, b"keep");
     }
 
     #[test]

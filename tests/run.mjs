@@ -548,7 +548,7 @@ await test("Сегодня и Статистика: актуальный Хро�
         ["previous", "Вчерашнее занятие", "2026-12-09T11:00:00+03:00", "2026-12-09T17:00:00+03:00"],
       ]) await core.set("chronos", "records/r-" + id, { id, name, startedAt: +new Date(start), endedAt: end && +new Date(end), timer: true });
       await core.set("hub", "cards/chronos", { main: "Старая карточка Хроноса" });
-      const moved = state.add("Старая запись с другого устройства");
+      const moved = await state.add("Старая запись с другого устройства");
       await state.saveItem(moved);
       const key = "inbox-metrics/move/from-phone";
       await core.set("hub", key, { itemId: moved.id, movedAt: new Date().toISOString() });
@@ -1885,9 +1885,9 @@ await test("Статистика: дела, Корзина, автоматиче
       await host.refreshData("repetition", ["localstorage/tb-log", "localstorage/tb-meta", "localstorage/tb-plan"]);
       await core.set("nine-lists", "records/list-note", { id: "list-note", list: "notes", text: "Запись из списков", created: "2026-12-01T22:30:00Z" });
       await core.set("knowledge", "notes/knowledge-note", { id: "knowledge-note", title: "Заметка в базе", body: "", createdAt: Date.parse("2026-12-01T22:00:00Z") });
-      const note = state.add("Текст заметки");
-      const trash = state.add("Текст для мусора");
-      const cancelled = state.add("Текст отменённого переноса");
+      const note = await state.add("Текст заметки");
+      const trash = await state.add("Текст для мусора");
+      const cancelled = await state.add("Текст отменённого переноса");
       const target = { appId: "knowledge", type: "notes", name: "Заметки", label: "Заметка" };
       await state.setTrashed(trash.id, true);
       await state.setTrashed(trash.id, false);
@@ -2366,7 +2366,7 @@ await test("База знаний загружается по запросу и 
     const delivery = await box.evaluate(async () => {
       const { state, host } = window.__hubShell;
       const target = host.targets().find(target => target.appId === "knowledge");
-      return host.transfer(state.add("Заметка из Корзины"), target);
+      return host.transfer(await state.add("Заметка из Корзины"), target);
     });
     await card.getByText("Заметок: 3", { exact: true }).waitFor();
     eq(appRequests, 0, "доставка не открывает Базу знаний");
@@ -2403,8 +2403,8 @@ await test("Частичное обновление оболочки приме�
     await box.locator("#screen-today:not([hidden])").waitFor();
     const result = await box.evaluate(async () => {
       const { core, state } = window.__hubShell;
-      const kept = state.add("Остаётся на устройстве");
-      const removed = state.add("Удалено на другом устройстве");
+      const kept = await state.add("Остаётся на устройстве");
+      const removed = await state.add("Удалено на другом устройстве");
       await state.saveItem(kept);
       await state.saveItem(removed);
       await core.remove("hub", `inbox/${removed.id}`);
@@ -2808,7 +2808,7 @@ await test("Хранилища и папки по умолчанию, перен
     const undone = await box.evaluate(async () => {
       const { core, state, host } = window.__hubShell;
       const raw = "  ## Многострочная заметка с длинным заголовком для списка, который целиком остаётся в тексте\n\nПродолжение с [[ссылкой]].";
-      const item = state.add(raw);
+      const item = await state.add(raw);
       const delivery = await state.deliver(item, { appId: "knowledge", type: "notes", name: "База знаний" }, 0);
       await host.flushDeliveries("knowledge");
       const notes = () => core.dump("knowledge", "notes").then(dump => Object.values(dump.json));
@@ -2907,7 +2907,7 @@ await test("9 списков: направления разбора, кален�
     await unlock();
     const addThought = (text, attachment) => phone.evaluate(async ({ text, attachment }) => {
       const { state, go } = window.__hubShell;
-      const item = attachment ? await state.addWithFiles(text, {}, [new File(["тест"], attachment, { type: "text/plain", lastModified: 1 })]) : state.add(text);
+      const item = attachment ? await state.addWithFiles(text, {}, [new File(["тест"], attachment, { type: "text/plain", lastModified: 1 })]) : await state.add(text);
       go("triage");
       return item;
     }, { text, attachment });

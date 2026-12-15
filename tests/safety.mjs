@@ -48,4 +48,79 @@ try {
   await page.getByText("Не удалось открыть Хаб").waitFor();
   assert.equal(await page.locator("[data-choose]").count(),0);
   console.log("Профиль, QR, отказ камеры и обезличивание проверены");
+
+  const hub = await browser.newPage({ viewport: { width: 1366, height: 800 } });
+  hub.setDefaultTimeout(12000);
+  await hub.addInitScript(() => { if (window === window.top) localStorage.setItem("hubdev-keys", "abc-test"); });
+  await hub.goto("http://localhost:6359");
+  async function unlock() {
+    await hub.getByText("Нажмите любую клавишу").waitFor();
+    await hub.keyboard.press("Space");
+    await hub.fill(".hub-lock__form input", "abc-test");
+    await hub.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("knowledge"));
+  }
+  await unlock();
+  await hub.evaluate(() => {
+    const {core} = window.__hubShell;
+    const set = core.set.bind(core);
+    let failures = 2;
+    core.set = async (ns, key, ...args) => {
+      if (ns === "hub" && key.startsWith("inbox/") && failures-- > 0) throw new Error("Нет места");
+      return set(ns, key, ...args);
+    };
+  });
+  const capture = hub.locator("#capture-main .hub-capture__input");
+  await capture.fill("Оставить текст");
+  await capture.press("Enter");
+  await hub.locator("#capture-main .hub-capture__note").filter({hasText: "Нет места"}).waitFor();
+  assert.equal(await capture.inputValue(), "Оставить текст");
+  assert.equal(await hub.evaluate(() => window.__hubShell.state.items.length), 0);
+  await hub.keyboard.press("Control+k");
+  const command = hub.locator("#cmd-q");
+  await command.fill("Вторая мысль");
+  await command.press("Control+Enter");
+  await hub.locator("dialog.hub-command [role=alert]").filter({hasText:"Нет места"}).waitFor();
+  assert.equal(await command.inputValue(), "Вторая мысль");
+  assert.equal(await hub.evaluate(() => window.__hubShell.state.items.length), 0);
+  await command.press("Control+Enter");
+  await command.waitFor({state:"detached"});
+  await capture.press("Enter");
+  await hub.waitForFunction(() => window.__hubShell.state.items.length === 2);
+  assert.equal(await capture.inputValue(), "");
+
+  await hub.evaluate(() => window.__hubShell.openApp("knowledge"));
+  const app = hub.frameLocator('iframe[data-app="knowledge"]');
+  await hub.waitForFunction(() => window.__hubShell.host.frames.get("knowledge")?.watching);
+  if (!await app.locator("#file-panel").isVisible()) await app.getByRole("button", {name:"Файлы",exact:true}).click();
+  await app.locator("#new-note").click();
+  const title = app.getByRole("textbox", {name:"Название заметки"});
+  const body = app.getByRole("textbox", {name:"Текст заметки"});
+  await title.fill("Контроль");
+  await title.press("Enter");
+  await body.fill("Начало");
+  await app.getByText("Сохранено", {exact:true}).waitFor();
+  // Задерживаем запись, вводим ещё текст и запираем до срабатывания таймера.
+  await hub.evaluate(() => {
+    const {core} = window.__hubShell;
+    const set = core.set.bind(core);
+    core.set = async (ns, key, ...args) => {
+      if (ns === "knowledge" && key.startsWith("notes/") && !window.releaseNote) {
+        await new Promise(resolve => { window.releaseNote = resolve; });
+      }
+      return set(ns, key, ...args);
+    };
+  });
+  await body.fill("Изменение");
+  await hub.waitForFunction(() => !!window.releaseNote);
+  await body.fill("Последняя правка");
+  await title.fill("Новое название");
+  await hub.evaluate(() => { void window.__hubShell.lockNow(); window.releaseNote(); });
+  await hub.waitForFunction(() => !window.__hubShell.unlocked);
+  await unlock();
+  const records = await hub.evaluate(async () => {
+    const {core,state} = window.__hubShell;
+    return {notes:Object.values((await core.dump("knowledge","notes")).json).map(v => [v.title,v.body]), items:state.items.length};
+  });
+  assert.deepEqual(records, {notes:[["Новое название","Последняя правка"]], items:2});
+  console.log("Проверены повторная запись в Корзину и черновик при блокировке");
 } finally { await browser?.close();server.kill(); }

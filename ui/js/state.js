@@ -210,15 +210,20 @@ export class HubState extends EventTarget {
     return t.length ? Math.min(...t) : null;
   }
   add(text, options) {
-    const item = makeItem(text, options);
-    if (!item.text) return null;
-    this.items.push(item);
-    this.saveItem(item);
-    this.changed("inbox");
-    return item;
+    return this.addWithFiles(text, options, []);
   }
 
-  async addWithFiles(text, options, files, checkActive = () => {}) {
+  pendingCaptures = new Set();
+
+  addWithFiles(text, options, files, checkActive = () => {}) {
+    const job = this.saveCapture(text, options, files, checkActive);
+    this.pendingCaptures.add(job);
+    const done = () => this.pendingCaptures.delete(job);
+    job.then(done, done);
+    return job;
+  }
+
+  async saveCapture(text, options, files, checkActive) {
     const item = makeItem(text, options);
     if (!item.text && !files.length) return null;
     const written = [];
