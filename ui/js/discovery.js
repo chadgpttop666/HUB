@@ -13,54 +13,94 @@ function dateOf(d){
   const t=new Date(d);
   return Number.isFinite(+t)?new Date(+t-t.getTimezoneOffset()*60000).toISOString().slice(0,10):"";
 }
+const sources = {
+  knowledge: ["notes", "folders", "trash", "vaults"], books: ["books", "reviews"],
+  calendar: ["events"], chronos: ["records"], "nine-lists": ["records"],
+  statistics: ["dashboards", "dashboard-cards"], repetition: ["localstorage"],
+  hub: ["day/review", "day/goal", "connections", "conflicts"],
+};
+
+export function affectsSearch(ns, keys) {
+  if (!Object.hasOwn(sources, ns)) return false;
+  return !keys?.length || keys.some(key => {
+    if (ns === "repetition") return key === "localstorage/tb-records" || key.startsWith("localstorage/tb-record%2Fr-");
+    if (ns === "hub" && /^(inbox|deliveries)(\/|$)/.test(key)) return true;
+    return sources[ns].some(prefix => key === prefix || key.startsWith(prefix + "/"));
+  });
+}
+
+function yieldToUI() {
+  return globalThis.scheduler?.yield?.() ?? new Promise(resolve => void setTimeout(resolve, 0));
+}
+
 export async function collect(enabled,active,items=[]){
-  const all=new Map();
-  const sources=[["knowledge","notes"],["knowledge","folders"],["knowledge","trash"],["knowledge","vaults"],["books","books"],["books","reviews"],["calendar","events"],["chronos","records"],["nine-lists","records"],["statistics","dashboards"],["statistics","dashboard-cards"],["hub","day/review"],["hub","day/goal"],["hub","connections"],["hub","conflicts"]];
-  const data={};
-  await Promise.all(sources.map(async ([ns,p])=>{
-    if(ns!=="hub"&&!enabled(ns))return;
-    const {json}=await core.dump(ns,p);
-    Object.assign(data[ns]??={},json);
+  const all = new Map(), data = {};
+  let versions = {};
+  await Promise.all(Object.entries(sources).map(async ([ns, prefixes]) => {
+    if (ns !== "hub" && !enabled(ns)) return;
+    const records = data[ns] = Object.create(null);
+    await Promise.all(prefixes.map(async prefix => {
+      const editable = ns === "hub" && prefix === "connections";
+      const { json, basis } = await core.dump(ns, prefix, !editable);
+      if (!active()) return;
+      if (editable) versions = basis || {};
+      Object.assign(records, json);
+    }));
   }));
-  if(!active())return all;
+  if (!active()) return all;
   const conflicts=new Set(Object.entries(data.hub||{}).filter(([k])=>k.startsWith("conflicts/")).map(([,v])=>ref(v?.ns,v?.key)));
   function add(ns,id,v,title,text,origin,ex={}){
-    if(!id||!visible(v)||!asText(title).trim()||conflicts.has(ref(ns==="day"?"hub":ns,origin)))return;
-    const key=ref(ns,id), props=data.hub?.["connections/"+key];
+    const owner = ns === "day" || ns === "inbox" ? "hub" : ns;
+    if (!id || !visible(v) || !asText(title).trim() || conflicts.has(ref(owner, origin))) return;
+    const key = ref(ns, id), linkKey = "connections/" + key;
+    const linkConflict = conflicts.has(ref("hub", linkKey));
+    const props = linkConflict ? undefined : data.hub[linkKey];
     const tags=[...(Array.isArray(v.tags)?v.tags:[]),...(Array.isArray(v.topics)?v.topics:[]),...(Array.isArray(props?.tags)?props.tags:[])].filter(x=>typeof x==="string");
-    const links=new Set(Array.isArray(props?.links)?props.links:[]);
-    if(v.sourceBookId||v.bookId)links.add(ref("books",v.sourceBookId||v.bookId));
-    if(v.knowledgeNoteId)links.add(ref("knowledge",v.knowledgeNoteId));
+    let links = Array.isArray(props?.links) ? new Set(props.links) : null;
+    if(v.sourceBookId||v.bookId)(links ??= new Set()).add(ref("books",v.sourceBookId||v.bookId));
+    if(v.knowledgeNoteId)(links ??= new Set()).add(ref("knowledge",v.knowledgeNoteId));
     const date=dateOf(v.date||v.finished||v.startedAt||v.updatedAt||v.updated||v.created||v.createdAt||v.started);
-    all.set(key,{ns,id,key,title:title.trim().slice(0,180),date,tags,links,props,
+    all.set(key,{ns,id,key,title:title.trim().slice(0,180),date,tags,links,props,linkConflict,basis:versions[linkKey],
       text:norm([title,asText(text),asText(v.author),...tags].join(" ")),action:{open:actions[ns],id:ns==="chronos"&&"r-"+v.id===id?v.id:id,...ex}});
   }
-  for(const item of items)add("inbox",item.id,item,item.text,"","items/"+item.id);
-  for(const [ns,json] of Object.entries(data))for(const [path,v] of Object.entries(json)){
-    if(!visible(v))continue;
-    const [prefix,id,tail,sub]=path.split("/");
-    if(ns==="knowledge"){
-      if(prefix!=="notes"||!id||json["trash/"+id]||json["trash/"+v.vaultId])continue;
-      if(v.vaultId && v.vaultId!=="default" && !visible(json["vaults/"+v.vaultId]))continue;
-      let folder=v.folderId;
-      const seen=new Set();
-      while(folder&&!seen.has(folder)&&visible(json["folders/"+folder])&&!json["trash/"+folder]){
-        seen.add(folder);folder=json["folders/"+folder].parent;
+  for (const item of items) add("inbox",item.id,item,item.text,"","inbox/"+item.id);
+  let scanned = 0;
+  for (const [ns, json] of Object.entries(data)) {
+    if (ns === "repetition") continue;
+    for (const path in json) {
+      if (++scanned % 1000 === 0) {
+        await yieldToUI();
+        if (!active()) return new Map();
       }
-      if(!folder)add(ns,id,v,v.title||"Без названия",v.body,path);
-    }else if(ns==="hub"){
-      if(prefix==="day"&&id==="goal"&&sub&&v.title)add("day",tail+"/"+sub,{...v,date:tail},v.title,"",path,{mode:"goals"});
-      if(path==="day/review/"+tail+"/reflection" && asText(v.text))add("day",tail,{...v,date:tail},v.text,"",path);
-    }else if(ns==="books"){
-      if(prefix!=="books"||tail)continue;
-      const review=json["reviews/"+id];
-      const body=visible(review)&&!conflicts.has("books/reviews/"+id)?[review.intro,review.body].join(" "):"";
-      add(ns,id,v,v.title,[v.note,v.description,body].join(" "),path);
-    }else if(ns==="statistics"&&tail)add(ns,id+"/"+tail,v,v.title,"",path,{panel:id,card:tail});
-    else if(!tail)add(ns,id,v,v.title||v.text||v.name,v.note||v.description||v.review,path);
+      const v = json[path];
+      if(!visible(v))continue;
+      const [prefix,id,tail,sub]=path.split("/");
+      if(ns==="knowledge"){
+        if (prefix !== "notes" || !id || json["trash/"+id] || json["trash/"+v.vaultId] ||
+            conflicts.has("knowledge/trash/"+id) || conflicts.has("knowledge/trash/"+v.vaultId)) continue;
+        if (v.vaultId && (conflicts.has("knowledge/vaults/"+v.vaultId) ||
+            ((v.vaultId !== "default" || json["vaults/default"]) && !visible(json["vaults/"+v.vaultId])))) continue;
+        let folder=v.folderId;
+        const seen=new Set();
+        while (folder && !seen.has(folder) && visible(json["folders/"+folder]) && !json["trash/"+folder] &&
+            !conflicts.has("knowledge/folders/"+folder) && !conflicts.has("knowledge/trash/"+folder)) {
+          seen.add(folder);folder=json["folders/"+folder].parent;
+        }
+        if(!folder)add(ns,id,v,v.title||"Без названия",v.body,path);
+      }else if(ns==="hub"){
+        if(prefix==="day"&&id==="goal"&&sub&&v.title)add("day",tail+"/"+sub,{...v,date:tail},v.title,"",path,{mode:"goals"});
+        if(path==="day/review/"+tail+"/reflection" && asText(v.text))add("day",tail,{...v,date:tail},v.text,"",path);
+      }else if(ns==="books"){
+        if(prefix!=="books"||tail)continue;
+        const review=json["reviews/"+id];
+        const body=visible(review)&&!conflicts.has("books/reviews/"+id)?[review.intro,review.body].join(" "):"";
+        add(ns,id,v,v.title,[v.note,v.description,body].join(" "),path);
+      }else if(ns==="statistics"&&tail)add(ns,id+"/"+tail,v,v.title,"",path,{panel:id,card:tail});
+      else if(!tail)add(ns,id,v,v.title||v.text||v.name,v.note||v.description||v.review,path);
+    }
   }
-  if(enabled("repetition")&&active()){
-    const {json}=await core.dump("repetition","localstorage");
+  if (data.repetition && active()) {
+    const json = data.repetition;
     function unpack(value){
       if(typeof value!=="string")return value;
       try{return JSON.parse(value);}catch{return null;}
@@ -69,23 +109,45 @@ export async function collect(enabled,active,items=[]){
     const byId=new Map();
     if(Array.isArray(legacy))legacy.forEach((v,i)=>{
       const id=String(v?.id||("legacy-"+i));
-      byId.set("localstorage/tb-record%2Fr-"+encodeURIComponent(encodeURIComponent(id)),{v,id,path:"localstorage/tb-records"});
+      const key = "localstorage/tb-record%2Fr-" + encodeURIComponent(encodeURIComponent(id));
+      if (!conflicts.has(ref("repetition", key))) byId.set(key, {v,id,path:"localstorage/tb-records"});
     });
     for(const [path,value] of Object.entries(json)){
       if(!path.startsWith("localstorage/tb-record%2Fr-"))continue;
       const item=unpack(value);
       byId.delete(path);
-      if(!item?.deleted&&item?.record?.id)byId.set(path,{v:item.record,id:item.record.id,path});
+      if (visible(item) && item.record?.id && path === "localstorage/tb-record%2Fr-" + encodeURIComponent(encodeURIComponent(item.record.id))) {
+        byId.set(path, { v: item.record, id: item.record.id, path });
+      }
     }
-    for(const {v,id,path} of byId.values())if(v)add("repetition",id,v,v.title,[v.body,v.text,v.description,...(Array.isArray(v.questions)?v.questions.flatMap(q=>[q?.q,q?.a]):[])].filter(Boolean).join(" "),path);
+    for (const {v,id,path} of byId.values()) {
+      if (++scanned % 1000 === 0) {
+        await yieldToUI();
+        if (!active()) return new Map();
+      }
+      if(v)add("repetition",id,v,v.title,[v.body,v.text,v.description,...(Array.isArray(v.questions)?v.questions.flatMap(q=>[q?.q,q?.a]):[])].filter(Boolean).join(" "),path);
+    }
   }
   if(!active())return new Map();
-  for(const r of all.values())for(const k of r.links)all.get(k)?.links.add(r.key);
+  for (const row of all.values()) {
+    if (!row.links) continue;
+    for (const target of row.links) {
+      const other = all.get(target);
+      if (other) (other.links ??= new Set()).add(row.key);
+    }
+  }
   return all;
 }
-export function find(all,q){
-  const terms=norm(q).trim().split(/\s+/);
-  return [...all.values()].filter(r=>terms.every(t=>t.startsWith("#")?r.tags.some(x=>norm(x).replace(/^#/,"")===t.slice(1)):t.startsWith("@")?r.date.startsWith(t.slice(1)):r.text.includes(t)));
+
+export function* find(all, q) {
+  const terms = norm(q).trim().split(/\s+/);
+  for (const row of all.values()) {
+    if (terms.every(term => {
+      if (term.startsWith("#")) return row.tags.some(x => norm(x).replace(/^#/, "") === term.slice(1));
+      if (term.startsWith("@")) return row.date.startsWith(term.slice(1));
+      return row.text.includes(term);
+    })) yield row;
+  }
 }
 export function visit(r,ctx){
   if(!ctx.active())return;
@@ -97,16 +159,17 @@ export function connections(row,all,ctx){
   dlg.className="hub-dialog";
   dlg.innerHTML='<form class="discovery-form"><h2 class="hub-dialog__title"></h2><label>Общие метки через запятую<input class="hub-input" maxlength="300" name="tags"></label><label>Связать с записью<input class="hub-input" name="lookup" autocomplete="off" placeholder="Поиск по названию"></label><div data-match></div><div data-linked></div><p role="status"></p><div class="hub-dialog__actions"><button type="button" class="hub-btn" data-cancel>Закрыть</button><button type="submit" class="hub-btn hub-btn--primary">Сохранить</button></div></form>';
   const form=dlg.querySelector("form"), {tags,lookup}=form.elements;
-  const links=new Set(row.props?.links||[]);
+  const links = new Set(Array.isArray(row.props?.links) ? row.props.links : []);
+  const incoming = [...(row.links || [])].filter(key => !links.has(key) || all.get(key)?.props?.links?.includes(row.key));
   dlg.querySelector("h2").textContent=row.title;
-  tags.value=(row.props?.tags||[]).join(", ");
+  tags.value = Array.isArray(row.props?.tags) ? row.props.tags.join(", ") : "";
   function draw(){
     const area=dlg.querySelector("[data-linked]"),matches=dlg.querySelector("[data-match]");
     area.replaceChildren();matches.replaceChildren();
     function button(container,text,fn){
       const b=document.createElement("button");b.type="button";b.className="hub-btn hub-btn--quiet";b.textContent=text;b.onclick=fn;container.append(b);
     }
-    const shown=new Set([...links,...[...all.values()].filter(x=>x.props?.links?.includes(row.key)||x.links.has(row.key)&&!row.props?.links?.includes(x.key)).map(x=>x.key)]);
+    const shown = new Set([...links, ...incoming]);
     for(const k of shown){
       const x=all.get(k), line=document.createElement("div");
       area.append(line);
@@ -114,20 +177,38 @@ export function connections(row,all,ctx){
       else line.textContent="Запись недоступна";
       if(links.has(k))button(line,"Убрать",()=>{links.delete(k);draw();});
     }
-    if(lookup.value.trim())for(const x of find(all,lookup.value).filter(x=>x.key!==row.key&&!shown.has(x.key)).slice(0,8))
-      button(matches,"+ "+labels[x.ns]+" · "+x.title,()=>{links.add(x.key);lookup.value="";draw();});
+    if (!lookup.value.trim()) return;
+    for (const x of find(all, lookup.value)) {
+      if (x.key === row.key || shown.has(x.key)) continue;
+      button(matches, "+ "+labels[x.ns]+" · "+x.title, () => { links.add(x.key); lookup.value=""; draw(); });
+      if (matches.childElementCount === 8) break;
+    }
   }
-  lookup.oninput=draw;draw();
-  form.onsubmit=async e=>{
-    e.preventDefault();
-    try{
-      const k="connections/"+row.key;
-      const current=await core.get("hub",k);
-      if(!ctx.active())return;
-      if(JSON.stringify(current??null)!==JSON.stringify(row.props??null))throw Error("Связи изменились. Откройте запись заново.");
-      await core.set("hub",k,{links:[...links],tags:[...new Set(tags.value.split(",").map(s=>s.trim().replace(/^#/,"")).filter(Boolean))]});
+  lookup.oninput = draw;
+  draw();
+  const submit = form.querySelector('[type="submit"]');
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (!ctx.active() || submit.disabled) return;
+    submit.disabled = true;
+    try {
+      const key = "connections/" + row.key;
+      const {json, basis} = await core.dumpKeys("hub", [key]);
+      if (!ctx.active() || !dlg.open) return;
+      const expected = row.basis || {}, current = basis?.[key] || {};
+      if (row.linkConflict || JSON.stringify(json[key] ?? null) !== JSON.stringify(row.props ?? null) ||
+          Object.keys(current).length !== Object.keys(expected).length ||
+          Object.keys(expected).some(id => expected[id] !== current[id])) {
+        throw Error("Связи изменились. Откройте запись заново.");
+      }
+      await core.set("hub", key, {
+        links: [...links],
+        tags: [...new Set(tags.value.split(",").map(s => s.trim().replace(/^#/, "")).filter(Boolean))],
+      }, expected);
       dlg.close();
-    }catch(error){dlg.querySelector("[role=status]").textContent=String(error);}
+    } catch (error) {
+      dlg.querySelector("[role=status]").textContent = error.message || String(error);
+    } finally { submit.disabled = false; }
   };
   dlg.querySelector("[data-cancel]").onclick=()=>dlg.close();
   dlg.onclose=()=>dlg.remove();document.body.append(dlg);dlg.showModal();

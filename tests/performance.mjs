@@ -54,6 +54,26 @@ try {
     await page.waitForSelector(home);
     sample("unlock",performance.now()-t);
   }
+  // В большой выдаче измеряем повторный ввод отдельно от построения списка.
+  await page.keyboard.press("Control+k");
+  await page.fill("#cmd-q", "Занятие");
+  await page.waitForSelector(baseline ? "#cmd-list [data-links]" : "#cmd-list [data-more]");
+  const command = await page.locator("#cmd-q").evaluate((input, count) => {
+    const times = [];
+    for (let i=0; i<20; i++) {
+      const t = performance.now();
+      input.value = i%2 ? "Занятие" : "Заняти";
+      input.dispatchEvent(new Event("input", {bubbles:true}));
+      times.push(performance.now()-t);
+    }
+    const list = document.querySelector("#cmd-list");
+    return {times, rows:list.querySelectorAll("[data-links]").length,
+      complete:list.textContent.includes("1–8 из "+count)};
+  }, n);
+  assert.equal(command.rows,8);
+  if (!baseline) assert(command.complete,"Командная строка должна учитывать все карточки");
+  results.command = command.times;
+  await page.keyboard.press("Escape");
   await page.evaluate(()=>window.__hubShell.openApp("repetition"));
   const rep = page.frameLocator('iframe[data-app="repetition"]');
   await rep.locator("#tab-rep").waitFor();

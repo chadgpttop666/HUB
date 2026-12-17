@@ -56,17 +56,24 @@ function search(ctx, raw, all) {
   const pick = (list, text) => list.map(x => ({ x, s: score(text(x), q) })).filter(r => r.s >= 0).sort((a, b) => b.s - a.s).map(r => r.x);
   const apps = pick(ctx.apps(), a => a.name);
   if (apps.length) groups.push({ title: "Приложения", rows: apps.map(a => ({ icon: a.icon, html: mark(a.name, q), meta: "приложение", run: () => ctx.openApp(a.id) })) });
-  const items = all ? [] : pick(ctx.items(), i => i.text + " " + (i.tags || []).map(t => "#" + t).join(" "));
-  if (items.length) groups.push({ title: "Записи", rows: items.map(i => ({ icon: "inbox", html: mark(short(i.text), q), meta: "Корзина", run: () => ctx.openItem(i.id) })) });
   const cmds = pick(ctx.commands, c => c.label + " " + (c.words || ""));
   if (cmds.length) groups.push({ title: "Команды", rows: cmds.map(c => ({ icon: c.icon, html: mark(c.label, q), meta: c.meta, keys: c.keys, run: c.run })) });
-  if(all){
-    const hits=find(all,q);
-    for(const [ns,title] of Object.entries(labels)){
-      const rows=hits.filter(r=>r.ns===ns).map(r=>({icon:ns==="inbox"?"inbox":"search",html:mark(short(r.title),q),
-        meta:short([r.date,...r.tags.map(t=>"#"+t)].filter(Boolean).join(" "),35),
-        run:()=>visit(r,ctx),link:()=>connections(r,all,ctx)}));
-      if(rows.length)groups.push({title,rows});
+  if (all) {
+    const bySource = new Map();
+    for (const hit of find(all, q)) {
+      if (!bySource.has(hit.ns)) bySource.set(hit.ns, []);
+      bySource.get(hit.ns).push(hit);
+    }
+    for (const [ns, title] of Object.entries(labels)) {
+      const rows = bySource.get(ns);
+      if (!rows) continue;
+      groups.push({ title, rows, format: r => ({
+        icon: ns === "inbox" ? "inbox" : "search",
+        html: mark(short(r.title), q),
+        meta: short([r.date, ...r.tags.map(t => "#" + t)].filter(Boolean).join(" "), 35),
+        run: () => visit(r, ctx),
+        link: r.linkConflict ? null : () => connections(r, all, ctx),
+      }) });
     }
   }
   return groups;
@@ -83,14 +90,15 @@ export function openCommand(ctx) {
   dlg.setAttribute("aria-label", "Команды");
   dlg.style.marginTop = "12vh";
   dlg.innerHTML = `<label class="hub-command__search"><i data-icon="search"></i>
-      <input id="cmd-q" placeholder="Поиск · #метка · @ГГГГ-ММ-ДД" aria-label="Поиск" autocomplete="off" spellcheck="false"><kbd class="hub-kbd">Esc</kbd></label>
+      <input id="cmd-q" role="combobox" aria-haspopup="grid" aria-controls="cmd-list" aria-expanded="true" aria-autocomplete="list" placeholder="Поиск · #метка · @ГГГГ-ММ-ДД" aria-label="Поиск" autocomplete="off" spellcheck="false"><kbd class="hub-kbd">Esc</kbd></label>
     <p class="hub-hint hub-hint--error" role="alert" hidden></p>
-    <div class="hub-command__list" role="listbox" id="cmd-list"></div>
+    <div class="hub-command__list" aria-label="Результаты поиска" id="cmd-list"></div>
     <div class="hub-command__foot"><span>${kbd(["↑", "↓"])} выбрать</span><span>${kbd(["Enter"])} открыть</span><span>${kbd(["Tab"])} к следующей группе</span><span>${kbd(["Esc"])} закрыть</span></div>`;
   document.body.appendChild(dlg);
   H.icons(dlg);
   const input = dlg.querySelector("#cmd-q"), list = dlg.querySelector("#cmd-list");
   const failure = dlg.querySelector("[role=alert]");
+  const pages = new Map();
   let all, pending=false, dirty=false;
   let rows = [], active = 0, groupStarts = [], alt = null;
 
@@ -115,11 +123,14 @@ export function openCommand(ctx) {
     } finally { input.readOnly = false; }
   }
 
-  function render() {
+  function render(jumpTo) {
+    input.removeAttribute("aria-activedescendant");
     const q = input.value;
     const groups = search(ctx, q, all);
     rows = []; groupStarts = []; alt = null;
     list.setAttribute("aria-busy", String(pending && !all));
+    input.setAttribute("aria-expanded", String(groups.length > 0));
+    list.setAttribute("role", groups.length ? "grid" : "group");
     if (!groups.length && pending && !all) {
       list.innerHTML = '<p class="hub-hint" role="status">Ищем в приложениях…</p>';
       return;
@@ -136,17 +147,39 @@ export function openCommand(ctx) {
       return;
     }
     let html = "";
+    const heading = title => `<div class="hub-menu__label" role="row"><span role="rowheader">${esc(title)}</span></div>`;
+    function showPage(title, start) {
+      pages.set(title, start);
+      render(title);
+      input.focus({preventScroll:true});
+    }
+    function pageControl(title, target, next) {
+      const label = next ? "Следующие" : "Предыдущие";
+      const index = rows.length;
+      const icon = next ? "chevron-right" : "chevron-left";
+      html += `<div class="hub-menu__item" role="row" data-more="${next ? "next" : "previous"}" data-row="${index}" aria-label="${label} · ${esc(title)}">${ctx.iconHTML(icon)}<span role="gridcell">${label}</span></div>`;
+      rows.push({ page: () => showPage(title, target) });
+    }
     for (const g of groups) {
-      html += `<div class="hub-menu__label">${esc(g.title)}</div>`;
+      const count = g.rows.length;
+      const start = pages.get(g.title) || 0, end = Math.min(start + LIMIT, count);
+      const range = count > LIMIT ? ` · ${start + 1}–${end} из ${count}` : "";
+      html += heading(g.title + range);
       groupStarts.push(rows.length);
-      for (const r of g.rows.slice(0, LIMIT)) {
-        html += `<div class="hub-menu__item" role="option" data-row="${rows.length}">${ctx.iconHTML(r.icon)}<span>${r.html}</span>${r.keys ? `<span class="hub-menu__meta">${kbd(r.keys)}</span>` : r.meta ? `<span class="hub-menu__meta">${esc(r.meta)}</span>` : ""}${r.link?'<button class="hub-btn hub-btn--sm hub-btn--quiet" type="button" data-links title="Alt+Enter">Связи</button>':""}</div>`;
+      if (start) pageControl(g.title, start - LIMIT, false);
+      if (jumpTo === g.title) active = rows.length;
+      for (let i = start; i < end; i++) {
+        const r = g.format ? g.format(g.rows[i]) : g.rows[i];
+        const meta = r.keys ? kbd(r.keys) : esc(r.meta);
+        const links = r.link ? '<span role="gridcell"><button class="hub-btn hub-btn--sm hub-btn--quiet" type="button" data-links aria-keyshortcuts="Alt+Enter" title="Alt+Enter">Связи</button></span>' : "";
+        html += `<div class="hub-menu__item" role="row" data-row="${rows.length}">${ctx.iconHTML(r.icon)}
+          <span class="cmd-entry" role="gridcell"><span data-title>${r.html}</span>${meta ? `<span class="hub-menu__meta">${meta}</span>` : ""}</span>${links}</div>`;
         rows.push(r);
       }
-      if (g.rows.length > LIMIT) html += `<div class="hub-menu__label" style="text-transform:none">ещё ${g.rows.length - LIMIT}</div>`;
+      if (end < count) pageControl(g.title, end, true);
     }
     if (q.trim()) {
-      html += `<div class="hub-menu__label">Корзина</div><div class="hub-menu__item" role="option" data-row="${rows.length}"><i data-icon="lightbulb"></i><span>Положить «${esc(short(q.trim(), 40))}» в корзину как мысль</span><span class="hub-menu__meta">${kbd(["Ctrl", "Enter"])}</span></div>`;
+      html += heading("Корзина") + `<div class="hub-menu__item" role="row" data-row="${rows.length}"><i data-icon="lightbulb"></i><span role="gridcell">Положить «${esc(short(q.trim(), 40))}» в корзину как мысль</span><span role="gridcell" class="hub-menu__meta">${kbd(["Ctrl", "Enter"])}</span></div>`;
       groupStarts.push(rows.length);
       rows.push({ run: toInbox });
     }
@@ -160,15 +193,22 @@ export function openCommand(ctx) {
       const on = Number(el.dataset.row) === active;
       el.classList.toggle("is-active", on);
       el.setAttribute("aria-selected", on ? "true" : "false");
-      if (on) el.scrollIntoView({ block: "nearest" });
+      if (on) {
+        el.id = "cmd-row-" + active;
+        input.setAttribute("aria-activedescendant", el.id);
+        el.scrollIntoView({ block: "nearest" });
+      }
     });
   }
   async function load(){
     if(!input.value.trim()||pending||all)return;
     pending=true;
     try{
-      const data=await collect(ctx.enabled,ctx.active,ctx.items());
-      if(!dirty&&dlg.open&&ctx.active()){all=data;active=0;render();}
+      const current = () => !dirty && dlg.open && ctx.active();
+      await ctx.ready();
+      if (!current()) return;
+      const data = await collect(ctx.enabled, current, ctx.items());
+      if (current()) { all = data; active = 0; render(); }
     } catch {
       if (dlg.open) {
         failure.textContent = "Не удалось выполнить поиск в приложениях";
@@ -183,19 +223,23 @@ export function openCommand(ctx) {
   function invalidate(){
     if(!dlg.open)return;
     all = null;
+    pages.clear();
+    active = 0;
     if (pending) dirty = true; else void load();
     render();
   }
   window.addEventListener("hub-search-refresh",invalidate);
-  input.addEventListener("input", () => { active = 0; failure.hidden = true; void load(); render(); });
+  input.addEventListener("input", () => { pages.clear(); active = 0; failure.hidden = true; void load(); render(); });
   dlg.addEventListener("keydown", e => {
     if (e.key === "Escape") { e.preventDefault(); dlg.close(); return; }
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); toInbox(); return; }
+    if (e.key === "Enter" && e.target.closest("button")) return;
     if (e.key === "Enter") {
       e.preventDefault();
       if (alt) { input.value = alt; active = 0; render(); return; }
       const r = rows[active];
-      if (r) done(e.altKey&&r.link?r.link:r.run);
+      if (r?.page) r.page();
+      else if (r) done(e.altKey&&r.link?r.link:r.run);
       return;
     }
     if (!rows.length) return;
@@ -213,7 +257,9 @@ export function openCommand(ctx) {
     const b = e.target.closest("[data-cmd]");
     if (b) { if (b.dataset.cmd === "alt") { input.value = alt; active = 0; render(); input.focus(); } else toInbox(); return; }
     const row = e.target.closest("[data-row]");
-    if (row && rows[Number(row.dataset.row)]) {const r=rows[Number(row.dataset.row)];done(e.target.closest("[data-links]")?r.link:r.run);}
+    const r = row && rows[Number(row.dataset.row)];
+    if (r?.page) r.page();
+    else if (r) done(e.target.closest("[data-links]") ? r.link : r.run);
   });
   list.addEventListener("pointermove", e => {
     const row = e.target.closest("[data-row]");

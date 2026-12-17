@@ -6,7 +6,7 @@ body { padding: clamp(var(--space-3), 3vw, var(--control-md)); }
 .lists-nav { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .lists-nav .hub-btn, .lists-trash { min-height: var(--control-md); }
 .lists-nav .hub-btn span, .lists-section-count { color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.lists :is(.lists-nav .hub-btn, .lists-trash, .lists-modes .hub-btn)[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }
+.lists :is(.lists-nav .hub-btn, .lists-trash, .lists-modes .hub-btn)[aria-pressed="true"] { color: var(--text); background: var(--accent-soft); border-color: var(--accent); }
 .lists-search { display: flex; align-items: center; gap: var(--space-2); color: var(--text-muted); }
 .lists-search > .hub-icon, .lists-search .hub-btn { flex: none; }
 .lists-search > input { flex: 1 1 0; min-width: 0; }

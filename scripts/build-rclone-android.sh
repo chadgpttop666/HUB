@@ -4,7 +4,10 @@
 # Результат кладётся как librclone.so: запускать исполняемые файлы Android разрешает только из nativeLibraryDir.
 # Нужны: Go, NDK_HOME. Использование: scripts/build-rclone-android.sh <куда положить .so>
 set -euo pipefail
-VERSION=$(node -e 'import("./scripts/fetch-rclone.mjs").then(m => console.log(m.RCLONE_VERSION))')
+read -r VERSION COMMIT < <(node --input-type=module -e '
+  import { RCLONE_VERSION, RCLONE_COMMIT } from "./scripts/fetch-rclone.mjs";
+  console.log(RCLONE_VERSION, RCLONE_COMMIT);
+')
 OUT=${1:-src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/librclone.so}
 API=24
 CC="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${API}-clang"
@@ -12,6 +15,10 @@ CC="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${A
 W=$(mktemp -d)
 git clone --quiet --depth 1 --branch "$VERSION" https://github.com/rclone/rclone.git "$W/rclone"
 cd "$W/rclone"
+if [[ "$(git rev-parse HEAD)" != "$COMMIT" ]]; then
+  echo "Коммит rclone $VERSION не совпал с закреплённым" >&2
+  exit 1
+fi
 CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$CC" \
   go build -trimpath -tags noselfupdate -ldflags "-s -w -X github.com/rclone/rclone/fs.Version=$VERSION" -o "$W/librclone.so" .
 cd - >/dev/null

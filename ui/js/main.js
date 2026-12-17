@@ -12,6 +12,7 @@ import { watchSecrets } from "./secret.js";
 import { pickAndInstall, uninstall, watchDrops } from "./install.js";
 import { themeEditor, greetingText } from "./themes.js";
 import { openCommand } from "./command.js";
+import { affectsSearch } from "./discovery.js";
 import { aiGuide, showAiPrompt } from "./help.js";
 import { renderUpdates } from "./updates.js";
 import { cachedThemeSchedule, canonicalThemeId, themeAt, themeScheduleFor, validThemeTime } from "./theme-time.js";
@@ -98,7 +99,7 @@ function ms(token) {
   const v = getComputedStyle(html).getPropertyValue(token).trim();
   return v.endsWith("ms") ? parseFloat(v) : v.endsWith("s") ? parseFloat(v) * 1000 : 0;
 }
-const wait = t => new Promise(r => setTimeout(r, t));
+const wait = t => new Promise(r => void setTimeout(r, t));
 
 /* ───────── уведомления ───────── */
 function toast(text, opts) { return H.toast(text, opts); }
@@ -1360,6 +1361,7 @@ function openPalette() {
   openCommand({
     apps: () => appsInOrder().map(a => ({ id: a.id, name: a.manifest.name || a.id, icon: a.manifest.icon })),
     items: () => state.visibleItems(),
+    ready: () => session.tail,
     recent: () => recentApps,
     iconHTML: icon => iconHTML(icon),
     openApp, enabled:builtIn, day:(id,mode)=>myDay.open(mode,id.split("/")[0]), active:()=>unlocked&&hubReady&&!locking&&hubDataQueue===session,
@@ -1560,6 +1562,7 @@ state.addEventListener("change", e => {
   if (what === "trash" && unlocked) host?.trashChanged();
   if ((what === "inbox" || what === "deliveries") && unlocked) host?.projectInboxChanged();
   if (what === "inbox") {
+    window.dispatchEvent(new Event("hub-search-refresh"));
     renderNavbar();
     if (view.name === "today") renderToday();
     if (view.name === "triage" && !tri.busy && !tri.menu) renderTriage();
@@ -1698,7 +1701,12 @@ function receiveDataChanged({ namespaces = [], keys = {} } = {}) {
     return;
   }
   if(namespaces.some(ns=>ns==="books"||ns==="calendar"))rules.tick();
-  window.dispatchEvent(new Event("hub-search-refresh"));
+  if (namespaces.includes("hub")) {
+    const queue = hubDataQueue;
+    const active = () => unlocked && queue === hubDataQueue;
+    queue.tail = queue.tail.then(() => refreshHubData(keys.hub, active)).catch(console.error);
+  }
+  if (namespaces.some(ns => affectsSearch(ns, keys[ns]))) window.dispatchEvent(new Event("hub-search-refresh"));
   if (namespaces.includes("chronos")) host.activityChanged(keys.chronos);
   if (namespaces.includes("knowledge")) host.knowledgeChanged(keys.knowledge);
   if (namespaces.includes("nine-lists")) host.migrateNotes(() => unlocked);
@@ -1711,10 +1719,6 @@ function receiveDataChanged({ namespaces = [], keys = {} } = {}) {
     void host.refreshData(ns, keys[ns]);
     if (shown && !watching) toast(`Пришли изменения с другого устройства — «${host.name(ns)}» обновлено`, { icon: "refresh-cw" });
   }
-  if (!namespaces.includes("hub")) return;
-  const queue = hubDataQueue;
-  const active = () => unlocked && queue === hubDataQueue;
-  queue.tail = queue.tail.then(() => refreshHubData(keys.hub, active)).catch(console.error);
 }
 
 async function refreshHubData(keys, active) {

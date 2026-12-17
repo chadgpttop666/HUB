@@ -4,6 +4,7 @@
    Страница собирается в srcdoc: хаб читает index.html приложения и вставляет в <head> политику CSP
    (сеть закрыта), <base> на папку приложения, токены темы, hub.css, данные приложения и hub-app.js. */
 import { core } from "./core.js";
+import { affectsSearch } from "./discovery.js";
 import { affectsStatistics, chronosCategories, chronosTodayCard, readChronosActivity, statisticsDiary, statisticsReport } from "./statistics-data.js";
 import { metricPrefix, publishMetric, readMetrics } from "./app-metrics.js";
 import { calendarAction, reminderAction, confirmAppAlarm, checkedFiles, pickFiles } from "./app-api.js";
@@ -642,6 +643,7 @@ export class AppHost {
             if (id === "chronos" && this.apps.get(id)?.source === "builtin") this.activityChanged([key]);
             if (id === "knowledge" && this.apps.get(id)?.source === "builtin") this.knowledgeChanged([key]);
             if(id==="books"||id==="calendar")window.dispatchEvent(new Event("hub-rule-input"));
+            if (affectsSearch(id, [key])) window.dispatchEvent(new Event("hub-search-refresh"));
             this.statisticsChanged(id, [key]);
           });
           try { await job; reply(true); }

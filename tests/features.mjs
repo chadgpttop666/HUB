@@ -110,4 +110,83 @@ try {
   await page.getByText("Отменить задачу").click();
   await page.waitForFunction(()=>Object.keys(localStorage).some(k=>k.includes("records/review-")&&JSON.parse(localStorage[k]).trashedAt));
   console.log("OK · lock, search, links, rules, restart and undo");
+
+  await page.evaluate(async () => {
+    const {core, state, go} = window.__hubShell;
+    go("today");
+    for (let n = 0; n < 18; n++) {
+      await core.set("books", "books/page-"+n, {id:"page-"+n, title:"Страничная выдача "+n});
+    }
+    const item = await state.add("Страничная выдача в Корзине");
+    await core.set("hub", "conflicts/causal/inbox", {ns:"hub", key:"inbox/"+item.id});
+    await core.set("knowledge", "folders/unknown", {id:"unknown", parent:null});
+    await core.set("knowledge", "notes/unsafe", {title:"Страничная выдача в папке", folderId:"unknown"});
+    await core.set("hub", "conflicts/causal/folder", {ns:"knowledge", key:"folders/unknown"});
+    await core.set("books", "books/private", {title:"Страничная выдача личная", private:true});
+  });
+  await search("Страничная выдача");
+  const controls = page.locator("#cmd-list [data-links]");
+  const titles = () => controls.evaluateAll(buttons => buttons.map(b => b.closest("[data-row]").querySelector("[data-title]").textContent));
+  await page.addScriptTag({path:"node_modules/axe-core/axe.min.js"});
+  const issues = await page.evaluate(async () => (await window.axe.run(".hub-command", {
+    runOnly:{type:"tag",values:["wcag2a","wcag2aa","wcag21a","wcag21aa"]},
+  })).violations.map(v => v.id));
+  assert.deepEqual(issues, []);
+  const first = await titles();
+  assert.equal(first.length, 8);
+  assert.match(await page.innerText("#cmd-list"), /1–8 из 18/);
+  await page.locator('[data-more="next"]').click();
+  const second = await titles();
+  assert.match(await page.innerText("#cmd-list"), /9–16 из 18/);
+  await page.locator('[data-more="previous"]').click();
+  assert.deepEqual(await titles(), first);
+  for (let i=0; i<2; i++) {
+    for (let j=0; j<8; j++) await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+  }
+  assert.match(await page.innerText("#cmd-list"), /17–18 из 18/);
+  assert.deepEqual(new Set([...first, ...second, ...await titles()]),
+    new Set(Array.from({length:18}, (_, i) => "Страничная выдача "+i)));
+  await page.fill("#cmd-q", "Страничная выдача 11");
+  assert.deepEqual(await titles(), ["Страничная выдача 11"]);
+  await page.keyboard.press("Escape");
+
+  // Значение связей могло измениться и вернуться к прежнему между открытием и сохранением.
+  await page.evaluate(() => {
+    const {core} = window.__hubShell;
+    const key = "connections/books/k";
+    const dump = core.dump.bind(core), keys = core.dumpKeys.bind(core), set = core.set.bind(core);
+    window.testClock = 1;
+    window.linkVersions = [];
+    core.dump = async (ns,prefix,...args) => {
+      const result = await dump(ns,prefix,...args);
+      if (ns === "hub" && prefix === "connections") result.basis = {[key]:{pc:window.testClock}};
+      return result;
+    };
+    core.dumpKeys = async (ns, list) => {
+      const result = await keys(ns,list);
+      if (ns === "hub" && list.includes(key)) result.basis = {[key]:{pc:window.testClock}};
+      return result;
+    };
+    core.set = async (ns,k,value,basis) => {
+      if (ns === "hub" && k === key) window.linkVersions.push(basis);
+      return set(ns,k,value,basis);
+    };
+  });
+  await search("#философия");
+  await controls.first().click();
+  const form = page.locator(".discovery-form:has([name=tags])");
+  await form.locator("[name=tags]").fill("Черновик");
+  await page.evaluate(() => { window.testClock++; });
+  await form.locator("[type=submit]").click();
+  await form.getByText("Связи изменились. Откройте запись заново.").waitFor();
+  assert.equal(await form.locator("[name=tags]").inputValue(), "Черновик");
+  assert.deepEqual(await page.evaluate(() => window.linkVersions), []);
+  await page.keyboard.press("Escape");
+  await search("#философия");
+  await controls.first().click();
+  await form.locator("[type=submit]").click();
+  await form.waitFor({state:"detached"});
+  assert.deepEqual(await page.evaluate(() => window.linkVersions), [{pc:2}]);
+  console.log("Проверены страницы поиска, скрытие конфликтов и версия связей");
 }finally{await browser?.close();server.kill();}

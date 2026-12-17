@@ -386,6 +386,15 @@ html[data-device-entry] button[data-go="lock"] { display: none; }
 .discovery-form label { display:block; }
 .discovery-form .hub-btn { white-space:normal; height:auto; min-height:32px; }
 .hub-command [data-links] { flex-shrink:0; }
+.hub-command [data-more] { color: var(--accent); }
+.hub-command [data-row] > span { overflow-wrap: anywhere; }
+.hub-command .cmd-entry { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-2); padding-block: var(--space-1); }
+.hub-command .cmd-entry .hub-menu__meta { max-width: 45%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+@media (max-width: 600px) {
+  .hub-command .cmd-entry { display: block; }
+  .hub-command .cmd-entry .hub-menu__meta { display: block; max-width: 100%; margin-top: var(--space-1); }
+}
+.hub-command .hub-command__list { max-height: min(440px, 56vh); }
 
 .settings-grid { max-width:76rem; margin-inline:auto; display:grid; grid-template-columns:minmax(12rem, 16rem) minmax(0,1fr); align-items:start; gap:var(--space-6); }
 .settings-side { position:sticky; top:0; max-height:calc(100dvh - 10rem); overflow:auto; display:grid; gap:var(--space-3); padding:var(--space-1); }
