@@ -1,0 +1,49 @@
+name: Хаб 1.2.1 — прикрепить EXE к черновику
+on:
+  push:
+    branches: [release/stage-1.2.1-windows]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    if: github.repository == 'chadgpttop666/HUB'
+    env:
+      GH_REPO: chadgpttop666/HUB
+      BUILD: '50092230495'
+      REVISION: b52bea45b8344a5660ed32f003e8fd480db7d14f
+      EXE: Hub-1.2.1-windows-x64-setup.exe
+      HASH: e81553c35beaabc85bc34e23e6d65bbf4c9789acab8ef562d85e9082e55a8cba
+    steps:
+      - name: Проверить исходную сборку и результаты перехода
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/runs/$BUILD" |
+            jq -e --arg sha "$REVISION" '.path == ".github/workflows/build.yml" and .head_sha == $sha and .status == "completed"'
+          gh api "repos/$GH_REPO/actions/runs/$BUILD/jobs" |
+            jq -e 'any(.jobs[]; .name == "Установщик для Windows" and .conclusion == "success") and
+              any(.jobs[]; (.name | startswith("Тесты (")) and .conclusion == "success") and
+              ([.jobs[] | select((.name | startswith("Windows с ")) and .conclusion == "success")] | length == 9)'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: hub-windows
+          path: windows
+          github-token: ${{ github.token }}
+          run-id: 50092230495
+      - name: Проверить SHA-256 и прикрепить только к черновику без замены файлов
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mv windows/*-setup.exe "$EXE"
+          echo "$HASH  $EXE" | sha256sum -c -
+          gh api "repos/$GH_REPO/releases/486562663" |
+            jq -e --arg sha "$REVISION" '.draft and .tag_name == "v1.2.1" and .target_commitish == $sha and (.assets | length == 0)'
+          gh release view v1.2.1 --json apiUrl,isDraft |
+            jq -e '.isDraft and (.apiUrl | endswith("/releases/486562663"))'
+          gh release upload v1.2.1 "$EXE"
+          gh api "repos/$GH_REPO/releases/486562663" |
+            jq -e --arg file "$EXE" --arg digest "sha256:$HASH" '.draft and any(.assets[]; .name == $file and .digest == $digest and .state == "uploaded")'
