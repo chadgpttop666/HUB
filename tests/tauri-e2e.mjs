@@ -206,6 +206,7 @@ try {
     await phone.js(click, '#screen-lock [type="submit"]');
     await phone.until(has, 30000, "«Сегодня»", "#screen-today:not([hidden])");
     await phone.until(async () => window.__hubShell.state.items.some(i => i.text === "мысль с ПК для телефона"), 30000, "мысль с ПК пришла");
+    await phone.until(async () => window.__hubShell.state.settings.name === "ПК", 10000, "имя с ПК не заменено пустым при подключении");
     await phone.shot("t2-phone-today.png");
   });
 

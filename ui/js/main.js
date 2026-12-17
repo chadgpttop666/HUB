@@ -1840,8 +1840,12 @@ async function enterHub() {
   refreshShortcuts();
   unlocked = true; lastActivity = Date.now();
   checkAutoBackup();
-  // имя, введённое при настройке (до того, как появились данные), переезжает в общие настройки
-  if (typeof state.settings.name !== "string") { let n = ""; try { n = localStorage.getItem("hub:name") || ""; } catch { /* нет */ } await state.setSetting("name", n); }
+  // При подключении к существующему Хабу имя ещё едет с другого устройства.
+  // Пустая строка из кэша не должна создавать встречную правку общих настроек.
+  if (typeof state.settings.name !== "string") {
+    const initialName = cached("hub:name");
+    if (initialName?.trim()) await state.setSetting("name", initialName);
+  }
   setDevice(syncStatus.device || (platform === "phone" ? "phone" : "pc"));
   applyTheme();
   if (!host) {

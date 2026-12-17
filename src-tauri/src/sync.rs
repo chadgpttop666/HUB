@@ -458,6 +458,15 @@ fn sync_hub(store: &Store, r: &Rclone, st: &mut State) -> Result<Report, SyncErr
     Ok(report)
 }
 
+fn collect_local_changes(store: &Store, st: &mut State, report: &mut Report) -> Result<(), SyncError> {
+    let conflicts = absorb(store, st).map_err(SyncError::msg)?;
+    if !conflicts.is_empty() {
+        report.changed.insert("hub".into());
+        report.changed_keys.entry("hub".into()).or_default().extend(conflicts);
+    }
+    Ok(())
+}
+
 pub fn exchange(
     store: &Store,
     r: &Rclone,
@@ -465,11 +474,7 @@ pub fn exchange(
     report: &mut Report,
     mut progress: impl FnMut(ExchangeStep, &State, &mut Report) -> Result<(), SyncError>,
 ) -> Result<(), SyncError> {
-    let conflicts = absorb(store, st).map_err(SyncError::msg)?;
-    if !conflicts.is_empty() {
-        report.changed.insert("hub".into());
-        report.changed_keys.entry("hub".into()).or_default().extend(conflicts);
-    }
+    collect_local_changes(store, st, report)?;
     // Отправляем записи и удаления до двоичных файлов.
     let mut send_error = None;
     if !st.dirty.is_empty() {
@@ -478,6 +483,15 @@ pub fn exchange(
     }
     progress(ExchangeStep::Receiving, st, report)?;
     let mut received = pull(store, r, st, report, &mut progress);
+    // Во время загрузки могла появиться новая местная запись по тому же ключу.
+    // Снова забираем очередь перед единственным повтором отложенных пакетов.
+    if received.is_ok() && send_error.is_none() && !report.deferred.is_empty() {
+        collect_local_changes(store, st, report)?;
+        if !st.dirty.is_empty() {
+            progress(ExchangeStep::Sending, st, report)?;
+            send_error = push(store, r, st, report, false, &mut progress).err();
+        }
+    }
     if send_error.is_none() && !st.dirty.is_empty() {
         progress(ExchangeStep::Sending, st, report)?;
         send_error = push(store, r, st, report, true, &mut progress).err();
@@ -1070,6 +1084,42 @@ mod tests {
         old.st.attach(&old.store);
         assert_eq!(sync_hub(&old.store, &r, &mut old.st).unwrap().applied, 1);
         assert_eq!(sync_hub(&old.store, &r, &mut old.st).unwrap().journals_found, Some(0));
+    }
+
+    #[test]
+    fn edit_during_initial_pull_is_sent_before_retrying_deferred_journal() {
+        let drive = tempfile::tempdir().unwrap();
+        let key = DataKey::random();
+        let Some(r) = rc(drive.path(), &key) else { return };
+        let mut pc = dev("pc", &key);
+        let mut phone = dev("phone", &key);
+        pc.store.set_json("hub", "settings", &json!({"name":"ПК"})).unwrap();
+        pc.store.set_json("hub", "inbox/1", &json!("с ПК")).unwrap();
+        sync_hub(&pc.store, &r, &mut pc.st).unwrap();
+        let mut report = Report::default();
+        let mut reads = 0;
+        exchange(&phone.store, &r, &mut phone.st, &mut report, |step, st, _| {
+            if matches!(step, ExchangeStep::Receiving | ExchangeStep::ReserveSequence) {
+                checkpoint(&phone.store, st, &phone._dir.path().join("state.json"), &key).map_err(SyncError::msg)?;
+            }
+            if matches!(step, ExchangeStep::Receiving) {
+                reads += 1;
+                if reads == 1 {
+                    phone.store.set_json("hub", "settings", &json!({"name":"Телефон"})).unwrap();
+                    phone.store.set_json("hub", "inbox/2", &json!("с телефона")).unwrap();
+                }
+            }
+            Ok(())
+        }).unwrap();
+        assert_eq!(reads, 2);
+        assert_eq!(report.journals_found, Some(1));
+        assert_eq!(report.journals_applied, 1);
+        assert_eq!(report.pushed, 2);
+        assert_eq!(report.conflicts, 1);
+        assert_eq!(pending_info(&phone.store, &phone.st).0, 0);
+        assert_eq!(phone.store.get_json("hub", "inbox/1").unwrap(), Some(json!("с ПК")));
+        sync_hub(&pc.store, &r, &mut pc.st).unwrap();
+        assert_eq!(pc.store.get_json("hub", "inbox/2").unwrap(), Some(json!("с телефона")));
     }
 
     #[test]
