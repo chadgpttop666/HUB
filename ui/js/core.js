@@ -9,6 +9,7 @@ export const inTauri = !!(T && T.core);
 const tauriCore = {
   async apps() { return T.core.invoke("apps_list"); },
   async dump(ns, prefix, search = false) { return T.core.invoke("data_dump", { ns, prefix, search }); },
+  async startup(ns) { return T.core.invoke("data_dump", { ns, startup:true }); },
   async dumpKeys(ns, keys) { return T.core.invoke("data_dump_keys", { ns, keys }); },
   async knowledgeNoteMetadata() { return T.core.invoke("knowledge_note_metadata"); },
   async get(ns, key) {
@@ -26,6 +27,23 @@ const tauriCore = {
         ...(basis ? { "hub-basis": encodeURIComponent(JSON.stringify(basis)) } : {}) } });
     }
     return T.core.invoke("data_set", { ns, key, value, basis });
+  },
+  async batch(ns, changes, active = () => {}) {
+    const blobs = [];
+    const entries = changes.map(({ key, value, basis }) => {
+      if (value === undefined) return { key, basis, kind: "delete" };
+      if (!(value instanceof Blob)) return { key, basis, kind: "json", value };
+      blobs.push(value);
+      return { key, basis, kind: "blob", mime: value.type, size: value.size };
+    });
+    const header = new TextEncoder().encode(JSON.stringify({ ns, entries }));
+    const length = new DataView(new ArrayBuffer(4));
+    length.setUint32(0, header.length, true);
+    const packet = new Blob([length, header, ...blobs]);
+    if (packet.size > 144 * 1024 * 1024) throw Error("Пакет изменений превышает 144 МБ");
+    const bytes = new Uint8Array(await packet.arrayBuffer());
+    active();
+    return T.core.invoke("data_batch", bytes);
   },
   async remove(ns, key, basis) { return T.core.invoke("data_remove", { ns, key, basis }); },
   async conflictBlob(id, sha, mime) {
@@ -112,6 +130,7 @@ const tauriCore = {
   },
   droppedPackage: path => T.core.invoke("dropped_package", { path }),
   readDroppedFile: path => T.core.invoke("read_dropped_file", { path }),
+  saveAttachment: record => T.core.invoke("save_attachment", { record }),
   async saveExport(name, blob, { openPdf = false } = {}) {
     return T.core.invoke("save_export", new Uint8Array(await blob.arrayBuffer()), {
       headers: { "hub-filename": encodeURIComponent(name), ...(openPdf ? { "hub-open-pdf": "1" } : {}) },
@@ -187,15 +206,20 @@ const devCore = {
     }
     return out;
   },
-  async dump(ns, prefix) {
+  async startup(ns) { return this.dump(ns, undefined, false, true); },
+  async dump(ns, prefix, search, startup) {
     devGuard();
-    const json = {}, blobMeta = {}, pre = `${LSP}${ns}:`, match = prefix ? `${pre}${prefix}/` : pre;
+    const deferred = [], json = Object.create(null), blobMeta = Object.create(null), pre = `${LSP}${ns}:`, match = prefix ? `${pre}${prefix}/` : pre;
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (k.startsWith(match)) json[k.slice(pre.length)] = JSON.parse(localStorage.getItem(k));
+      if (!k.startsWith(match)) continue;
+      const key = k.slice(pre.length);
+      if (startup && ((ns === "knowledge" && key.startsWith("versions/")) ||
+          (ns === "books" && /^(reviews|reading|materials)\//.test(key)))) deferred.push(key);
+      else json[key] = JSON.parse(localStorage.getItem(k));
     }
     for (const [k, b] of blobs) if (k.startsWith(match)) blobMeta[k.slice(pre.length)] = { type: b.type, size: b.size };
-    return { json, blobs: blobMeta };
+    return { json, blobs: blobMeta, deferred };
   },
   async dumpKeys(ns, keys) {
     const json = Object.create(null), blobMeta = Object.create(null);
@@ -224,6 +248,28 @@ const devCore = {
     if (value instanceof Blob) { localStorage.removeItem(k); blobs.set(k, value); return; }
     blobs.delete(k);
     localStorage.setItem(k, JSON.stringify(value));
+  },
+  async batch(ns, changes, active = () => {}) {
+    active();
+    devGuard();
+    // В браузерном стенде не уступаем управление между записями и откатом.
+    const undo = [];
+    try {
+      for (const {key, value} of changes) {
+        const path = LSP + ns + ":" + key;
+        undo.push({path, text:localStorage.getItem(path), file:blobs.get(path)});
+        if (value instanceof Blob || value === undefined) localStorage.removeItem(path);
+        else localStorage.setItem(path, JSON.stringify(value));
+        if (value instanceof Blob) blobs.set(path, value); else blobs.delete(path);
+      }
+    } catch (error) {
+      for (const {path, text, file} of undo.reverse()) {
+        if (text === null) localStorage.removeItem(path); else localStorage.setItem(path, text);
+        if (file) blobs.set(path, file); else blobs.delete(path);
+      }
+      throw error;
+    }
+    return [];
   },
   async remove(ns, key) { devGuard(); const k = `${LSP}${ns}:${key}`; localStorage.removeItem(k); blobs.delete(k); },
   appBase() { return new URL("hubapp/", location.href).href; },
@@ -316,7 +362,16 @@ const devCore = {
   onLockRequest() {},
 };
 
-export const core = inTauri ? tauriCore : devCore;
+const backend = inTauri ? tauriCore : devCore;
+export const core = { ...backend };
+for (const method of ["set", "remove", "batch"]) {
+  core[method] = async (ns, input, ...args) => {
+    const result = await backend[method](ns, input, ...args);
+    const keys = method === "batch" ? input.map(row => row.key) : [input];
+    window.dispatchEvent(new CustomEvent("hub-records-written", {detail:{ns, keys}}));
+    return result;
+  };
+}
 
 // Для сравнения старой копии достаточно типа вложения, без загрузки содержимого.
 export async function recordPreview(ns, key) {

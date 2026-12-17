@@ -18,6 +18,22 @@ const area = (name, label, value, limit, rows = 4) => `<label class="hub-field">
 const message = (text, error = false) => { $("books-status").textContent = text; $("books-status").classList.toggle("hub-hint--error", error); };
 const coversTypes = new Set(["image/png", "image/jpeg", "image/webp"]);
 const format = value => value == null ? "Нет данных" : new Intl.NumberFormat("ru").format(value);
+let selection = 0;
+async function openBook(id, section = "evaluation") {
+  const request = ++selection;
+  if (id) {
+    const keys = [`reviews/${id}`, ...await hub.data.keys(`reading/${id}/`), ...await hub.data.keys(`materials/${id}/`)];
+    for (let i = 0; i < keys.length; i += 16) {
+      if (request !== selection) return;
+      await Promise.all(keys.slice(i, i + 16).map(key => hub.data.get(key)));
+    }
+    if (request !== selection) return;
+    for (const key of keys) updateKey(key, hub.data.peek(key));
+  }
+  active = rows.has(id) ? id : "";
+  tab = section;
+  render();
+}
 const rowsPrefix = prefix => hub.data.keys(prefix).then(keys => keys.map(key => [key, hub.data.peek(key)]));
 const dateNow = () => {
   const d = new Date();
@@ -288,7 +304,7 @@ async function storeMaterial(item) {
   if (!rows.size) throw Error("Сначала добавьте книгу");
   const id = item.id;
   if (!bookId(id)) throw Error("Недопустимый идентификатор записи");
-  if ([...materials.keys()].some(key => key.endsWith("/" + id))) return;
+  if ((await hub.data.keys("materials/")).some(key => key.endsWith("/" + id))) return;
   const book = await new Promise((resolve, reject) => {
     const dialog = document.createElement("dialog"); dialog.className = "hub-dialog";
     dialog.innerHTML = `<form><h2 class="hub-dialog__title">К какой книге добавить материал?</h2>
@@ -301,10 +317,9 @@ async function storeMaterial(item) {
     document.body.append(dialog); dialog.showModal();
   });
   const base = `materials/${book}/${id}`, files = item.files || [];
-  for (const [index, file] of files.entries()) await hub.data.set(`material-files/${book}/${id}/${index}`, file);
   const record = { v: 1, id, text: bookText(item.text, 4000), files: files.map(file => file.name) };
-  await hub.data.set(base, record);
-  materials.set(book + "/" + id, record); active = book; tab = "quotes"; render();
+  await hub.data.batch([...files.map((value, index) => ({key:`material-files/${book}/${id}/${index}`, value})), {key:base, value:record}]);
+  await openBook(book, "quotes");
 }
 
 async function action(element) {
@@ -417,19 +432,19 @@ document.addEventListener("submit", event => void submit(event));
 document.addEventListener("click", event => {
   const open = event.target.closest("[data-book-id]"), stage = event.target.closest("[data-book-tab]");
   const control = event.target.closest("[data-book-action]");
-  if (open) { active = open.dataset.bookId; tab = "evaluation"; render(); }
+  if (open) void openBook(open.dataset.bookId).catch(error => message(error.message, true));
   else if (stage) { tab = stage.dataset.bookTab; render(); }
   else if (control) void action(control).catch(error => message(error.message, true));
 });
 formDialog.addEventListener("cancel", event => { if (writing) event.preventDefault(); });
-const ready = Promise.all(["books/", "reading/", "materials/"].map(rowsPrefix)).then(parts => {
-  for (const [key, value] of parts.flat()) updateKey(key, value);
+const ready = rowsPrefix("books/").then(parts => {
+  for (const [key, value] of parts) updateKey(key, value);
   render();
 });
 hub.apps.onOpen(async action => {
   await ready;
   if (action.open !== "book") return;
-  active = rows.has(action.id) ? action.id : ""; render();
+  await openBook(action.id);
 });
 hub.inbox.onItem(storeMaterial);
 hub.data.watch("", async (changes, { source }) => {

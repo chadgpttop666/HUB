@@ -1,4 +1,4 @@
-// In-memory projection. No index, search text or result titles in localStorage.
+// Индекс принадлежит только текущему сеансу. На диск не записывается.
 import {core} from "./core.js";
 export const labels={books:"Книги",knowledge:"База знаний",repetition:"Повторение",calendar:"Календарь",chronos:"Хронос","nine-lists":"9 списков",statistics:"Статистика",day:"Мой день"};
 labels.inbox="Записи · Корзина";
@@ -29,16 +29,70 @@ export function affectsSearch(ns, keys) {
   });
 }
 
+const index = new Map(), changedKeys = new Map();
+let generation = 0, metadata;
+export function clearSearchIndex() {
+  generation++;
+  metadata = undefined;
+  index.clear();
+  changedKeys.clear();
+}
+
+function invalidate(ns, keys) {
+  if (!affectsSearch(ns, keys)) return false;
+  generation++;
+  // Конфликты и связи могут изменить видимость и метки сразу в нескольких приложениях.
+  if (ns === "hub" && (!keys?.length || keys.some(k => /^(conflicts|connections)(\/|$)/.test(k)))) {
+    clearSearchIndex();
+  } else if (index.has(ns) && ["chronos", "calendar", "nine-lists"].includes(ns) &&
+      keys?.length && keys.every(k => /^(records|events)\/[^/]+$/.test(k))) {
+    const dirty = changedKeys.get(ns) || new Set();
+    for (const key of keys) dirty.add(key);
+    changedKeys.set(ns, dirty);
+    if (dirty.size > 256) { index.delete(ns); changedKeys.delete(ns); }
+  } else {
+    index.delete(ns);
+    changedKeys.delete(ns);
+  }
+  return true;
+}
+
+export function recordsChanged(namespaces, keys) {
+  let refresh = false;
+  for (const ns of namespaces) if (invalidate(ns, keys[ns])) refresh = true;
+  if (refresh) window.dispatchEvent(new CustomEvent("hub-search-refresh", {detail:{indexed:true}}));
+}
+window.addEventListener("hub-records-written", ({detail:{ns, keys}}) => recordsChanged([ns], {[ns]:keys}));
+window.addEventListener("hub-search-refresh", event => { if (!event.detail?.indexed) clearSearchIndex(); });
+
 function yieldToUI() {
   return globalThis.scheduler?.yield?.() ?? new Promise(resolve => void setTimeout(resolve, 0));
 }
 
 export async function collect(enabled,active,items=[]){
-  const all = new Map(), data = {};
+  const all = new Map(), data = {}, staged = new Map(), epoch = generation;
+  const current = active;
+  active = () => generation === epoch && current();
   let versions = {};
   await Promise.all(Object.entries(sources).map(async ([ns, prefixes]) => {
     if (ns !== "hub" && !enabled(ns)) return;
     const records = data[ns] = Object.create(null);
+    if (ns !== "hub") {
+      const known = index.get(ns);
+      const dirty = changedKeys.get(ns);
+      const rows = known && !dirty ? known : new Map(known);
+      staged.set(ns, rows);
+      if (known) {
+        if (dirty) {
+          const keys = [...dirty];
+          const { json } = await core.dumpKeys(ns, keys);
+          if (!active()) return;
+          for (const key of keys) rows.delete(ref(ns, key.split("/")[1]));
+          Object.assign(records, json);
+        }
+        return;
+      }
+    }
     await Promise.all(prefixes.map(async prefix => {
       const editable = ns === "hub" && prefix === "connections";
       const { json, basis } = await core.dump(ns, prefix, !editable);
@@ -48,6 +102,14 @@ export async function collect(enabled,active,items=[]){
     }));
   }));
   if (!active()) return all;
+  // Перед повторным использованием сверяем версии редактируемых связей и
+  // список конфликтов, даже если уведомление из другого окна ещё не пришло.
+  const signature = JSON.stringify([versions, Object.entries(data.hub).filter(([k]) => /^(connections|conflicts)\//.test(k))]);
+  if (index.size && metadata !== signature) {
+    clearSearchIndex();
+    return collect(enabled, current, items);
+  }
+  metadata = signature;
   const conflicts=new Set(Object.entries(data.hub||{}).filter(([k])=>k.startsWith("conflicts/")).map(([,v])=>ref(v?.ns,v?.key)));
   function add(ns,id,v,title,text,origin,ex={}){
     const owner = ns === "day" || ns === "inbox" ? "hub" : ns;
@@ -60,7 +122,8 @@ export async function collect(enabled,active,items=[]){
     if(v.sourceBookId||v.bookId)(links ??= new Set()).add(ref("books",v.sourceBookId||v.bookId));
     if(v.knowledgeNoteId)(links ??= new Set()).add(ref("knowledge",v.knowledgeNoteId));
     const date=dateOf(v.date||v.finished||v.startedAt||v.updatedAt||v.updated||v.created||v.createdAt||v.started);
-    all.set(key,{ns,id,key,title:title.trim().slice(0,180),date,tags,links,props,linkConflict,basis:versions[linkKey],
+    const target = staged.get(ns) || all;
+    target.set(key,{ns,id,key,title:title.trim().slice(0,180),date,tags,links,props,linkConflict,basis:versions[linkKey],
       text:norm([title,asText(text),asText(v.author),...tags].join(" ")),action:{open:actions[ns],id:ns==="chronos"&&"r-"+v.id===id?v.id:id,...ex}});
   }
   for (const item of items) add("inbox",item.id,item,item.text,"","inbox/"+item.id);
@@ -129,11 +192,26 @@ export async function collect(enabled,active,items=[]){
     }
   }
   if(!active())return new Map();
+  // Обратные связи принадлежат конкретной выдаче. В индексе храним только прямые.
+  for (const ns of Object.keys(sources)) {
+    const rows = staged.get(ns);
+    if (!rows) { index.delete(ns); continue; }
+    index.set(ns, rows);
+    changedKeys.delete(ns);
+    for (const [key, row] of rows) all.set(key, row);
+  }
+  const cloned = new Set();
   for (const row of all.values()) {
     if (!row.links) continue;
     for (const target of row.links) {
-      const other = all.get(target);
-      if (other) (other.links ??= new Set()).add(row.key);
+      let other = all.get(target);
+      if (!other || other.links?.has(row.key)) continue;
+      if (!cloned.has(target)) {
+        other = {...other, links:new Set(other.links)};
+        all.set(target, other);
+        cloned.add(target);
+      }
+      other.links.add(row.key);
     }
   }
   return all;
@@ -199,6 +277,7 @@ export function connections(row,all,ctx){
       if (row.linkConflict || JSON.stringify(json[key] ?? null) !== JSON.stringify(row.props ?? null) ||
           Object.keys(current).length !== Object.keys(expected).length ||
           Object.keys(expected).some(id => expected[id] !== current[id])) {
+        clearSearchIndex();
         throw Error("Связи изменились. Откройте запись заново.");
       }
       await core.set("hub", key, {

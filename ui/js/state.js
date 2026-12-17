@@ -5,17 +5,7 @@
 import { core } from "./core.js";
 
 const NS = "hub";
-const queues = new Map();
-function persist(key, value, revisions) {
-  const prev = queues.get(key) || Promise.resolve();
-  const next = prev.then(async () => {
-    const basis = revisions.get(key) || {};
-    const saved = value === undefined ? await core.remove(NS, key, basis) : await core.set(NS, key, value, basis);
-    if (saved && typeof saved === "object") revisions.set(key, saved);
-  });
-  queues.set(key, next.catch(() => {}));
-  return next;
-}
+import { persist, withKeys } from "./persistence.js";
 
 export let DEVICE = "pc";
 export function setDevice(d) { DEVICE = d || "pc"; }
@@ -107,22 +97,23 @@ export class HubState extends EventTarget {
 
   async loadChanges(keys, active) {
     const records = [...new Set(keys)].filter(shellRecord);
-    await Promise.all(records.map(key => queues.get(key)));
+    const revisions = this.revisions;
+    return withKeys(revisions, records, () => this.readChanges(records, () => active() && revisions === this.revisions));
+  }
+
+  async readChanges(records, active) {
     if (!active()) return;
-    const writes = new Map(records.map(key => [key, queues.get(key)]));
     const changes = new Map();
     for (let i = 0; i < records.length; i += 256) {
       const batch = records.slice(i, i + 256);
       const { json, basis } = await core.dumpKeys(NS, batch);
       if (!active()) return;
       for (const key of batch) {
-        if (queues.get(key) !== writes.get(key)) continue;
         changes.set(key, { value: Object.hasOwn(json, key) ? json[key] : undefined,
           revision: Object.hasOwn(basis || {}, key) ? basis[key] : undefined });
       }
     }
     for (const [key, { value, revision }] of changes) {
-      if (queues.get(key) !== writes.get(key)) { changes.delete(key); continue; }
       if (revision) this.revisions.set(key, revision);
       else this.revisions.delete(key);
       changes.set(key, value);
@@ -164,7 +155,10 @@ export class HubState extends EventTarget {
   changed(what) { this.dispatchEvent(new CustomEvent("change", { detail: what })); }
   get unresolvedCount() { return this.conflicts.filter(c => !isCardConflict(c)).length; }
   save(key, value) {
-    return persist(key, value, this.revisions).catch(e => { if (this.onError) this.onError(e); throw e; });
+    return this.saveTogether([{key, value}]);
+  }
+  saveTogether(entries, active) {
+    return persist(NS, entries, this.revisions, active).catch(e => { if (this.onError) this.onError(e); throw e; });
   }
   saveItem(item) { return this.save(`inbox/${item.id}`, item); }
   dropItem(id) { return this.save(`inbox/${id}`, undefined); }
@@ -229,24 +223,13 @@ export class HubState extends EventTarget {
   async saveCapture(text, options, files, checkActive) {
     const item = makeItem(text, options);
     if (!item.text && !files.length) return null;
-    const written = [];
     if (files.length) item.attachments = files.map(file => ({ name: file.name.slice(0, 200), size: file.size, type: file.type, lastModified: file.lastModified }));
     if (files.length === 1 && Number.isSafeInteger(options?.voiceDurationMs) && options.voiceDurationMs > 0) {
       item.voice = { v: 1, index: 0, durationMs: options.voiceDurationMs };
     }
-    try {
-      for (const [index, file] of files.entries()) {
-        checkActive();
-        const key = attachmentKey(item.id, index);
-        await this.save(key, file);
-        written.push(key);
-      }
-      checkActive();
-      await this.saveItem(item);
-    } catch (error) {
-      await Promise.allSettled(written.map(key => this.save(key, undefined)));
-      throw error;
-    }
+    const changes = files.map((value, index) => ({key: attachmentKey(item.id, index), value}));
+    changes.push({key: "inbox/" + item.id, value: item});
+    await this.saveTogether(changes, checkActive);
     if (!this.items.some(other => other.id === item.id)) this.items.push(item);
     this.changed("inbox");
     return item;
@@ -280,13 +263,9 @@ export class HubState extends EventTarget {
     if (!item || this.trashChanges.has(id) || this.deliveries.some(d => d.item.id === id)) return null;
     this.trashChanges.add(id);
     try {
-      await this.dropItem(id);
+      await this.deleteCapture(item);
       this.items = this.items.filter(entry => entry.id !== id);
       this.changed("inbox");
-      // Отмена добавления отличается от переноса, где файлы нужны получателю.
-      for (const [index] of (item.attachments || []).entries()) {
-        await this.removeAttachment(id, index);
-      }
       return item;
     } finally { this.trashChanges.delete(id); }
   }
@@ -314,14 +293,15 @@ export class HubState extends EventTarget {
     const key = `trash/${item.id}/${Date.parse(item.trashedAt)}`;
     return this.saveInboxMetric(key, { itemId: item.id, capturedAt: item.created, trashedAt: item.trashedAt });
   }
-  async removeAttachment(id, index) {
-    const key = attachmentKey(id, index);
-    // Мини-окно сообщает версию самой записи. Файлы запрашиваем при удалении.
-    if (!this.revisions.has(key)) {
-      const { basis } = await core.dumpKeys(NS, [key]);
-      if (basis?.[key] && !this.revisions.has(key)) this.revisions.set(key, basis[key]);
+  async deleteCapture(item) {
+    const keys = (item.attachments || []).map((_, index) => attachmentKey(item.id, index));
+    const missing = keys.filter(key => !this.revisions.has(key));
+    if (missing.length) {
+      const { basis } = await core.dumpKeys(NS, missing);
+      for (const key of missing) if (basis?.[key] && !this.revisions.has(key)) this.revisions.set(key, basis[key]);
     }
-    await this.save(key, undefined);
+    keys.push("inbox/" + item.id);
+    await this.saveTogether(keys.map(key => ({ key })));
   }
   async purgeTrashItem(id, trashedAt) {
     const current = () => this.trashItems.find(item => item.id === id && item.trashedAt === trashedAt);
@@ -337,12 +317,8 @@ export class HubState extends EventTarget {
         this.trashItems = this.trashItems.map(entry => entry.id === id ? pending : entry);
         this.changed("trash");
       }
-      for (const [index] of (item.attachments || []).entries()) {
-        if (!current()?.purging) return false;
-        await this.removeAttachment(id, index);
-      }
       if (!current()?.purging) return false;
-      await this.dropItem(id);
+      await this.deleteCapture(item);
       this.trashItems = this.trashItems.filter(entry => entry.id !== id);
       this.changed("trash");
       return true;

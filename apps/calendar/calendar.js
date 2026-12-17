@@ -468,27 +468,18 @@ $("import-apply").onclick = async () => {
       for (const field of ["reminder", "color", "repeat"]) if (!p.event[field]) delete event[field];
       return { event, before: p.before };
     });
-    for (const { event, before } of batch) {
-      await save(event);
-      changes.push({ id: event.id, before, revised: event.revised, after: eventSnapshot(event) });
-    }
+    const undo = batch.map(({event, before}) => ({ id:event.id, before, revised:event.revised, after:eventSnapshot(event) }));
+    await hub.data.batch([
+      ...batch.map(({event}) => ({key:"events/" + event.id, value:event})),
+      {key:"device/calendar-import", value:undo},
+    ]);
+    for (const {event} of batch) events.set(event.id, event);
+    changes.push(...undo);
   } catch (err) {
     problem = String(err.message || err);
-    for (const change of changes.slice().reverse()) {
-      try {
-        const current = events.get(change.id);
-        if (!current || current.revised !== change.revised || (change.after && eventSnapshot(current)!==change.after)) continue;
-        if (change.before) await save(change.before); else await remove(current);
-        changes.splice(changes.indexOf(change), 1);
-      } catch {
-        problem = "Не удалось полностью отменить импорт. Оставшиеся записи доступны через «Отменить импорт». " + problem;
-      }
-    }
   }
   if (changes.length) {
     lastImport = changes;
-    try { await hub.data.set("device/calendar-import", changes); }
-    catch (err) { problem ||= String(err.message || err); }
     $("import-undo").textContent=`Отменить последний импорт (${changes.length})`;
     $("import-undo").hidden = false;
     choose(events.get(changes[0].id).date);
@@ -507,24 +498,27 @@ $("import-apply").onclick = async () => {
 $("import-undo").onclick = async () => {
   if (!lastImport?.length || importing) return;
   importBusy(true);
-  const remaining = [...lastImport];
+  const revert = [], remaining = [...lastImport];
   let restored = 0, edited = 0, problem = "";
   try {
-    while (remaining.length) {
-      const change = remaining.at(-1), current = events.get(change.id);
+    for (const change of lastImport) {
+      const current = events.get(change.id);
       if (!current || current.revised !== change.revised || (change.after && eventSnapshot(current)!==change.after)) edited++;
-      else {
-        if (change.before) await save(change.before); else await remove(current);
-        restored++;
-      }
-      remaining.pop();
+      else revert.push(change);
     }
+    await hub.data.batch([
+      ...revert.map(({id,before}) => before ? {key:"events/"+id, value:before} : {key:"events/"+id, deleted:true}),
+      {key:"device/calendar-import", value:[]},
+    ]);
+    for (const {id,before} of revert) {
+      if (before) events.set(id, before); else events.delete(id);
+    }
+    restored = revert.length;
+    remaining.length = 0;
+    lastImport = remaining;
+    importedReminder = "";
+    updatePermission();
   } catch (err) { problem = String(err.message || err); }
-  lastImport = remaining;
-  importedReminder = "";
-  updatePermission();
-  try { await hub.data.set("device/calendar-import", remaining); }
-  catch (err) { problem ||= String(err.message || err); }
   render(); invalidatePreview();
   $("import-undo").hidden = !remaining.length;
   $("import-status").textContent = `Отменено: ${restored}.${edited ? " Позднее изменённые события сохранены: " + edited + "." : ""}${problem ? " " + problem : ""}`;

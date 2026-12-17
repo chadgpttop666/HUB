@@ -210,7 +210,7 @@ export function openCommand(ctx) {
       const data = await collect(ctx.enabled, current, ctx.items());
       if (current()) { all = data; active = 0; render(); }
     } catch {
-      if (dlg.open) {
+      if (dlg.open && !dirty) {
         failure.textContent = "Не удалось выполнить поиск в приложениях";
         failure.hidden = false;
       }

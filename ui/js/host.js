@@ -4,7 +4,7 @@
    Страница собирается в srcdoc: хаб читает index.html приложения и вставляет в <head> политику CSP
    (сеть закрыта), <base> на папку приложения, токены темы, hub.css, данные приложения и hub-app.js. */
 import { core } from "./core.js";
-import { affectsSearch } from "./discovery.js";
+import { saveAppData } from "./persistence.js";
 import { affectsStatistics, chronosCategories, chronosTodayCard, readChronosActivity, statisticsDiary, statisticsReport } from "./statistics-data.js";
 import { metricPrefix, publishMetric, readMetrics } from "./app-metrics.js";
 import { calendarAction, reminderAction, confirmAppAlarm, checkedFiles, pickFiles } from "./app-api.js";
@@ -12,43 +12,10 @@ import { listKnowledgeTrash, changeKnowledgeTrash } from "./knowledge-trash.js";
 import { knowledgeCard, migrateListNotes, publishBookFile, publishBookReview, receiveKnowledgeDelivery, undoKnowledgeDelivery } from "./knowledge-import.js";
 
 const SANDBOX = "allow-scripts allow-downloads allow-modals";
-const randomToken = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
 const DELIVERY_DELAY = 4500;   // столько живёт «Отменить» после переноса
 
-const LS_CHARS = new RegExp("[" + String.fromCharCode(0x2028) + String.fromCharCode(0x2029) + "]", "g");
-export const safeJson = v => JSON.stringify(v).replace(/</g, "\\u003c").replace(LS_CHARS, c => "\\u" + c.charCodeAt(0).toString(16));
-const escAttr = s => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
-
-export function buildCsp(base, appBase, network, wasm = false) {
-  const hub = base;                     // папка с hub.css, шрифтами и hub-app.js
-  const own = appBase;                  // папка самого приложения
-  const net = (Array.isArray(network) ? network.slice(0, 32) : []).flatMap(value => {
-    if (typeof value !== "string" || value.length > 200 || !/^https:\/\/[a-z0-9.-]+(?::[0-9]+)?(?:\/[a-z0-9._~/-]*)?$/i.test(value)) return [];
-    try {
-      const url = new URL(value);
-      return url.hostname && !url.pathname.includes("//") ? [url.origin + url.pathname] : [];
-    } catch { return []; }
-  });
-  return [
-    "default-src 'none'",
-    `script-src 'unsafe-inline' ${wasm ? "'wasm-unsafe-eval' " : ""}${hub}_hub/ ${own}`,
-    `style-src 'unsafe-inline' ${hub}_hub/ ${own}`,
-    `font-src ${hub}_hub/ ${own} data:`,
-    `img-src ${own} ${hub}_hub/ data: blob:`,
-    `media-src ${own} data: blob:`,
-    `connect-src ${own} data: blob: ${net.join(" ")}`.trim(),
-    "worker-src blob:",
-    "frame-src 'none'",
-    "object-src 'none'",
-    "form-action 'none'",
-    `base-uri ${own}`,
-  ].join("; ");
-}
-
-export function injectPrelude(html, prelude) {
-  // Парсер встречает политику до любого байта пакета, включая его теги html/head.
-  return "<!doctype html><html><head>" + prelude + html;
-}
+import { loadFrame, randomToken } from "./app-frame.js";
+export { buildCsp, injectPrelude, safeJson } from "./app-frame.js";
 
 export class AppHost {
   constructor({ state, container, getTheme, getShortcuts, toast, onHotkey, onCard, onActivity, onOpenApp, onOpenMyDay, onOpenInbox, onPlanChange, onCelebrate }) {
@@ -132,74 +99,8 @@ export class AppHost {
     });
   }
 
-  async load(id, f) {
-    const app = this.apps.get(id);
-    const load = f.load = Symbol();
-    f.loaded = false;
-    const base = core.appBase();
-    const nativeFrames = core.nativeAppFrames?.();
-    const ticket = nativeFrames ? randomToken() : null;
-    const appBase = ticket ? `${base}_frames/${ticket}/` : `${base}${encodeURIComponent(id)}/`;
-    const entry = app.manifest.entry || "index.html";
-    const entryHtml = ticket ? core.appEntry(id, entry) : fetch(appBase + entry).then(response => {
-      if (!response.ok) throw new Error(`нет файла ${entry} (${response.status})`);
-      return response.text();
-    });
-    const current = () => this.frames.get(id) === f && f.load === load;
-    const [html, dump] = await Promise.all([entryHtml, f.queue.then(() => current() ? core.dump(id) : null)]);
-    if (!current()) return;
-    const session = f.session = randomToken();
-    f.basis = new Map(Object.entries(dump.basis || {}));
-    f.keys = new Set([...Object.keys(dump.json), ...Object.keys(dump.blobs)]);
-    f.runtimeReady = false;
-    f.watching = false;
-    f.patches = new Map();
-    f.patchId = 0;
-    const boot = { appId: id, session, platform: document.documentElement.dataset.platform || "pc", data: dump.json, blobs: dump.blobs, theme: this.getTheme(), shortcuts: this.getShortcuts(), visible: this.active === id, statisticsScreen: f.statisticsScreen, metricWriter: app.manifest.permissions?.metrics === true };
-    const network = (app.manifest.permissions && app.manifest.permissions.network) || [];
-    const csp = buildCsp(base, appBase, network, ["knowledge", "books"].includes(id) && app.source === "builtin");
-    const prelude =
-      `<meta http-equiv="Content-Security-Policy" content="${escAttr(csp)}">` +
-      `<base href="${escAttr(appBase)}">` +
-      `<link rel="stylesheet" href="${escAttr(base)}_hub/tokens.css">` +
-      `<link rel="stylesheet" href="${escAttr(base)}_hub/hub.css">` +
-      `<link rel="stylesheet" href="${escAttr(base)}_hub/app.css">` +
-      `<script>window.__HUB_BOOT__=${safeJson(boot)};</script>` +
-      `<script src="${escAttr(base)}_hub/hub-keys.js"></script>` +
-      `<script src="${escAttr(base)}_hub/hub-app.js"></script>` +
-      `<script src="${escAttr(base)}_hub/hub-ui.js"></script>` +
-      (["calendar", "chronos"].includes(id) && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/activity-colors.js"></script>` : "") +
-      (id === "chronos" && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/chronos-time.js"></script>` : "") +
-      (id === "books" && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/book-score.js"></script>` : "") +
-      (["statistics", "chronos"].includes(id) && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/statistics-model.js"></script>` : "");
-    const frameHtml = injectPrelude(html, prelude);
-    if (ticket) {
-      await core.appDocument(id, ticket, frameHtml, csp);
-      if (!current()) { void core.appDocumentClose(ticket).catch(() => {}); return; }
-      f.ticket = ticket;
-    }
-    f.inboxReady = false; f.sent.clear();
-    f.iframe.addEventListener("load", () => {
-      if (!current()) return;
-      f.loaded = true;
-      this.post(id, "app.visibility", this.active === id);
-      this.post(id, "app.shortcuts", this.getShortcuts());
-      if (f.pendingFiles) {
-        this.post(id, "app.files", f.pendingFiles);
-        f.pendingFiles = null;
-      }
-      if (f.pendingAction) {
-        this.post(id, f.pendingAction.event, f.pendingAction.value);
-        f.pendingAction = null;
-      }
-      if (f.refreshAfterLoad) {
-        f.refreshAfterLoad = false;
-        void this.refreshData(id);
-      }
-      void this.flushDeliveries(id);
-    }, { once: true });
-    if (ticket) f.iframe.src = appBase + "__document";
-    else f.iframe.srcdoc = frameHtml;
+  load(id, frame) {
+    return loadFrame(this, id, frame);
   }
 
   remove(id) {
@@ -630,22 +531,13 @@ export class AppHost {
           }
           break;
         }
+        case "data.batch":
         case "data.set":
         case "data.remove": {
-          const revisions = f.basis;
-          const key = String(p.key);
-          const job = this.enqueue(f, async () => {
-            current();
-            const basis = revisions.get(key) || {};
-            const saved = m.method === "data.set" ? await core.set(id, key, p.value, basis) : await core.remove(id, key, basis);
-            if (saved && typeof saved === "object") revisions.set(key, saved);
-            if (m.method === "data.set") f.keys.add(key); else f.keys.delete(key);
-            if (id === "chronos" && this.apps.get(id)?.source === "builtin") this.activityChanged([key]);
-            if (id === "knowledge" && this.apps.get(id)?.source === "builtin") this.knowledgeChanged([key]);
-            if(id==="books"||id==="calendar")window.dispatchEvent(new Event("hub-rule-input"));
-            if (affectsSearch(id, [key])) window.dispatchEvent(new Event("hub-search-refresh"));
-            this.statisticsChanged(id, [key]);
-          });
+          const entries = m.method === "data.batch" ? p.entries :
+            [{key: String(p.key), value: m.method === "data.set" ? p.value : undefined}];
+          if (!Array.isArray(entries)) throw Error("Ожидался список изменений");
+          const job = this.enqueue(f, () => saveAppData(this, f, id, entries, current, m.method === "data.batch"));
           try { await job; reply(true); }
           catch (err) {
             this.toast(`«${this.name(id)}»: не сохранилось — ${err.message || err}`, { tone: "danger", icon: "circle-alert", timeout: 8000 });
@@ -901,6 +793,14 @@ export class AppHost {
           permission("files"); active();
           const files = await pickFiles(this.name(id), p);
           active(); reply(files);
+          break;
+        }
+        case "files.saveAttachment": {
+          permission("files"); active();
+          if (id !== "knowledge" || this.apps.get(id)?.source !== "builtin" || !core.saveAttachment) {
+            throw Error("Доступно встроенной Базе знаний");
+          }
+          reply(await core.saveAttachment(p.record));
           break;
         }
         case "files.openPdf":

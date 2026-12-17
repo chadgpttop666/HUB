@@ -189,4 +189,28 @@ try {
   await form.waitFor({state:"detached"});
   assert.deepEqual(await page.evaluate(() => window.linkVersions), [{pc:2}]);
   console.log("Проверены страницы поиска, скрытие конфликтов и версия связей");
+  const incremental = await page.evaluate(async () => {
+    const {core} = window.__hubShell;
+    const {collect, find, clearSearchIndex, recordsChanged} = await import("/js/discovery.js");
+    const enabled = ns => ns === "calendar" || ns === "books";
+    const query = () => collect(enabled, () => true);
+    clearSearchIndex();
+    await core.set("calendar", "events/refresh", {id:"refresh", title:"Старый сеанс"});
+    await query();
+    const calls = [], dump = core.dump.bind(core), keys = core.dumpKeys.bind(core);
+    core.dump = (ns, ...args) => { if (ns !== "hub") calls.push(ns); return dump(ns, ...args); };
+    core.dumpKeys = (ns, list) => { calls.push(...list); return keys(ns, list); };
+    await core.set("calendar", "events/refresh", {id:"refresh", title:"Обновлённый сеанс"});
+    const rows = await query();
+    const matched = [...find(rows, "обновленный сеанс")].map(r => r.id);
+    localStorage.removeItem("hubdev:calendar:events/refresh");
+    recordsChanged(["calendar"], {calendar:["events/refresh"]});
+    const after = await query();
+    const reads = calls.slice();
+    clearSearchIndex();
+    await query();
+    return {matched, removed:!after.has("calendar/refresh"), reads, rebuilt:calls.includes("books")};
+  });
+  assert.deepEqual(incremental, {matched:["refresh"], removed:true, reads:["events/refresh","events/refresh"], rebuilt:true});
+  console.log("Индекс перечитывает изменённую запись и удаляет её при внешнем обновлении");
 }finally{await browser?.close();server.kill();}
