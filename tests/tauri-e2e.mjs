@@ -246,6 +246,40 @@ try {
     }
   });
 
+  await test("Пакет с вложением передаётся целиком, устаревшая правка отклоняется", async () => {
+    const id = await pc.js(async () => {
+      const { state, core } = window.__hubShell;
+      const file = new File(["batch-120"], "пример.txt", { type:"text/plain" });
+      const item = await state.addWithFiles("Проверка пакета", {}, [file]);
+      const key = "inbox/" + item.id;
+      const rejected = await core.batch("hub", [
+        {key:"inbox/not-committed", value:{id:"not-committed"}, basis:{}},
+        {key, value:{...item, text:"устаревшая"}, basis:{}},
+      ]).then(() => false, () => true);
+      if (!rejected || await core.get("hub","inbox/not-committed") || (await core.get("hub",key)).text !== item.text) {
+        throw Error("Часть отклонённого пакета попала в базу");
+      }
+      await core.syncNow();
+      return item.id;
+    });
+    await pc.until(async () => {
+      const status = await window.__hubShell.core.syncStatus();
+      return status.state === "idle" && status.pending === 0;
+    }, 40000, "отправка пакета");
+    await phone.js(async () => window.__hubShell.core.syncNow());
+    await phone.until(async id => {
+      const {state} = window.__hubShell;
+      const item = state.items.find(entry => entry.id === id);
+      return item?.text === "Проверка пакета" && await (await state.readAttachment(item, 0)).text() === "batch-120";
+    }, 40000, "получены и запись, и файл", id);
+    assert(await pc.js(async id => {
+      const {state, core} = window.__hubShell;
+      const removed = await state.take(id);
+      return removed?.id === id && !await core.get("hub", "inbox-files/" + id + "/0") && !await core.get("hub", "inbox/" + id);
+    }, id), "отмена удалила запись и вложение");
+
+  });
+
   await test("Новый ключ восстановления доходит до Drive и второго устройства", async () => {
     const readKeys = dir => JSON.parse(readFileSync(join(dir, "keys.json"), "utf8"));
     const old = readKeys(pc.dataDir);

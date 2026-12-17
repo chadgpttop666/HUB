@@ -58,7 +58,7 @@ jobs:
           node tests/rc.mjs
           node tests/features.mjs
           node tests/workspace.mjs
-          npm run bench
+          npm run bench -- --full
 
       - name: Библиотеки Tauri для Linux
         run: |

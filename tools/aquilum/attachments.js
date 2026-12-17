@@ -140,6 +140,7 @@ export function attachmentUrl(workspace, target) {
 }
 
 export async function downloadAttachment(record) {
+  if (hub.files.saveAttachment) return hub.files.saveAttachment(record);
   const url = URL.createObjectURL(await readAttachment(record));
   const link = document.createElement("a");
   link.href = url;

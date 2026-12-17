@@ -2,6 +2,7 @@
 //! список приложений, протокол hubapp:// для песочниц, уведомления, Ctrl+Alt+Пробел.
 
 mod backup;
+mod attachment;
 mod checkpoint;
 #[cfg(test)]
 mod load_test;
@@ -52,12 +53,13 @@ struct Paths {
 /* ───────── данные ───────── */
 
 #[tauri::command]
-async fn data_dump(app: AppHandle, ns: String, prefix: Option<String>, search: Option<bool>) -> Result<Dump, String> {
+async fn data_dump(app: AppHandle, ns: String, prefix: Option<String>, search: Option<bool>, startup: Option<bool>) -> Result<Dump, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let store = app.state::<Store>();
         match prefix {
             Some(prefix) if search == Some(true) => store.search_dump(&ns, &prefix),
             Some(prefix) => store.dump_prefix(&ns, &prefix),
+            None if startup == Some(true) => store.startup(&ns),
             None => store.dump(&ns),
         }
     }).await.map_err(|error| error.to_string())?
@@ -96,6 +98,26 @@ async fn data_stat(store: State<'_, Store>, ns: String, key: String) -> Result<O
 #[tauri::command]
 async fn data_preview(store: State<'_, Store>, ns: String, key: String) -> Result<RecordPreview, String> {
     store.record_preview(&ns, &key)
+}
+
+#[tauri::command]
+async fn data_batch(window: WebviewWindow, request: Request<'_>) -> Result<Vec<Option<Clock>>, String> {
+    trusted_shell(&window)?;
+    let session = window.state::<Store>().session();
+    let InvokeBody::Raw(packet) = request.body() else { return Err("Ожидался пакет изменений".into()); };
+    let packet = packet.clone();
+    let app = window.app_handle().clone();
+    let (ns, keys, revisions) = tauri::async_runtime::spawn_blocking(move ||
+        app.state::<Store>().apply_batch(session, &packet)
+    ).await.map_err(|e| e.to_string())??;
+    if keys.iter().any(|key| reminders::is_reminder_key(&ns, key)) {
+        window.state::<reminders::Reminders>().changed();
+    }
+    #[cfg(desktop)]
+    if ns == "chronos" {
+        for key in &keys { desktop::chronos_data_changed(&window, key); }
+    }
+    Ok(revisions)
 }
 
 #[tauri::command]
@@ -140,6 +162,25 @@ async fn blob_put(store: State<'_, Store>, request: Request<'_>) -> Result<Optio
         InvokeBody::Raw(bytes) => store.set_blob_from(&ns, &key, &mime, bytes, basis),
         InvokeBody::Json(_) => Err("ожидались байты".into()),
     }
+}
+
+#[tauri::command]
+async fn save_attachment(window: WebviewWindow, record: Value) -> Result<bool, String> {
+    trusted_shell(&window)?;
+    let session = window.state::<Store>().session();
+    let name = record["name"].as_str().ok_or("Укажите имя вложения")?
+        .chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c })
+        .take(200).collect::<String>();
+    if name.trim().is_empty() || name == "." || name == ".." { return Err("Недопустимое имя файла".into()); }
+    let Some(path) = pick_export(&window, name, false).await? else { return Ok(false); };
+    trusted_shell(&window)?;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<Store>();
+        let mut reader = attachment::Attachment::open(&store, session, &record)?;
+        write_export(&app, path, &mut reader)?;
+        Ok(true)
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -819,12 +860,14 @@ pub fn run() {
             data_get,
             data_stat,
             data_preview,
+            data_batch,
             data_set,
             data_remove,
             data_conflict_blob,
             blob_get,
             blob_put,
             save_export,
+            save_attachment,
             backup_export,
             hubsvc::backup_restore,
             apps_list,

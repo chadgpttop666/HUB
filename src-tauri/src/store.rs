@@ -13,6 +13,8 @@
 //! а `encrypt_all` переписывает их зашифрованными.
 //! Каждое изменение через обычные set/remove попадает в список для синхронизации (`take_changes`).
 
+mod batch;
+
 use crate::crypto::{self, DataKey};
 use crate::sync::{Clock, Op, Revision};
 use serde::{Deserialize, Serialize};
@@ -36,6 +38,9 @@ pub struct Store {
     last_change: AtomicU64,
     mutation: Mutex<()>,
     recovery_needed: AtomicBool,
+    batch_pending: AtomicBool,
+    batch_epoch: AtomicU64,
+    file_epoch: AtomicU64,
     revisions: Mutex<Revisions>,
 }
 
@@ -114,6 +119,8 @@ pub struct Stat {
 
 #[derive(Serialize, Debug, Default)]
 pub struct Dump {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deferred: Vec<String>,
     pub json: Map<String, Value>,
     pub blobs: Map<String, Value>,
     pub basis: BTreeMap<String, Clock>,
@@ -122,6 +129,7 @@ pub struct Dump {
 #[derive(Clone, Copy)]
 enum Projection<'a> {
     Full,
+    Startup,
     Fields(&'a [&'a str]),
     Search { store: &'a Store, session: u64 },
 }
@@ -262,7 +270,7 @@ fn remove_if_exists(path: &Path) -> Result<(), String> {
 
 impl Store {
     pub fn new(root: PathBuf) -> Self {
-        Store { session: AtomicU64::new(0), root, lock: Mutex::new(()), key: RwLock::new(None), outbox: None, changes: Mutex::default(), last_change: AtomicU64::new(0), mutation: Mutex::default(), recovery_needed: AtomicBool::new(false), revisions: Mutex::default() }
+        Store { session: AtomicU64::new(0), root, lock: Mutex::new(()), key: RwLock::new(None), outbox: None, changes: Mutex::default(), last_change: AtomicU64::new(0), mutation: Mutex::default(), recovery_needed: AtomicBool::new(false), batch_pending: AtomicBool::default(), batch_epoch: AtomicU64::default(), file_epoch: AtomicU64::default(), revisions: Mutex::default() }
     }
 
     pub fn with_outbox(root: PathBuf, outbox: PathBuf) -> Self {
@@ -273,6 +281,7 @@ impl Store {
     pub fn load_outbox(&self) -> Result<(), String> {
         let Some(dir) = &self.outbox else { return Ok(()) };
         let _g = self.mutation_guard();
+        self.recover_batch(dir)?;
         self.recover_write(dir)?;
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
@@ -296,7 +305,8 @@ impl Store {
     }
 
     pub fn set_key(&self, key: Option<DataKey>) {
-        *self.key.write().unwrap_or_else(|e| e.into_inner()) = key;
+        let mut active = self.key.write().unwrap_or_else(|e| e.into_inner());
+        *active = key;
         self.session.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -453,6 +463,9 @@ impl Store {
 
     // Вызывается под mutation, в том числе перед чтением для отправки в облако.
     pub(crate) fn recover_if_needed(&self) -> Result<(), String> {
+        if self.batch_pending.load(Ordering::Acquire) {
+            if let Some(dir) = &self.outbox { self.recover_batch(dir)?; }
+        }
         if self.recovery_needed.load(Ordering::Acquire) {
             if let Some(dir) = &self.outbox { self.recover_write(dir)?; }
         }
@@ -513,6 +526,9 @@ impl Store {
     /// Маркер можно снять только после записи состояния журнала на диск.
     pub(crate) fn acknowledge_changes(&self, included: impl Fn(&Change) -> bool) -> Result<(), String> {
         let mut changes = self.changes.lock().unwrap_or_else(|e| e.into_inner());
+        if self.batch_pending.load(Ordering::Acquire) {
+            return Err("Не завершено восстановление очереди".into());
+        }
         let mut result = Ok(());
         changes.retain(|id, change| {
             if !included(change) {
@@ -566,6 +582,14 @@ impl Store {
         self.lock.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn readable_files(&self) -> Result<std::sync::MutexGuard<'_, ()>, String> {
+        let guard = self.guard();
+        if self.batch_pending.load(Ordering::Acquire) {
+            return Err("Не завершено восстановление записей. Проверьте диск и откройте Хаб заново.".into());
+        }
+        Ok(guard)
+    }
+
     pub fn set_json(&self, ns: &str, key: &str, value: &Value) -> Result<(), String> {
         self.set_json_from(ns, key, value, None).map(|_| ())
     }
@@ -587,7 +611,8 @@ impl Store {
     fn set_json_bytes(&self, ns: &str, key: &str, bytes: &[u8]) -> Result<(), String> {
         let base = self.key_base(ns, key)?;
         let bytes = crypto::seal_record(&self.data_key()?, &record_context(ns, key, "json"), bytes);
-        let _g = self.guard();
+        let _g = self.readable_files()?;
+        self.file_epoch.fetch_add(1, Ordering::Release);
         write_atomic(&with_ext(&base, ".json"), &bytes)?;
         remove_if_exists(&with_ext(&base, ".bin"))?;
         remove_if_exists(&with_ext(&base, ".type"))?;
@@ -607,7 +632,8 @@ impl Store {
         let data_key = self.data_key()?;
         let sealed = crypto::seal_record(&data_key, &record_context(ns, key, "bin"), bytes);
         let mime = crypto::seal_record(&data_key, &record_context(ns, key, "type"), mime.as_bytes());
-        let _g = self.guard();
+        let _g = self.readable_files()?;
+        self.file_epoch.fetch_add(1, Ordering::Release);
         write_atomic(&with_ext(&base, ".bin"), &sealed)?;
         write_atomic(&with_ext(&base, ".type"), &mime)?;
         remove_if_exists(&with_ext(&base, ".json"))?;
@@ -615,6 +641,7 @@ impl Store {
     }
 
     pub fn get_json(&self, ns: &str, key: &str) -> Result<Option<Value>, String> {
+        let _files = self.readable_files()?;
         let path = with_ext(&self.key_base(ns, key)?, ".json");
         match fs::read(&path) {
             Ok(b) => serde_json::from_slice(&crypto::open_record(&self.data_key()?, &record_context(ns, key, "json"), &b)?).map(Some).map_err(|e| format!("{}: {e}", path.display())),
@@ -624,6 +651,7 @@ impl Store {
     }
 
     pub fn get_blob(&self, ns: &str, key: &str) -> Result<Option<Vec<u8>>, String> {
+        let _files = self.readable_files()?;
         let path = with_ext(&self.key_base(ns, key)?, ".bin");
         match fs::read(&path) {
             Ok(b) => Ok(Some(crypto::open_record(&self.data_key()?, &record_context(ns, key, "bin"), &b)?)),
@@ -633,6 +661,7 @@ impl Store {
     }
 
     pub fn stat(&self, ns: &str, key: &str) -> Result<Option<Stat>, String> {
+        let _files = self.readable_files()?;
         let base = self.key_base(ns, key)?;
         let dkey = self.data_key()?;
         if let Some(size) = record_size(&with_ext(&base, ".json"))? {
@@ -672,7 +701,8 @@ impl Store {
         self.data_key()?;
         let base = self.key_base(ns, key)?;
         let ns_dir = self.ns_dir(ns)?;
-        let _g = self.guard();
+        let _g = self.readable_files()?;
+        self.file_epoch.fetch_add(1, Ordering::Release);
         for ext in [".json", ".bin", ".type"] {
             remove_if_exists(&with_ext(&base, ext))?;
         }
@@ -711,29 +741,50 @@ impl Store {
         write(namespaces)
     }
 
-    /// Ядро заменяет целые файлы через write_atomic. Жёсткие ссылки сохраняют
-    /// их зашифрованные версии на момент снимка даже при удалении оригинала.
+    /// Файлы заменяются целиком. Снимаем жёсткие ссылки без блокировки
+    /// редакторов, затем под блокировкой проверяем, что снимок однороден.
     pub(crate) fn export_snapshot(&self, write: impl FnOnce(&Store, Vec<String>) -> Result<(), String>) -> Result<(), String> {
-        let snapshot = self.root.parent().and_then(|dir| tempfile::tempdir_in(dir).ok());
-        let Some(dir) = snapshot else { return self.backup_snapshot(|names| write(self, names)) };
-        let frozen = Store::new(dir.path().to_owned());
-        let mut namespaces = None;
-        self.backup_snapshot(|names| {
-            let _files = self.guard();
-            for ns in &names {
-                if link_records(&self.root.join(ns), &frozen.root.join(ns)).is_err() {
-                    // Например, FAT не поддерживает жёсткие ссылки.
-                    return Ok(());
-                }
+        self.snapshot_with(link_records, write)
+    }
+
+    fn snapshot_with(
+        &self, mut link: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+        write: impl FnOnce(&Store, Vec<String>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let session = self.session();
+        let stamp = || (self.file_epoch.load(Ordering::Acquire), self.batch_epoch.load(Ordering::Acquire));
+        for locked in [false, true] {
+            let Some(dir) = self.root.parent().and_then(|dir| tempfile::tempdir_in(dir).ok()) else { break };
+            let frozen = Store::new(dir.path().to_owned());
+            let mut names = Vec::new();
+            let mut before = (0, 0);
+            let mut linked = false;
+            let mut copy = |names: &[String]| names.iter().all(|ns|
+                link(&self.root.join(ns), &frozen.root.join(ns)).is_ok());
+            self.backup_snapshot(|list| {
+                let _files = self.readable_files()?;
+                if self.session() != session { return Err(LOCKED.into()); }
+                before = stamp();
+                names = list;
+                if locked { linked = copy(&names); }
+                Ok(())
+            })?;
+            if !locked { linked = copy(&names); }
+            {
+                let _mutation = self.mutation_guard();
+                let _files = self.readable_files()?;
+                if self.session() != session { return Err(LOCKED.into()); }
+                if !locked && stamp() != before { continue; }
+                if !linked { break; }
+                frozen.set_key(Some(self.data_key()?));
             }
-            frozen.set_key(Some(self.data_key()?));
-            namespaces = Some(names);
-            Ok(())
-        })?;
-        match namespaces {
-            Some(names) => write(&frozen, names),
-            None => self.backup_snapshot(|names| write(self, names)),
+            return write(&frozen, names);
         }
+        // Файловые системы без жёстких ссылок сохраняют прежнюю гарантию снимка.
+        self.backup_snapshot(|names| {
+            if self.session() != session { return Err(LOCKED.into()); }
+            write(self, names)
+        })
     }
 
     pub(crate) fn backup_inventory(&self, ns: &str) -> Result<Dump, String> {
@@ -748,6 +799,10 @@ impl Store {
         self.dump_dir(ns, Some(prefix), Projection::Full)
     }
 
+    pub fn startup(&self, ns: &str) -> Result<Dump, String> {
+        self.dump_dir(ns, None, Projection::Startup)
+    }
+
     pub fn json_fields(&self, ns: &str, prefix: &str, fields: &[&str]) -> Result<Map<String, Value>, String> {
         Ok(self.dump_dir(ns, Some(prefix), Projection::Fields(fields))?.json)
     }
@@ -756,14 +811,24 @@ impl Store {
     // Долгий обход не удерживает очередь записей. Изменения запускают обновление
     // выдачи в оболочке. Версии для редактирования по-прежнему читаются в dump_dir.
     pub fn search_dump(&self, ns: &str, prefix: &str) -> Result<Dump, String> {
+        let epoch = {
+            let _files = self.readable_files()?;
+            self.batch_epoch.load(Ordering::Acquire)
+        };
         let projection = Projection::Search { store: self, session: self.session() };
         let key = self.data_key()?;
         let dir = self.key_base(ns, prefix)?;
         let mut parts = prefix.split('/').map(str::to_owned).collect();
         let mut out = Dump::default();
-        walk(&dir, ns, &mut parts, &mut out, &key, projection)?;
-        let _files = self.guard(); // Если база заменена во время обхода, отбросить результат.
+        let scan = walk(&dir, ns, &mut parts, &mut out, &key, projection);
+        let files = self.readable_files()?;
         projection.check_session()?;
+        if epoch != self.batch_epoch.load(Ordering::Acquire) {
+            // При пересечении с публикацией перечитываем набор целиком.
+            drop(files);
+            return self.dump_dir(ns, Some(prefix), projection);
+        }
+        scan?;
         Ok(out)
     }
 
@@ -775,9 +840,9 @@ impl Store {
             None => (self.ns_dir(ns)?, Vec::new()),
         };
         let mut out = Dump::default();
-        let _g = self.guard();
+        let _g = self.readable_files()?;
         if dir.exists() { walk(&dir, ns, &mut parts, &mut out, &key, projection)?; }
-        if matches!(projection, Projection::Full) {
+        if matches!(projection, Projection::Full | Projection::Startup) {
             if let Some(revisions) = self.revisions.lock().unwrap_or_else(|e| e.into_inner()).namespaces.get(ns) {
                 let with_clock = |(key, rev): (&String, &Revision)| (key.clone(), rev.clock());
                 out.basis = if let Some(prefix) = prefix {
@@ -789,6 +854,7 @@ impl Store {
                 };
             }
         }
+        projection.check_session()?;
         Ok(out)
     }
 
@@ -1014,7 +1080,7 @@ fn walk(dir: &Path, ns: &str, prefix: &mut Vec<String>, out: &mut Dump, dkey: &D
         }
         let (stem, kind) = if let Some(s) = name.strip_suffix(".json") {
             (s, "json")
-        } else if let Some(s) = name.strip_suffix(".bin").filter(|_| matches!(projection, Projection::Full)) {
+        } else if let Some(s) = name.strip_suffix(".bin").filter(|_| matches!(projection, Projection::Full | Projection::Startup)) {
             (s, "bin")
         } else {
             continue; // .type, .tmp и чужие файлы
@@ -1023,6 +1089,18 @@ fn walk(dir: &Path, ns: &str, prefix: &mut Vec<String>, out: &mut Dump, dkey: &D
         let key = if prefix.is_empty() { seg } else { format!("{}/{}", prefix.join("/"), seg) };
         if searching && !search_key(ns, &key) { continue; }
         if !ft.is_file() { return Err(format!("Недопустимый файл данных: {ns}/{key}")); }
+        if matches!(projection, Projection::Startup) {
+            // До первого get достаточно имени файла. Оболочка знает версию каждого ключа.
+            if kind == "bin" {
+                out.blobs.insert(key, serde_json::json!({}));
+                continue;
+            }
+            if (ns == "knowledge" && key.starts_with("versions/")) ||
+                (ns == "books" && ["reviews/", "reading/", "materials/"].iter().any(|p| key.starts_with(p))) {
+                out.deferred.push(key);
+                continue;
+            }
+        }
         if kind == "json" {
             let bytes = match fs::read(&path) {
                 Ok(bytes) => bytes,
@@ -1032,7 +1110,7 @@ fn walk(dir: &Path, ns: &str, prefix: &mut Vec<String>, out: &mut Dump, dkey: &D
             let plain = crypto::open_record(dkey, &record_context(ns, &key, "json"), &bytes)?;
             let mut value = serde_json::from_slice::<Value>(&plain).map_err(|e| e.to_string())?;
             match projection {
-                Projection::Full => {}
+                Projection::Full | Projection::Startup => {}
                 Projection::Fields(fields) => {
                     let Some(object) = value.as_object_mut() else { continue };
                     object.retain(|name, _| fields.contains(&name.as_str()));
@@ -1057,6 +1135,48 @@ mod tests {
         let s = Store::new(dir.path().to_path_buf());
         s.set_key(Some(DataKey::random()));
         (dir, s)
+    }
+
+    #[test]
+    fn snapshot_retries_after_a_quiet_write_during_linking() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::new(dir.path().join("data"));
+        s.set_key(Some(DataKey::random()));
+        s.set_json("books", "a", &json!(1)).unwrap();
+        let mut calls = 0;
+        s.snapshot_with(|src, dst| {
+            calls += 1;
+            link_records(src, dst)?;
+            if calls == 1 {
+                assert!(s.mutation.try_lock().is_ok());
+                assert!(s.lock.try_lock().is_ok());
+                s.set_json_quiet("books", "a", &json!(2)).unwrap();
+                s.set_json("other", "b", &json!(3)).unwrap();
+            }
+            Ok(())
+        }, |snapshot, names| {
+            assert_eq!(names, ["books", "other"]);
+            assert_eq!(snapshot.get_json("books","a")?, Some(json!(2)));
+            assert_eq!(snapshot.get_json("other","b")?, Some(json!(3)));
+            Ok(())
+        }).unwrap();
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn startup_defers_history_books_and_blob_metadata() {
+        let (_dir, s) = store();
+        for (ns, key) in [("knowledge", "versions/n/1"), ("books", "reviews/b")] {
+            s.set_json(ns, key, &json!("private history")).unwrap();
+            s.set_json(ns, "current", &json!(true)).unwrap();
+            s.set_blob(ns, "file", "image/png", b"picture").unwrap();
+            let start = s.startup(ns).unwrap();
+            assert_eq!(start.json.len(), 1);
+            assert_eq!(start.deferred, [key]);
+            assert_eq!(start.blobs["file"], json!({}));
+            assert_eq!(start.basis, s.dump(ns).unwrap().basis);
+            assert_eq!(s.get_json(ns,key).unwrap(), Some(json!("private history")));
+        }
     }
 
     #[test]

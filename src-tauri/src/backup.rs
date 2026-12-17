@@ -135,18 +135,9 @@ fn validate_links(store: &Store, record: &Record, value: &Value) -> Result<(), S
             }
         }
         "knowledge" if record.key.starts_with("attachments/") && record.key.ends_with("/meta") => {
-            const CHUNK: u64 = 4 * 1024 * 1024;
+            use crate::attachment::{layout, CHUNK};
             let base = record.key.trim_end_matches("/meta");
-            let size = value["size"].as_u64().filter(|&size| size <= 32 * CHUNK);
-            let size = size.filter(|size| value["base"] == base && value["count"].as_u64() == Some(size.div_ceil(CHUNK)))
-                .ok_or_else(|| format!("Некорректное описание вложения Базы знаний: {base}"))?;
-            let directory = if let Some(revision) = value.get("chunkRevision") {
-                let revision = revision.as_str().filter(|id| id.len() == 36 && id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-'))
-                    .ok_or_else(|| format!("Некорректная версия вложения Базы знаний: {base}"))?;
-                format!("{base}/revisions/{revision}")
-            } else {
-                format!("{base}/chunks")
-            };
+            let (directory, size) = layout(base, value)?;
             for index in 0..size.div_ceil(CHUNK) {
                 validate_file(store, record, &format!("{directory}/{index}"), Some((size - index * CHUNK).min(CHUNK)))?;
             }

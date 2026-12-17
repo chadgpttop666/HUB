@@ -197,11 +197,20 @@ fn run_command(
         }
         Ok(log)
     });
-    if let (Some(data), Some(mut pipe)) = (stdin, child.stdin.take()) {
-        let data = data.to_vec();
-        std::thread::spawn(move || pipe.write_all(&data));
-    }
-    let status = wait_for_child(&mut child, timeout, cancelled)?;
+    // Поток записи заимствует исходные байты. Не дублируем целое вложение
+    // ради передачи в дочерний процесс и проверяем результат записи в канал.
+    let status = std::thread::scope(|scope| -> Result<ExitStatus, String> {
+        let writer = stdin.zip(child.stdin.take()).map(|(data, mut pipe)| scope.spawn(move || {
+            for part in data.chunks(256 * 1024) { pipe.write_all(part)?; }
+            std::io::Result::Ok(())
+        }));
+        let status = wait_for_child(&mut child, timeout, cancelled)?;
+        if let Some(writer) = writer {
+            let result = writer.join().map_err(|_| "Прервалась передача в rclone")?;
+            if status.success() { result.map_err(|e| format!("Не удалось передать данные в rclone: {e}"))?; }
+        }
+        Ok(status)
+    })?;
     let stdout = read_out.join().map_err(|_| "Не удалось прочитать вывод rclone")?.map_err(|e| e.to_string())?;
     let stderr = read_err.join().map_err(|_| "Не удалось прочитать журнал rclone")?.map_err(|e| e.to_string())?;
     Ok(Output { ok: status.success(), code: status.code().unwrap_or(-1), stdout, stderr })

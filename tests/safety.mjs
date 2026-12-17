@@ -145,14 +145,30 @@ try {
   const repetition = hub.frameLocator('iframe[data-app="repetition"]');
   await repetition.locator("#tab-rep").waitFor();
   await hub.evaluate(() => {
-    const {core} = window.__hubShell;
-    const set = core.set.bind(core);
-    core.set = async (ns, key, value, ...args) => {
-      if (ns === "repetition" && ((key === "localstorage/rollback" && value === "bad") ||
-          (key.startsWith("indexeddb/failure/s/") && value?.reject))) throw new Error("Нет места");
-      return set(ns, key, value, ...args);
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key, value) {
+      if ((key.endsWith("repetition:localstorage/rollback") && JSON.parse(value) === "bad") ||
+          (key.includes("repetition:indexeddb/failure/s/") && JSON.parse(value)?.reject)) {
+        throw new Error("Нет места");
+      }
+      return write.call(this, key, value);
     };
   });
+  const atomic = await repetition.locator("body").evaluate(async () => {
+    const { data } = hub;
+    const notices = [];
+    const stop = data.watch("batch/", (changes, source) => {
+      if (source.source === "local") notices.push([changes.length, data.peek("batch/count")]);
+    });
+    await data.batch([{key:"batch/count", value:1}, {key:"batch/blob", value:new Blob(["abc"])}]);
+    const file = await (await data.get("batch/blob")).text();
+    const duplicate = await data.batch([{key:"batch/count", value:2}, {key:"batch/count", deleted:true}])
+      .then(() => false, () => true);
+    await data.batch([{key:"batch/count", value:3}, {key:"batch/blob", deleted:true}]);
+    stop();
+    return {notices, file, duplicate, keys:await data.keys("batch/")};
+  });
+  assert.deepEqual(atomic, {notices:[[2,1],[2,3]], file:"abc", duplicate:true, keys:["batch/count"]});
   const result = await repetition.locator("body").evaluate(async () => {
     localStorage.setItem("rollback", "first");
     localStorage.setItem("rollback", "bad");

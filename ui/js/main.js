@@ -4,7 +4,7 @@ import { alarmSettings } from "./alarm-settings.js";
 import { settingsSearch, settingsNavigation } from "./settings-search.js";
 import { phoneLifecycle } from "./phone.js";
 import { arrange, editLayout } from "./layout-editor.js";
-import { HubState, captureNeedsReview, tagsOf, setDevice, DEVICE } from "./state.js";
+import { HubState, captureNeedsReview, setDevice, DEVICE } from "./state.js";
 import { AppHost } from "./host.js";
 import { runSetup, runLock } from "./lock.js";
 import { renderSyncSettings, setSyncStatus, syncPill, syncPillTarget, syncStatus, setSyncProgress, updateSyncFolderList, updateSyncSettingsStatus } from "./syncui.js";
@@ -12,7 +12,7 @@ import { watchSecrets } from "./secret.js";
 import { pickAndInstall, uninstall, watchDrops } from "./install.js";
 import { themeEditor, greetingText } from "./themes.js";
 import { openCommand } from "./command.js";
-import { affectsSearch } from "./discovery.js";
+import { clearSearchIndex, recordsChanged } from "./discovery.js";
 import { aiGuide, showAiPrompt } from "./help.js";
 import { renderUpdates } from "./updates.js";
 import { cachedThemeSchedule, canonicalThemeId, themeAt, themeScheduleFor, validThemeTime } from "./theme-time.js";
@@ -21,8 +21,8 @@ import { bindStorage, openBackupExport } from "./backup.js";
 import { createMyDay } from "./my-day.js";
 import { dayPrefix, shiftDay } from "./my-day-data.js";
 import { dayReviewSources, readChronosActivity } from "./statistics-data.js";
-import { checkedFiles, clipboardFiles, pickFiles } from "./app-api.js";
-import { isFileDrag, photoType } from "./capture-files.js";
+import { createCapture } from "./inbox-capture.js";
+import { photoType } from "./capture-files.js";
 import { createVoiceCapture, voiceBlob } from "./voice.js";
 import { celebrate } from "./celebration.js";
 import { editShortcut, getShortcut, loadShortcuts, matchesKey, matchShellKey, renderShortcuts,
@@ -494,150 +494,10 @@ function bumpInboxCard() {
 }
 
 /* ───────── строка ввода ───────── */
-let lastAdded = null;
-const captureFiles = new Map();
-function attachCapture(form, files) {
-  if (!unlocked || !form?.isConnected || !files.length) return;
-  captureFiles.set(form, checkedFiles([...(captureFiles.get(form) || []), ...files]));
-  form.querySelector(".hub-capture__input").dispatchEvent(new Event("input"));
-}
-function captureAt(element) {
-  if ($("dialog[open]")) return null;
-  return element?.closest?.("#capture-main, #capture-compact") || (view.name === "today" ? $("#capture-main") : null);
-}
-document.addEventListener("dragover", event => {
-  if (!unlocked || !isFileDrag(event)) return;
-  event.preventDefault();
-  event.dataTransfer.dropEffect = captureAt(event.target) ? "copy" : "none";
+const { setupCapture, attachCapture, captureAt, focusCapture, undoCapture, rememberCapture, resetCapture } = createCapture({
+  state, isUnlocked: () => unlocked, screen: () => view.name, focusApp: () => host.focus(host.active),
+  go, toast, esc, bumpInboxCard, UNSORTED,
 });
-document.addEventListener("drop", event => {
-  if (!unlocked || !isFileDrag(event)) return;
-  event.preventDefault();
-  try { attachCapture(captureAt(event.target), Array.from(event.dataTransfer.files)); }
-  catch (error) { toast(error.message, { tone: "danger", icon: "circle-alert" }); }
-});
-
-function setupCapture(form) {
-  const input = form.querySelector(".hub-capture__input");
-  const send = form.querySelector(".hub-capture__send");
-  const note = form.querySelector(".hub-capture__note");
-  const compact = form.classList.contains("hub-capture--compact");
-  const attach = form.querySelector("[data-capture-files]");
-  const files = () => captureFiles.get(form) || [];
-  let saving = false, picking = false;
-  const idle = () => compact ? "" : `${shortcutLabel(getShortcut("submit"))} — сохранить, разобрать можно потом`;
-  let okTimer = null;
-  function showIdle() {
-    note.classList.remove("is-ok");
-    const tags = tagsOf(input.value);
-    if (tags.length) note.innerHTML = `<span>метки:</span>${tags.map(t => `<span class="hub-tag">#${esc(t)}</span>`).join("")}`;
-    else note.textContent = idle();
-    if (files().length) note.innerHTML = `<span>${files().map(file => esc(file.name)).join(", ")}</span><button class="hub-btn hub-btn--quiet hub-btn--sm" type="button" data-capture-clear>Убрать файлы</button>`;
-  }
-  form.addEventListener("paste", event => {
-    const pasted = clipboardFiles(event);
-    if (!pasted.length || saving) return;
-    event.preventDefault();
-    try { attachCapture(form, pasted); }
-    catch (error) { toast(error.message, { tone: "danger", icon: "circle-alert" }); }
-  });
-  attach?.addEventListener("click", async () => {
-    picking = true;
-    try {
-      const picked = await pickFiles("Корзина", { multiple: true, paste: true });
-      attachCapture(form, picked);
-    } catch (error) { toast(error.message, { tone: "danger" }); }
-    finally {
-      picking = false;
-      if (compact && html.dataset.topPeek && unlocked && !form.closest("[hidden]")) input.focus({ preventScroll: true });
-    }
-  });
-  if (compact) form.addEventListener("focusout", () => {
-    setTimeout(() => {
-      if (!picking && !form.contains(document.activeElement)) delete html.dataset.topPeek;
-    }, 150);
-  });
-  note.addEventListener("click", event => {
-    if (!event.target.closest("[data-capture-clear]")) return;
-    captureFiles.delete(form);
-    send.disabled = !input.value.trim();
-    showIdle();
-  });
-  input.addEventListener("input", () => {
-    send.disabled = saving || (!input.value.trim() && !files().length);
-    if (okTimer) { clearTimeout(okTimer); okTimer = null; }
-    showIdle();
-  });
-  form.addEventListener("submit", async e => {
-    e.preventDefault();
-    if (saving) return;
-    const text = input.value.trim();
-    if (!text && !files().length) { note.textContent = "Напишите мысль или прикрепите файл"; return; }
-    let item;
-    saving = true; attach.disabled = true; send.disabled = true; input.readOnly = true;
-    try {
-      item = await state.addWithFiles(text, {}, files(), () => { if (!unlocked) throw new Error("Хаб заперт"); });
-    } catch (error) {
-      note.classList.remove("is-ok");
-      note.textContent = `Не удалось сохранить — ${error.message || error}`;
-      return;
-    } finally {
-      saving = false; attach.disabled = false; input.readOnly = false; send.disabled = !input.value.trim() && !files().length;
-    }
-    if (!item || !unlocked) return;
-    captureFiles.delete(form);
-    lastAdded = item.id;
-    input.value = ""; send.disabled = true;
-    const n = state.visibleCount();
-    if (compact) {
-      showIdle();
-      toast(`В корзине — ${plural(n, UNSORTED)}`, { icon: "check", tone: "accent", action: "Отменить", onAction: () => undoCapture(item.id), timeout: 2600 });
-      return;
-    }
-    clearTimeout(okTimer);
-    note.classList.add("is-ok");
-    note.innerHTML = `${H.icon("check")}<span>В корзине — ${esc(plural(n, UNSORTED))} · ${shortcutKbd(getShortcut("undo"))} — отменить</span>`;
-    okTimer = setTimeout(() => { okTimer = null; showIdle(); }, 2600);
-    bumpInboxCard();
-  });
-  input.addEventListener("keydown", async e => {
-    if (e.isComposing) return;
-    if (matchesKey(e, "submit")) {
-      e.preventDefault();
-      if (!e.repeat) form.requestSubmit();
-    } else if (matchesKey(e, "undo") && !input.value && lastAdded) {
-      e.preventDefault();
-      if (!await undoCapture() || !unlocked || input.value || lastAdded) return;
-      clearTimeout(okTimer); okTimer = null;
-      note.classList.remove("is-ok"); note.textContent = "Убрано из корзины";
-      okTimer = setTimeout(() => { okTimer = null; showIdle(); }, 2600);
-    } else if (matchesKey(e, "back") && view.name === "app") {
-      e.preventDefault();
-      input.blur(); host.focus(host.active);
-    } else if (e.key === "Enter" && getShortcut("submit") !== "Enter") e.preventDefault();
-  });
-  showIdle();
-}
-async function undoCapture(id = lastAdded) {
-  if (!id) return;
-  try {
-    const item = await state.take(id);
-    if (item && lastAdded === id) lastAdded = null;
-    return item;
-  } catch {
-    // HubState уже показал причину ошибки. Успех подтверждаем только после удаления.
-    return null;
-  }
-}
-function focusCapture() {
-  if (view.name === "triage") { go("today"); return; }
-  if (view.name !== "today" && !(state.local && state.local.top)) {
-    // строка ввода спрятана — показать на время ввода
-    html.dataset.topPeek = "1";
-  }
-  const input = view.name === "today" ? $("#capture-main .hub-capture__input") : $("#capture-compact .hub-capture__input");
-  input.focus({ preventScroll: true });
-}
 
 /* ───────── панель приложений ───────── */
 function renderRail() {
@@ -1293,7 +1153,7 @@ function syncCtx() {
     state, toast, platform, passwordOptional,
     onPasswordEnabled: () => { setPasswordOptional(false); renderSettings(); },
     appName: ns => (ns === "hub" ? "Хаб" : host && host.apps.has(ns) ? host.name(ns) : ns),
-    refresh: async () => { setSyncStatus(await core.syncStatus().catch(() => null)); await state.load(); if (view.name === "settings") renderSettings(); renderSyncPills(); },
+    refresh: async () => { clearSearchIndex(); setSyncStatus(await core.syncStatus().catch(() => null)); await state.load(); if (view.name === "settings") renderSettings(); renderSyncPills(); },
     lockNow,
     afterRestore: c => {
       if (c && c.ns !== "hub" && host) {
@@ -1369,7 +1229,7 @@ function openPalette() {
     capture: async text => {
       const item = await state.add(text);
       if (!item || !unlocked) return;
-      lastAdded = item.id;
+      rememberCapture(item.id);
       toast(`В корзине — ${plural(state.visibleItems().length, UNSORTED)}`, { icon: "check", tone: "accent", action: "Отменить", onAction: () => undoCapture(item.id), timeout: 2600 });
     },
     commands: [
@@ -1530,7 +1390,9 @@ async function reloadApps(updatedId, active = () => unlocked) {
     return a.id === updatedId || (old && (old.source !== a.source || JSON.stringify(old.manifest) !== JSON.stringify(a.manifest)));
   });
   host.apps.clear();
+  clearSearchIndex();
   host.setApps(list);
+  window.dispatchEvent(new Event("hub-search-refresh"));
   if (changed.some(app => app.id === "chronos")) host.activityChanged();
   for (const a of changed) host.reload(a.id);
   host.startBackgroundApps();
@@ -1562,7 +1424,7 @@ state.addEventListener("change", e => {
   if (what === "trash" && unlocked) host?.trashChanged();
   if ((what === "inbox" || what === "deliveries") && unlocked) host?.projectInboxChanged();
   if (what === "inbox") {
-    window.dispatchEvent(new Event("hub-search-refresh"));
+    recordsChanged(["hub"], {hub:["inbox"]});
     renderNavbar();
     if (view.name === "today") renderToday();
     if (view.name === "triage" && !tri.busy && !tri.menu) renderTriage();
@@ -1608,6 +1470,7 @@ setInterval(() => {
 async function lockNow() {
   if (!unlocked || locking || passwordOptional) return;
   locking = true;
+  clearSearchIndex();
   stopEditing?.();
   rules.stop();
   voiceCapture.lock();
@@ -1627,9 +1490,8 @@ async function lockNow() {
   hubDataQueue = { tail: Promise.resolve() };
   lastMove?.close?.();
   lastMove = null;
-  lastAdded = null;
+  resetCapture();
   clearTriagePhotos();
-  captureFiles.clear();
   for (const capture of [$("#capture-main"), $("#capture-compact")]) {
     capture.reset();
     capture.querySelector(".hub-capture__input").dispatchEvent(new Event("input"));
@@ -1706,7 +1568,7 @@ function receiveDataChanged({ namespaces = [], keys = {} } = {}) {
     const active = () => unlocked && queue === hubDataQueue;
     queue.tail = queue.tail.then(() => refreshHubData(keys.hub, active)).catch(console.error);
   }
-  if (namespaces.some(ns => affectsSearch(ns, keys[ns]))) window.dispatchEvent(new Event("hub-search-refresh"));
+  recordsChanged(namespaces, keys);
   if (namespaces.includes("chronos")) host.activityChanged(keys.chronos);
   if (namespaces.includes("knowledge")) host.knowledgeChanged(keys.knowledge);
   if (namespaces.includes("nine-lists")) host.migrateNotes(() => unlocked);

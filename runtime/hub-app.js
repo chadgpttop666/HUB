@@ -4,7 +4,7 @@ document.addEventListener("contextmenu", event => event.preventDefault());
    Хаб подставляет этот файл в страницу каждого приложения до его собственных скриптов.
    Страница приложения открыта в песочнице (iframe без allow-same-origin), поэтому:
    - localStorage, sessionStorage, indexedDB и Notification браузера ей недоступны — здесь их подмены;
-   - все данные приложения хаб отдаёт сразу при запуске (window.__HUB_BOOT__), чтение идёт из памяти,
+   - начальные данные приложения хаб отдаёт при запуске (window.__HUB_BOOT__), чтение идёт из памяти,
      запись уходит в хаб сообщением и сохраняется в файлы на диске.
    Больше ничего приложение не видит: ни чужих данных, ни файлов, ни сети. */
 (function () {
@@ -83,6 +83,7 @@ document.addEventListener("contextmenu", event => event.preventDefault());
      На диске каждый ключ — отдельный файл: <папка данных>/<приложение>/<ключ>.json (.bin для Blob). */
   var store = Object.assign(Object.create(null), boot.data);      // ключ → JSON-значение
   var blobMeta = Object.assign(Object.create(null), boot.blobs);  // ключ → { type, size }
+  var deferred = new Set(boot.deferred || []);
   var watchers = [], watching = false, writes = new Map();
   var has = Object.prototype.hasOwnProperty;
   function clone(v) { return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); }
@@ -100,12 +101,15 @@ document.addEventListener("contextmenu", event => event.preventDefault());
     });
   }
   function cachedChange(key) {
+    if (deferred.has(key)) return {key:key, deferred:true};
     if (has.call(store, key)) return { key: key, value: store[key] };
     if (has.call(blobMeta, key)) return { key: key, blob: blobMeta[key] };
     return { key: key, deleted: true };
   }
   function applyCached(change) {
     var key = change.key;
+    if (change.deferred) { deferred.add(key); delete store[key]; delete blobMeta[key]; return; }
+    deferred.delete(key);
     if (change.deleted) { delete store[key]; delete blobMeta[key]; }
     else if (change.blob) { delete store[key]; blobMeta[key] = change.blob; }
     else { store[key] = change.value; delete blobMeta[key]; }
@@ -123,57 +127,72 @@ document.addEventListener("contextmenu", event => event.preventDefault());
     updateLocalStorage(applied);
     notifyChanges(applied, "external");
   }
-  function writeData(method, key, value, change) {
-    // Несколько записей одного ключа могут ожидать ответа одновременно.
-    // Оболочка выполняет их по порядку. Возвращаем последнее подтверждённое значение.
-    var pending = writes.get(key) || { saved: cachedChange(key) };
-    pending.latest = change;
-    writes.set(key, pending);
-    applyCached(change);
-    return call(method, { key: key, value: value }).then(function (result) {
-      pending.saved = change;
-      if (pending.latest === change) {
-        writes.delete(key);
-        updateLocalStorage([change]);
-        notifyChanges([change], "local");
-      }
-      return result;
-    }, function (error) {
-      if (pending.latest === change) {
-        writes.delete(key);
-        applyCached(pending.saved);
-        updateLocalStorage([pending.saved]);
-        if (watching) send("data.refresh", { key: key });
-      }
-      throw error;
+  function writeEntries(entries, batch) {
+    if (!Array.isArray(entries) || !entries.length || entries.length > 8192) throw new TypeError("hub.data.batch: от 1 до 8192 изменений");
+    const seen = new Set();
+    const changes = entries.map(function (entry) {
+      const key = entry.key;
+      checkKey(key);
+      if (seen.has(key)) throw new TypeError("hub.data.batch: повтор ключа");
+      seen.add(key);
+      if (entry.deleted === true && !has.call(entry, "value")) return {key: key, deleted: true};
+      if (!has.call(entry, "value") || entry.deleted !== undefined) throw new TypeError("hub.data.batch: укажите value или deleted");
+      const value = entry.value;
+      if (value instanceof Blob) return {key:key, blob:{type:value.type || "application/octet-stream", size:value.size}};
+      const json = JSON.stringify(value);
+      if (json === undefined) throw new TypeError("hub.data: значение не сохраняется в JSON");
+      return {key:key, value:JSON.parse(json)};
     });
+    const payload = changes.map(function (change, i) {
+      const key = change.key;
+      const pending = writes.get(key) || {saved:cachedChange(key)};
+      pending.latest = change;
+      writes.set(key, pending);
+      // Одиночный set сохраняет совместимость с синхронным peek и localStorage.
+      if (!batch) applyCached(change);
+      return {key:key, value:change.blob ? entries[i].value : change.value};
+    });
+    const request = batch ? call("data.batch", {entries:payload}) :
+      call(changes[0].deleted ? "data.remove" : "data.set", payload[0]);
+    function finish(ok) {
+      const applied = [];
+      for (const change of changes) {
+        const pending = writes.get(change.key);
+        if (ok) pending.saved = change;
+        if (pending.latest !== change) continue;
+        writes.delete(change.key);
+        applyCached(pending.saved);
+        applied.push(pending.saved);
+        if (!ok && watching) send("data.refresh", {key:change.key});
+      }
+      updateLocalStorage(applied);
+      if (ok && applied.length) notifyChanges(applied, "local");
+    }
+    return request.then(function (result) { finish(true); return result; }, function (error) { finish(false); throw error; });
   }
   var data = {
     get: function (key) {
       checkKey(key);
       if (has.call(store, key)) return Promise.resolve(clone(store[key]));
+      if (deferred.has(key)) return call("data.get", {key:key}).then(function (value) {
+        if (!deferred.has(key)) return data.get(key);
+        if (!writes.has(key)) {
+          deferred.delete(key);
+          if (value !== undefined) store[key] = value;
+        }
+        return clone(value);
+      });
       if (has.call(blobMeta, key)) return call("data.get", { key: key });
       return Promise.resolve(undefined);
     },
     set: function (key, value) {
-      checkKey(key);
-      if (value === undefined) return data.remove(key);
-      if (typeof Blob !== "undefined" && value instanceof Blob) {
-        var meta = { type: value.type || "application/octet-stream", size: value.size };
-        return writeData("data.set", key, value, { key: key, blob: meta });
-      }
-      var json = JSON.stringify(value);
-      if (json === undefined) throw new TypeError("hub.data.set: значение не сохраняется в JSON");
-      var parsed = JSON.parse(json);
-      return writeData("data.set", key, parsed, { key: key, value: parsed });
+      return value === undefined ? data.remove(key) : writeEntries([{key:key, value:value}], false);
     },
-    remove: function (key) {
-      checkKey(key);
-      return writeData("data.remove", key, undefined, { key: key, deleted: true });
-    },
+    remove: function (key) { return writeEntries([{key:key, deleted:true}], false); },
+    batch: async function (entries) { return writeEntries(entries, true); },
     keys: function (prefix) {
       prefix = prefix || "";
-      var out = Object.keys(store).concat(Object.keys(blobMeta)).filter(function (k) { return k.indexOf(prefix) === 0; });
+      var out = Object.keys(store).concat(Object.keys(blobMeta), Array.from(deferred)).filter(function (k) { return k.indexOf(prefix) === 0; });
       return Promise.resolve(out.sort());
     },
     /* синхронное чтение JSON-значений — для подмен ниже и для тех, кому удобнее так */
@@ -298,6 +317,7 @@ document.addEventListener("contextmenu", event => event.preventDefault());
     files: {
       pick: function (options) { return call("files.pick", options || {}); },
       save: function (name, blob) { return call("files.save", { name: name, blob: blob }); },
+      saveAttachment: boot.streamAttachments ? function (record) { return call("files.saveAttachment", { record: record }); } : undefined,
       openPdf: ["knowledge", "books"].includes(appId) ? function (name, blob) { return call("files.openPdf", { name: name, blob: blob }); } : undefined
     },
     apps: {
@@ -539,21 +559,8 @@ document.addEventListener("contextmenu", event => event.preventDefault());
   };
   Tx.prototype._commit = async function () {
     // До commit все изменения (включая Blob и счётчики) видит только эта транзакция.
-    var undo = [];
-    try {
-      for (const [key, value] of this._changes) {
-        const previous = await data.get(key);
-        await data.set(key, value);
-        undo.push([key, previous]);
-      }
-    } catch (error) {
-      // Если ядро отклонило одну из записей, возвращаем уже записанные значения.
-      for (const [key, value] of undo.reverse()) {
-        try { await data.set(key, value); }
-        catch (failure) { console.error("[hub] не удалось откатить запись", failure); }
-      }
-      throw error;
-    }
+    if (this._changes.size) await data.batch(Array.from(this._changes, ([key, value]) =>
+      value === undefined ? {key, deleted: true} : {key, value}));
     if (this.mode !== "readonly") {
       var db = this.db;
       var cache = idbCache[db.name] = idbCache[db.name] || Object.create(null);
