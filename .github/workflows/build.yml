@@ -55,10 +55,12 @@ jobs:
           npm run lint
           npm test
           bash tests/signature.sh
-          node tests/rc.mjs
           node tests/features.mjs
           node tests/workspace.mjs
           npm run bench -- --full
+
+      - name: Доступность оболочки и семи приложений в пяти темах
+        run: node tests/rc.mjs
 
       - name: Библиотеки Tauri для Linux
         run: |

@@ -56,11 +56,18 @@ function drawTransfer(el, st) {
   if (total == null) progress.removeAttribute("value");
   else progress.value = transfer.journalsApplied || 0;
   const summary = el.querySelector("[data-transfer-summary]");
+  const counts = el.querySelector(".shell-sync-counts");
+  counts.hidden = !total;
   summary.textContent = total == null ? (reading ? "Запрашиваем список пакетов с Drive…" : "Ждём проверки облака")
-    : total === 0 ? "Новых пакетов в облаке нет"
-    : `Пакеты · найдено ${total} · скачано ${transfer.journalsDownloaded || 0} · применено ${transfer.journalsApplied || 0}`;
-  el.querySelector("[data-transfer-records]").textContent =
-    `Записи · получено ${(transfer.recordsDownloaded || 0) - (transfer.filesReceived || 0)} · отправлено ${(transfer.recordsSent || 0) - (transfer.filesSent || 0)}. Вложения · ссылок получено ${transfer.filesReceived || 0} · отправлено ${transfer.filesSent || 0}. Всего применено ${transfer.recordsApplied || 0}`;
+    : total === 0 ? "Новых пакетов в облаке нет" : "Пакеты из облака";
+  for (const cell of counts.querySelectorAll("dd")) cell.textContent = transfer[cell.dataset.count] || 0;
+  const records = el.querySelector("[data-transfer-records]");
+  records.hidden = !total && !transfer.recordsSent && !transfer.recordsDownloaded && !transfer.recordsApplied;
+  records.textContent = [
+    `Записи · получено ${(transfer.recordsDownloaded || 0) - (transfer.filesReceived || 0)} · отправлено ${(transfer.recordsSent || 0) - (transfer.filesSent || 0)}`,
+    `Вложения · ссылок получено ${transfer.filesReceived || 0} · отправлено ${transfer.filesSent || 0}`,
+    `Всего применено ${transfer.recordsApplied || 0}`,
+  ].join("\n");
   const attachment = el.querySelector("[data-transfer-attachment]");
   attachment.hidden = !transfer.attachment || st.state !== "running";
   const [namespace, key] = (transfer.attachment || "").split(" / ");
@@ -70,7 +77,13 @@ function drawTransfer(el, st) {
 }
 
 const transferMarkup = `<progress class="hub-progress" aria-label="Применённые пакеты"></progress>
-  <p data-transfer-summary></p><p class="hub-muted" data-transfer-records></p><p class="hub-hint" data-transfer-attachment></p>`;
+  <p data-transfer-summary></p>
+  <dl class="shell-sync-counts" hidden>
+    <div><dt>Найдено</dt><dd data-count="journalsFound"></dd></div>
+    <div><dt>Скачано</dt><dd data-count="journalsDownloaded"></dd></div>
+    <div><dt>Применено</dt><dd data-count="journalsApplied"></dd></div>
+  </dl>
+  <p class="hub-muted" data-transfer-records></p><p class="hub-hint" data-transfer-attachment></p>`;
 
 let rebuildProgress = null;
 function rebuildDialog(st, point = null) {
@@ -116,37 +129,62 @@ function rebuildDialog(st, point = null) {
 export function folderConflicts(st = syncStatus) { return (st.folders || []).reduce((n, f) => n + (f.conflicts || []).length, 0); }
 export function folderProblems(st = syncStatus) { return (st.folders || []).filter(f => !f.path || !f.started || f.problem).length; }
 
-export function syncPillTarget(dataConflicts) {
-  if (syncStatus.paused || ["error", "offline", "running"].includes(syncStatus.state) || syncStatus.pending || syncStatus.maintenanceProblem) return "sync";
-  if (dataConflicts) return "sync-conflicts";
-  if (folderConflicts() || folderProblems()) return "folders";
-  return "sync";
+const recovery = {
+  network: "Проверьте подключение к интернету. Когда сеть появится, повторите обмен.",
+  timeout: "Проверьте соединение и повторите обмен через минуту.",
+  space: "Проверьте свободное место на устройстве и в Google Drive. Освободите место и повторите обмен.",
+  quota: "Google Drive ограничил число запросов. Подождите и повторите обмен позже.",
+  authorization: "Проверьте доступ Хаба к вашему аккаунту Google и действительность разрешения.",
+  access: "Проверьте права на папку Hub и доступ к Google Drive API.",
+  "local-access": "Проверьте права Хаба на чтение и запись в выбранной папке.",
+  rclone: "Проверьте установку Хаба и доступность rclone на устройстве.",
+  journal: "Повторите обмен. Если журнал снова не читается, сохраните диагностику перед восстановлением базы.",
+};
+function recoveryText(st) {
+  if (st.paused) return "Проверьте восстановленные данные. Чтобы продолжить, откройте «Управление синхронизацией» и выберите «Возобновить обмен».";
+  if (st.state === "offline") return recovery.network;
+  if (st.state === "error") return recovery[st.problem?.code] ||
+    "Повторите обмен. Если ошибка повторится, сохраните диагностику в разделе «Управление синхронизацией».";
+  if (st.state === "idle" && unapplied(st)) return "Повторите обмен, чтобы применить оставшиеся пакеты.";
+  return "";
 }
 
-/* строка статуса в шапке (компонент «Статус синхронизации») */
+const unapplied = st => Math.max(0, (st.transfer?.journalsFound || 0) - (st.transfer?.journalsApplied || 0));
+
+// Шапка и настройки используют один приоритет состояний, включая неполное применение.
+function syncDisplay(st, dataConflicts) {
+  const attention = folderProblems(st), conflicts = folderConflicts(st);
+  const warning = (text, short, target = "sync") => ({state:"conflict", icon:"triangle-alert", text, short, target});
+  const waiting = (text, short) => ({state:"pending", icon:"clock", text, short, target:"sync"});
+  if (st.paused) return waiting("Обмен приостановлен после возврата базы", "Пауза");
+  if (st.state === "running") return {state:"busy", icon:"refresh-cw", text:phaseText(st)+"…", short:"Обмен…", target:"sync"};
+  if (st.state === "offline") return {state:"offline", icon:"cloud-off", text:"Нет связи с хранилищем", short:"Нет сети", target:"sync"};
+  if (st.state === "error") return warning("Синхронизация не прошла", "Ошибка обмена");
+  if (unapplied(st)) return waiting("Часть пакетов ждёт применения", "Не применено");
+  if (st.pending) return waiting(pendingText(st.pending)+" в очереди отправки", "Ждёт отправки");
+  if (st.maintenanceProblem) return warning("Снимок не создан", "Ошибка снимка");
+  if (dataConflicts) return warning(H.plural(dataConflicts, ["конфликт данных", "конфликта данных", "конфликтов данных"]), "Конфликты", "sync-conflicts");
+  if (conflicts) return warning(H.plural(conflicts, ["конфликт в папках", "конфликта в папках", "конфликтов в папках"]), "Конфликты", "folders");
+  if (attention) return warning(H.plural(attention, ["папка ждёт решения", "папки ждут решения", "папок ждут решения"]), "Папки", "folders");
+  if (!st.lastSync) return waiting("Ожидает первой синхронизации", "Ожидание");
+  return {state:"ok", icon:"cloud-check", text:"Обмен завершён", target:"sync"};
+}
+
+export function syncPillTarget(dataConflicts) {
+  return syncDisplay(syncStatus, dataConflicts).target;
+}
+
 export function syncPill(dataConflicts, style) {
   const st = syncStatus;
   if (!st.configured) return "";
-  const conflicts = dataConflicts + folderConflicts(st);
-  const attention = folderProblems(st);
-  const target = syncPillTarget(dataConflicts);
-  let state = "ok", icon = "cloud-check", text = `Обмен завершён · ${when(st.lastSync)}`, short = "";
-  if (!st.lastSync) { state = "pending"; icon = "clock"; text = "Ожидает первой синхронизации"; }
-  if (st.state === "running") { state = "busy"; icon = "refresh-cw"; text = `${phaseText(st)}…`; }
-  else if (st.paused) { state = "pending"; icon = "clock"; text = "Обмен приостановлен после возврата базы"; short = "Пауза"; }
-  else if (st.state === "offline") { state = "offline"; icon = "cloud-off"; text = "Нет сети · данные сохранены на устройстве"; short = "Нет сети"; }
-  else if (st.state === "error") { state = "conflict"; icon = "triangle-alert"; text = "Синхронизация не прошла"; short = "Ошибка синхр."; }
-  else if (st.pending) { state = "pending"; icon = "clock"; text = `${pendingText(st.pending)} в очереди отправки`; short = "Ждёт отправки"; }
-  else if (st.maintenanceProblem) { state = "conflict"; icon = "triangle-alert"; text = "Снимок не создан"; short = "Ошибка снимка"; }
-  else if (target !== "sync") {
-    state = "conflict"; icon = "triangle-alert";
-    text = conflicts ? H.plural(conflicts, ["конфликт", "конфликта", "конфликтов"]) : H.plural(attention, ["папка ждёт решения", "папки ждут решения", "папок ждут решения"]);
-    short = conflicts ? "Конфликты" : "Папки";
-  }
+  const display = syncDisplay(st, dataConflicts);
+  const {state, icon, short} = display;
+  const text = state === "ok" ? display.text + " · " + when(st.lastSync) : display.text;
   const visible = style === "phone" && short;
   const cls = style === "full" ? "" : visible ? " shell-sync-label" : " hub-sync--icon";
   const error = problemText(st);
-  const reason = target === "sync" && st.state !== "running" && error ? `${text} · ${error}` : text;
+  const description = ["offline","error"].includes(st.state) && error ? `${text} · ${error}` : text;
+  const reason = visible && !description.includes(visible) ? `${visible} · ${description}` : description;
   return `<button class="hub-sync${cls}" type="button" data-state="${state}" data-go="sync" title="${esc(reason)}" aria-label="${esc(reason)}"><i data-icon="${icon}"></i><span>${esc(visible || text)}</span></button>`;
 }
 
@@ -168,7 +206,8 @@ export function renderSyncSettings(el, ctx) {
         <div class="hub-btn-row" style="margin-top:var(--space-4)"><button class="hub-btn hub-btn--primary" type="button" data-sync="connect" disabled><i data-icon="external-link"></i>Подключить Google Drive</button></div>
         <p class="hub-hint" id="sync-msg" role="status" style="margin-top:var(--space-3)"></p>` : `
         <div class="shell-sync-transfer hub-glass">
-          <strong id="sync-state" role="status"></strong>
+          <strong id="sync-state" role="status" aria-atomic="true"></strong>
+          <p class="hub-hint" id="sync-recovery" hidden></p>
           <div id="sync-transfer">${transferMarkup}</div>
         </div>
         <div class="hub-btn-row" style="margin-block:var(--space-3)">
@@ -247,27 +286,28 @@ export function renderSyncSettings(el, ctx) {
   H.icons(el);
   phoneOptions(el,passwordOptional);
   wire(el, ctx);
-  updateSyncSettingsStatus(el);
+  updateSyncSettingsStatus(el, state.unresolvedCount);
   updateSyncFolderList(el, state.folders);
 }
 
-export function updateSyncSettingsStatus(el) {
+export function updateSyncSettingsStatus(el, dataConflicts) {
   if (rebuildProgress) drawTransfer(rebuildProgress, syncStatus);
   const status = el?.querySelector("#sync-state");
   if (!status) return;
   const st = syncStatus;
   const error = problemText(st);
-  const waiting = (st.transfer?.journalsFound || 0) > (st.transfer?.journalsApplied || 0);
-  const label = st.paused ? "Обмен остановлен после возврата базы" : {
-    idle: st.pending ? "Ждём отправки" : waiting ? "Часть пакетов ждёт применения" : st.lastSync ? "Обмен завершён" : "Ожидает первой синхронизации",
-    running: `${phaseText(st)}…`,
-    offline: "Потеряна связь с хранилищем",
-    error: "Синхронизация не прошла",
-  }[st.state] || st.state;
+  const display = syncDisplay(st, dataConflicts);
+  const label = display.text;
+  status.dataset.state = display.state;
+  const help = el.querySelector("#sync-recovery");
+  help.textContent = recoveryText(st);
+  help.hidden = !help.textContent;
   const failed = st.state === "error" || st.state === "offline";
   const retry = failed && st.retryAt ? ` Автоповтор после ${when(st.retryAt, true)}.` : "";
   const reason = error && !/[.!?…]$/.test(error) ? `${error}.` : error;
-  status.textContent = failed && reason ? `${label}${st.phase ? ` · ${phaseText(st)}` : ""}. ${reason}${retry}` : label;
+  const message = failed && !st.paused ? label + (st.phase ? " · " + phaseText(st) : "") +
+    (reason ? ". " + reason : ".") + retry : label;
+  if (status.textContent !== message) status.textContent = message;
   drawTransfer(el.querySelector("#sync-transfer"), st);
   el.querySelector("#sync-pending").textContent = st.pending ? pendingText(st.pending) : "Очередь пуста";
   el.querySelector("#sync-sent").textContent = transferText(st.lastSent);
@@ -285,6 +325,7 @@ export function updateSyncSettingsStatus(el) {
   maintenance.hidden = !st.maintenanceProblem;
   maintenance.textContent = st.maintenanceProblem ? `Снимок не создан. ${st.maintenanceProblem.message}` : "";
   const button = el.querySelector('[data-sync="now"]');
+  button.setAttribute("aria-describedby", help.hidden ? "sync-state" : "sync-state sync-recovery");
   button.disabled = st.state === "running" || !!st.paused;
   el.querySelector('[data-sync="disconnect"]').disabled = button.disabled;
   el.querySelector('[data-sync="rebuild"]').disabled = button.disabled;
@@ -605,7 +646,10 @@ function wire(el, ctx) {
     }
   };
   const al = el.querySelector("#sec-autolock");
-  if (al) al.addEventListener("change", () => { state.setLocal("autolock", Number(al.value)); toast("Сохранено", { icon: "check" }); });
+  if (al) al.addEventListener("change", async () => {
+    if (await state.setLocal("autolock", Number(al.value))) toast("Сохранено на устройстве", { icon: "check" });
+    else al.value = String(state.local.autolock);
+  });
   const pw = el.querySelector("#sec-pw");
   if (pw) pw.addEventListener("submit", async e => {
     e.preventDefault();

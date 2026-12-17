@@ -146,8 +146,17 @@ html[data-phone-layout] .shell-capture-wrap { margin-top: var(--space-2); }
 html[data-phone-layout] .shell-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 0; gap: var(--space-2); }
 html[data-phone-layout] .shell-cards:not([data-arranged]) [data-card="chronos"] { grid-column: 1 / -1; order: -1; }
 html[data-phone-layout] .shell-cards .hub-card { min-width: 0; padding: var(--space-3); overflow-wrap: anywhere; }
-html[data-phone-layout] .shell-cards .hub-card__main { font-size: var(--font-size-lg); -webkit-line-clamp: 4; }
-html[data-phone-layout] .shell-cards .hub-card__note { -webkit-line-clamp: 3; }
+html[data-phone-layout] .shell-cards .hub-card__main { font-size: var(--font-size-lg); }
+html[data-phone-layout] .shell-cards :is(.hub-card__app > span, .hub-card__main, .hub-card__note) {
+  display: block; min-width: 0; overflow: visible; white-space: normal; overflow-wrap: anywhere; -webkit-line-clamp: unset;
+}
+html[data-phone-layout] :is(.hub-topbar > div, .hub-capture__note, .shell-app-tile) { min-width: 0; overflow-wrap: anywhere; }
+html[data-phone-layout] .shell-cards .hub-card__action { padding-top: 0; }
+@media (max-width: 360px) {
+  html[data-phone-layout] .shell-cards { grid-template-columns: minmax(0, 1fr); }
+  #capture-main .hub-capture__bar { gap: var(--space-1); padding-inline-start: var(--space-3); }
+  #capture-main .hub-capture__icon { display: none; }
+}
 html[data-phone-layout] .shell-cards .hub-card__action { margin: 0; }
 html[data-phone-layout] .shell-cards [data-card-action] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
 html[data-phone-layout] .today-timer-action { position: relative; z-index: 1; justify-self: start; min-height: 48px; }
@@ -175,7 +184,28 @@ html[data-phone-layout] #settings-sync .hub-row__body { overflow-wrap: anywhere;
 .voice-clock { margin: 0; color: var(--accent); font-variant-numeric: tabular-nums; font-size: var(--font-size-xl); }
 
 .shell-sync-label { min-height: 44px; font-size: var(--font-size-xs); }
-.shell-sync-label[data-state="conflict"] { color: var(--warning); }
+html[data-phone-layout] .hub-sync { min-inline-size: var(--control-lg); min-block-size: var(--control-lg); justify-content: center; }
+.hub-sync, .shell-sync-transfer { overflow-wrap: anywhere; }
+.hub-topbar__right .hub-sync:not(.hub-sync--icon) { white-space: normal; text-align: start; }
+.shell-sync-transfer { min-width: 0; container-type: inline-size; }
+#sync-state { display: block; }
+#sync-recovery { color: var(--text); margin-block: var(--space-2); }
+.shell-sync-counts {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2); margin: var(--space-2) 0; font-size: var(--font-size-sm);
+}
+.shell-sync-counts div { padding: var(--space-2); border-radius: var(--radius-sm); background: var(--surface-sunken); }
+.shell-sync-counts dt { color: var(--text-muted); }
+.shell-sync-counts dd { margin: 0; font-size: var(--font-size-xl); font-variant-numeric: tabular-nums; }
+@container (max-width: 18rem) {
+  .shell-sync-counts { grid-template-columns: 1fr; gap: var(--space-1); }
+  .shell-sync-counts div { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); }
+  .shell-sync-counts dd { font-size: var(--font-size-base); }
+}
+#sync-transfer [data-transfer-records] { font-size: var(--font-size-sm); white-space: pre-line; }
+.shell-section h2:focus-visible, .hub-sync:focus-visible, .hub-theme:focus-visible {
+  outline: 2px solid var(--focus); outline-offset: 2px;
+}
 .shell-drive-copy { display: grid; gap: var(--space-3); margin-top: var(--space-4); }
 .shell-drive-copy .hub-btn { justify-self: start; }
 
@@ -471,7 +501,7 @@ html[data-device-entry] button[data-go="lock"] { display: none; }
   .workshop-head { position:static; }
   .workshop-item { padding:var(--space-2); }
   .workshop-tools .hub-btn { min-width:var(--space-6); width:var(--space-8); }
-  .hub-navbar__item { min-width:0; overflow:hidden; }
+  .hub-navbar__item { min-width:0; overflow-wrap:anywhere; }
 }
 
 /* WebView2, WebKit and Firefox follow the active theme, including custom themes. */

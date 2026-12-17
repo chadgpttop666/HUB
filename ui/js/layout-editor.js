@@ -240,15 +240,30 @@ export function editLayout({root, groups, initial, renderCard, icon, save, close
     const b=document.createElement("button");b.type="button";b.dataset.page=key;b.textContent=text;
     b.onclick=()=>{page=key;root.scrollTop=0;draw();};bar.append(b);
   }
+  const controls=stage.querySelector(".workshop-head");
   stage.querySelector("[data-cancel]").onclick=end;
-  stage.querySelector("[data-save]").onclick=()=>{
+  stage.querySelector("[data-save]").onclick=async ()=>{
     if(groups.todayOrder.every(r=>hidden.has(r.id))){status.textContent="Оставьте хотя бы одну карточку.";return;}
     draft.hiddenCards=[...hidden];draft.wideCards=[...wide];
-    if(save(draft)===false){status.textContent="Расположение изменилось на другом устройстве. Отмените правки и откройте редактор снова.";return;}
+    controls.inert=panel.inert=true;
+    status.textContent="Сохраняем расположение…";
+    const result=await save(draft);
+    if(abort.signal.aborted)return;
+    controls.inert=panel.inert=false;
+    if(result==="failed"){
+      status.textContent="Расположение не сохранено. Проверьте свободное место и нажмите «Сохранить» ещё раз.";
+      stage.querySelector("[data-save]").focus();
+      return;
+    }
+    if(result===false){
+      status.textContent="Расположение изменилось на другом устройстве. Отмените правки и откройте редактор снова.";
+      stage.querySelector("[data-cancel]").focus();
+      return;
+    }
     end();
   };
   document.addEventListener("keydown",e=>{
-    if(e.key==="Escape"){e.preventDefault();e.stopPropagation();if(drag)cancelDrag();else end();}
+    if(e.key==="Escape"){e.preventDefault();e.stopPropagation();if(controls.inert)return;if(drag)cancelDrag();else end();}
     else if(stage.contains(e.target))e.stopPropagation();
   },{capture:false,signal:abort.signal});
   root.dataset.editing="";root.prepend(stage);draw();root.scrollTop=0;bar.firstChild.focus();

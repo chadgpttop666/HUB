@@ -1,3 +1,4 @@
+import {cardContrast,keyboardAndCards,failedPreferences} from "./accessibility.mjs";
 import { chromium } from "playwright";
 import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
@@ -9,6 +10,8 @@ const out="tests/out/rc";
 const report=[];
 const moduleAudit=await readFile("node_modules/axe-core/axe.min.js","utf8");
 const moduleResults=[];
+const contrast=[];
+const themes=["forest","mist","solid","empire","marble"];
 let browser;
 const baseline=process.env.HUB_VISUAL_BASELINE;
 const widths=[320,360,390,911,1093,1366,1920];
@@ -51,20 +54,31 @@ try {
   await page.waitForSelector("#screen-today:not([hidden])");
   assert.equal(await page.evaluate(()=>localStorage.getItem("hub:safe-boot")),null);
   await page.locator("#today-cards .shell-card-skeleton").first().waitFor({state:"hidden",timeout:20000});
+  await keyboardAndCards(page);
   await page.addScriptTag({path:"node_modules/axe-core/axe.min.js"});
-  for(const theme of ["forest","mist","solid","empire","marble"]){
+  for(const theme of themes){
     await page.evaluate(t=>window.__hubShell.state.setLocal("theme",t),theme);
     for(const screen of ["today","settings"]){
       await page.evaluate(s=>window.__hubShell.go(s),screen);
       for(const width of widths){
         await page.setViewportSize({width,height:width<400?800:900});
         await capture(page,theme+"-"+screen+"-"+width);
-        const overflow=await page.evaluate(name=>{const el=document.querySelector("#"+name);return Math.max(document.documentElement.scrollWidth-innerWidth,el ? el.scrollWidth-el.clientWidth : 0);},screen);
+        const overflow=await page.evaluate(name=>{const el=document.querySelector(name==="today"?"#screen-today":"#settings");return Math.max(document.documentElement.scrollWidth-innerWidth,el ? el.scrollWidth-el.clientWidth : 0);},screen);
         if(overflow>1) report.push({theme,screen,width,overflow});
         if(width!==360 && width!==1366) continue;
+        if(screen==="today") {
+          const samples=await cardContrast(page);
+          const failures=samples.filter(r=>r.ratio<r.limit);
+          contrast.push({theme,width,samples});
+          if(failures.length) {
+            report.push({theme,width,issues:failures});
+            console.log("Недостаточный контраст",theme,width,failures);
+          }
+          await writeFile(out+"/contrast.json",JSON.stringify(contrast,null,2));
+        }
         const result=await page.evaluate(async()=>{
           const {violations,incomplete}=await window.axe.run({runOnly:{type:"tag",values:["wcag2a","wcag2aa","wcag21a","wcag21aa"]}});
-          return {issues:violations.map(v=>[v.id,v.nodes.map(n=>n.target)]),manual:incomplete.map(v=>v.id)};
+          return {issues:violations.map(v=>[v.id,v.nodes.map(n=>[n.target,n.failureSummary])]),manual:incomplete.map(v=>v.id)};
         });
         report.push({theme,screen,width,...result});
         console.log(theme,screen,width,result.issues.map(i=>i[0]));
@@ -72,7 +86,7 @@ try {
     }
   }
   // Run inside each sandboxed document, not only the shell.
-  for(const theme of ["forest","mist"]) {
+  for(const theme of themes) {
     await page.evaluate(t=>window.__hubShell.state.setLocal("theme",t),theme);
     for(const id of ["calendar","repetition","chronos","nine-lists","books","statistics","knowledge"]) {
       await page.evaluate(id=>window.__hubShell.openApp(id),id);
@@ -80,6 +94,14 @@ try {
       const body=frame.locator("body");
       await body.waitFor({state:"visible",timeout:20000});
       await body.evaluate(async el=>{await el.ownerDocument.fonts.ready;});
+      await frame.locator("html").evaluate(async (el,theme)=>{
+        const win=el.ownerDocument.defaultView;
+        for(let i=0;i<120;i++) {
+          if(win.hub?.theme.get().id===theme) return;
+          await new Promise(resolve=>{win.requestAnimationFrame(resolve);});
+        }
+        throw new Error("Приложение не применило тему "+theme);
+      },theme);
       if (id==="repetition") {
         await frame.locator("#tab-rep").press("ArrowRight");
         await frame.locator('#tab-base[aria-selected="true"]').waitFor();
@@ -94,7 +116,7 @@ try {
           if (!await child.evaluate(()=>!!window.axe)) await child.evaluate(moduleAudit);
           const findings=await child.evaluate(async()=>{
             const {violations,incomplete}=await window.axe.run({runOnly:{type:"tag",values:["wcag2a","wcag2aa","wcag21a","wcag21aa"]}});
-            return {issues:violations.map(v=>[v.id,v.nodes.map(n=>n.target)]),manual:incomplete.map(v=>v.id)};
+            return {issues:violations.map(v=>[v.id,v.nodes.map(n=>[n.target,n.failureSummary])]),manual:incomplete.map(v=>v.id)};
           });
           moduleResults.push({id,theme,width,...findings});
           if (findings.issues.length) console.log(theme, id, width, JSON.stringify(findings.issues));
@@ -111,6 +133,7 @@ try {
       }
     }
   }
+  await failedPreferences(page);
   await writeFile(out+"/axe.json",JSON.stringify(report,null,2));
   if(moduleResults.some(r=>r.issues.length) || report.some(r=>r.overflow || r.changed || r.issues?.length)) process.exitCode=1;
 } finally { await browser?.close(); server.kill(); }

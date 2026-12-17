@@ -1245,13 +1245,20 @@ await test("настройки Android видны при скрытых пане
         recordsDownloaded: 143, filesReceived: 3, recordsApplied: 127, recordsSent: 2, filesSent: 1, attachment: "books / covers/sample",
       },
     }));
-    eq(await native.locator("[data-transfer-summary]").textContent(), "Пакеты · найдено 12 · скачано 8 · применено 6");
+    eq(await native.locator("[data-transfer-summary]").textContent(), "Пакеты из облака");
+    eq(await native.locator(".shell-sync-counts dt").allTextContents(), ["Найдено", "Скачано", "Применено"]);
+    eq(await native.locator(".shell-sync-counts dd").allTextContents(), ["12", "8", "6"]);
     const transfer = await native.locator("[data-transfer-records]").textContent();
     assert(transfer.includes("Записи · получено 140 · отправлено 1"));
     assert(transfer.includes("Вложения · ссылок получено 3 · отправлено 1"));
     const progress = await native.getByRole("progressbar", { name: "Применённые пакеты" }).evaluate(el => [el.value, el.max]);
     eq(progress, [6, 12]);
     await native.screenshot({ path: join(out, "sync-progress-mobile.png"), animations: "disabled" });
+    for (const width of [320,360]) {
+      await native.setViewportSize({width,height:740});
+      assert(await native.locator("#sync").evaluate(el=>[el,...el.querySelectorAll(".shell-sync-counts,dt,dd")].every(node=>node.scrollWidth<=node.clientWidth+1)),"помещается статус на ширине "+width);
+    }
+    await native.setViewportSize({width:390,height:740});
     await native.evaluate(() => window.__syncTest.status({
       state: "running", phase: "send", peers: { "pc-test": { receivedSeq: 4, appliedSeq: 3 } },
     }));
@@ -1262,6 +1269,31 @@ await test("настройки Android видны при скрытых пане
       state: "error", phase: "send", pending: 2, problem: { code: "timeout", message: "Drive не ответил вовремя" }, retryAt: Date.now() + 60000,
     }));
     assert((await state.innerText()).includes("Drive не ответил вовремя. Автоповтор после"), "видна причина и время повтора");
+    assert((await native.locator("#sync-recovery").innerText()).includes("через минуту"));
+    const pill = native.locator("#appbar-sync button");
+    await pill.focus();
+    await native.evaluate(() => window.__syncTest.status({
+      state:"idle", lastSync:Date.now(), message:"", transfer:{journalsFound:3,journalsDownloaded:3,journalsApplied:2},
+    }));
+    assert(await pill.evaluate(el=>document.activeElement===el), "фокус остался на кнопке обмена");
+    eq(await pill.getAttribute("data-state"),"pending");
+    const spoken = await pill.getAttribute("aria-label");
+    assert(spoken.includes(await state.innerText()) && spoken.includes(await pill.innerText()),"доступное имя включает обе версии статуса");
+    assert((await state.innerText()).includes("ждёт применения"));
+    assert((await native.locator("#sync-recovery").innerText()).includes("оставшиеся пакеты"));
+    await pill.press("Enter");
+    assert(await native.evaluate(()=>document.activeElement.matches("#sync h2")), "переход к заголовку синхронизации");
+    for (const [code,hint] of [["authorization","аккаунту"],["space","свободное место"],["local-access","чтение"],["quota","запросов"],["journal","диагностику"]]) {
+      await native.evaluate(code=>window.__syncTest.status({state:"error",problem:{code,message:"Ошибка"}}),code);
+      assert((await native.locator("#sync-recovery").innerText()).includes(hint),code);
+    }
+    await native.evaluate(()=>window.__syncTest.status({state:"offline",pending:2,message:"",retryAt:Date.now()+60000}));
+    assert((await state.innerText()).includes("Автоповтор"));
+    await native.evaluate(()=>window.__syncTest.status({state:"idle",pending:2,message:"",lastSync:Date.now()}));
+    assert((await state.innerText()).includes("2 изменения в очереди отправки"));
+    await native.evaluate(()=>window.__syncTest.status({state:"idle",message:"",lastSync:Date.now(),transfer:{journalsFound:3,journalsApplied:3}}));
+    eq(await pill.getAttribute("data-state"),"ok");
+    assert(await native.locator("#sync-recovery").isHidden());
     await native.evaluate(() => window.__syncTest.status({ state: "idle", message: "" }));
     assert((await state.innerText()).includes("Ожидает первой синхронизации"), "без успешной попытки статус показывает ожидание");
     await native.evaluate(() => window.__syncTest.status({
