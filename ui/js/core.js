@@ -8,7 +8,7 @@ export const inTauri = !!(T && T.core);
 /* Данные: пространство имён ns ("hub" — сам хаб, иначе id приложения), ключ — строка с «/». */
 const tauriCore = {
   async apps() { return T.core.invoke("apps_list"); },
-  async dump(ns, prefix) { return T.core.invoke("data_dump", { ns, prefix }); },
+  async dump(ns, prefix, search = false) { return T.core.invoke("data_dump", { ns, prefix, search }); },
   async dumpKeys(ns, keys) { return T.core.invoke("data_dump_keys", { ns, keys }); },
   async knowledgeNoteMetadata() { return T.core.invoke("knowledge_note_metadata"); },
   async get(ns, key) {

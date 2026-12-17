@@ -892,6 +892,7 @@ await test("Ctrl+K: приложение, раскладка, запись и «
   await page.keyboard.press("Control+k");
   await page.waitForSelector("dialog.hub-command[open] #cmd-q");
   await page.keyboard.type("толст");
+  await page.locator("#cmd-list [data-links]").first().waitFor();
   assert((await page.locator("#cmd-list .hub-menu__label").allInnerTexts()).some(t => /Записи/i.test(t)), "нашлась запись из корзины");
   await shot("19-command-search");
   await page.keyboard.press("Enter");

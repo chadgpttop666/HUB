@@ -19,7 +19,7 @@ async function test(name, fn) {
   catch (e) { failed++; console.log(`  ✗ ${name}\n    ${String(e && e.stack || e).split("\n").slice(0, 3).join("\n    ")}`); }
 }
 const assert = (c, m) => { if (!c) throw new Error(m || "условие не выполнено"); };
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+const sleep = ms => new Promise(r => void setTimeout(r, ms));
 
 function device(name, port) {
   const env = { ...process.env, HOME: join(W, name), XDG_DATA_HOME: join(W, name, "share"), HUB_SYNC_LOCAL: join(W, "drive") };
@@ -130,7 +130,7 @@ try {
         while (!window.__hubShell.unlocked || !document.querySelector("#screen-today:not([hidden])")) {
           if (input.getAttribute("aria-invalid")==="true") throw Error("Ошибка входа");
           if (performance.now()-start>25000) throw Error("Нет главного экрана");
-          await new Promise(resolve=>setTimeout(resolve,30));
+          await new Promise(resolve=>void setTimeout(resolve,30));
         }
         return performance.now()-start;
       }, PW));
@@ -163,6 +163,19 @@ try {
     const local = []; (function walk(d) { for (const f of readdirSync(d)) { const p = join(d, f); statSync(p).isDirectory() ? walk(p) : local.push(p); } })(join(pc.dataDir, "data"));
     assert(local.length && !local.some(f => readFileSync(f).includes(Buffer.from("мысль с ПК"))), "и на диске ПК данные зашифрованы");
     await pc.shot("t1-pc-today.png");
+  });
+
+  await test("ПК: поиск читает текст Корзины без служебных данных", async () => {
+    const projection = await pc.js(async () => {
+      const {core} = window.__hubShell;
+      const full = await core.dump("hub", "inbox");
+      const data = await core.dump("hub", "inbox", true);
+      const key = Object.keys(full.json).find(k => full.json[k].text === "мысль с ПК для телефона");
+      return Boolean(key && data.json[key]?.text === full.json[key].text &&
+        full.json[key].device && !("device" in data.json[key]) &&
+        Object.keys(data.basis).length === 0 && Object.keys(data.blobs).length === 0);
+    });
+    assert(projection, "текст доступен без данных об устройстве и истории версий");
   });
 
   await test("ПК: помеченная папка — пробный прогон и первая синхронизация", async () => {

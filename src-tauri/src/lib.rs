@@ -52,10 +52,11 @@ struct Paths {
 /* ───────── данные ───────── */
 
 #[tauri::command]
-async fn data_dump(app: AppHandle, ns: String, prefix: Option<String>) -> Result<Dump, String> {
+async fn data_dump(app: AppHandle, ns: String, prefix: Option<String>, search: Option<bool>) -> Result<Dump, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let store = app.state::<Store>();
         match prefix {
+            Some(prefix) if search == Some(true) => store.search_dump(&ns, &prefix),
             Some(prefix) => store.dump_prefix(&ns, &prefix),
             None => store.dump(&ns),
         }

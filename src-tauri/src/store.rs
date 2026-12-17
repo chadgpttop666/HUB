@@ -119,6 +119,52 @@ pub struct Dump {
     pub basis: BTreeMap<String, Clock>,
 }
 
+#[derive(Clone, Copy)]
+enum Projection<'a> {
+    Full,
+    Fields(&'a [&'a str]),
+    Search { store: &'a Store, session: u64 },
+}
+
+impl Projection<'_> {
+    fn check_session(self) -> Result<(), String> {
+        if let Self::Search { store, session } = self {
+            if store.session() != session { return Err("Сеанс поиска завершён".into()); }
+        }
+        Ok(())
+    }
+}
+
+// Для поиска не пересылаем в окно версии записей, вложения, содержимое
+// конфликтов и журналы занятий. Метки и связи редактируются, их читаем с версией.
+fn search_key(ns: &str, key: &str) -> bool {
+    match ns {
+        "repetition" => key == "localstorage/tb-records" || key.starts_with("localstorage/tb-record%2Fr-"),
+        "hub" if key.starts_with("day/review/") => key.ends_with("/reflection"),
+        _ => true,
+    }
+}
+
+fn search_fields(ns: &str, key: &str, value: &mut Value) {
+    if ns == "repetition" { return; } // Старый массив, строка JSON или отдельная карточка.
+    if ns == "knowledge" && key.starts_with("trash/") {
+        *value = Value::Bool(!value.is_null() && value != false);
+        return;
+    }
+    let Some(object) = value.as_object_mut() else { return };
+    if ns == "hub" && key.starts_with("conflicts/") {
+        object.retain(|name, _| matches!(name.as_str(), "ns" | "key"));
+        return;
+    }
+    object.retain(|name, _| matches!(name.as_str(),
+        "id" | "title" | "name" | "text" | "tags" | "topics" | "note" | "description" | "author" |
+        "intro" | "body" | "review" | "bookId" | "sourceBookId" | "knowledgeNoteId" | "parent" |
+        "folderId" | "vaultId" | "date" | "finished" | "startedAt" | "updatedAt" | "updated" |
+        "created" | "createdAt" | "started" | "hidden" | "private" | "deleted" | "deletedAt" |
+        "trashedAt" | "purging" | "purged" | "archived" | "conflict"
+    ));
+}
+
 #[derive(Serialize)]
 pub struct RecordPreview {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -643,7 +689,7 @@ impl Store {
 
     /// Все данные пространства: JSON-значения целиком, у Blob — только тип и размер.
     pub fn dump(&self, ns: &str) -> Result<Dump, String> {
-        self.dump_dir(ns, None, None)
+        self.dump_dir(ns, None, Projection::Full)
     }
 
     /// A snapshot holds the mutation guard across all namespaces, including blob reads.
@@ -693,20 +739,35 @@ impl Store {
     pub(crate) fn backup_inventory(&self, ns: &str) -> Result<Dump, String> {
         let mut out = Dump::default();
         let _files = self.guard();
-        walk(&self.ns_dir(ns)?, ns, &mut Vec::new(), &mut out, &self.data_key()?, None)?;
+        walk(&self.ns_dir(ns)?, ns, &mut Vec::new(), &mut out, &self.data_key()?, Projection::Full)?;
         Ok(out)
     }
 
     /// Ключи под конкретным префиксом. Планировщик не читает всю корзину и настройки.
     pub fn dump_prefix(&self, ns: &str, prefix: &str) -> Result<Dump, String> {
-        self.dump_dir(ns, Some(prefix), None)
+        self.dump_dir(ns, Some(prefix), Projection::Full)
     }
 
     pub fn json_fields(&self, ns: &str, prefix: &str, fields: &[&str]) -> Result<Map<String, Value>, String> {
-        Ok(self.dump_dir(ns, Some(prefix), Some(fields))?.json)
+        Ok(self.dump_dir(ns, Some(prefix), Projection::Fields(fields))?.json)
     }
 
-    fn dump_dir(&self, ns: &str, prefix: Option<&str>, fields: Option<&[&str]>) -> Result<Dump, String> {
+    // Поиск читает только отдельные JSON-файлы. write_atomic заменяет их целиком.
+    // Долгий обход не удерживает очередь записей. Изменения запускают обновление
+    // выдачи в оболочке. Версии для редактирования по-прежнему читаются в dump_dir.
+    pub fn search_dump(&self, ns: &str, prefix: &str) -> Result<Dump, String> {
+        let projection = Projection::Search { store: self, session: self.session() };
+        let key = self.data_key()?;
+        let dir = self.key_base(ns, prefix)?;
+        let mut parts = prefix.split('/').map(str::to_owned).collect();
+        let mut out = Dump::default();
+        walk(&dir, ns, &mut parts, &mut out, &key, projection)?;
+        let _files = self.guard(); // Если база заменена во время обхода, отбросить результат.
+        projection.check_session()?;
+        Ok(out)
+    }
+
+    fn dump_dir(&self, ns: &str, prefix: Option<&str>, projection: Projection<'_>) -> Result<Dump, String> {
         let _mutation = self.mutation_guard();
         let key = self.data_key()?;
         let (dir, mut parts) = match prefix {
@@ -715,8 +776,8 @@ impl Store {
         };
         let mut out = Dump::default();
         let _g = self.guard();
-        if dir.exists() { walk(&dir, ns, &mut parts, &mut out, &key, fields)?; }
-        if fields.is_none() {
+        if dir.exists() { walk(&dir, ns, &mut parts, &mut out, &key, projection)?; }
+        if matches!(projection, Projection::Full) {
             if let Some(revisions) = self.revisions.lock().unwrap_or_else(|e| e.into_inner()).namespaces.get(ns) {
                 let with_clock = |(key, rev): (&String, &Revision)| (key.clone(), rev.clock());
                 out.basis = if let Some(prefix) = prefix {
@@ -925,39 +986,58 @@ fn blob_meta(base: &Path, ns: &str, key: &str, dkey: &DataKey) -> Result<Option<
     Ok(Some(BlobMeta { size, mime }))
 }
 
-fn walk(dir: &Path, ns: &str, prefix: &mut Vec<String>, out: &mut Dump, dkey: &DataKey, fields: Option<&[&str]>) -> Result<(), String> {
-    let mut entries = fs::read_dir(dir).and_then(|entries| entries.collect::<Result<Vec<_>, _>>())
-        .map_err(|e| format!("{}: {e}", dir.display()))?;
+fn walk(dir: &Path, ns: &str, prefix: &mut Vec<String>, out: &mut Dump, dkey: &DataKey, projection: Projection<'_>) -> Result<(), String> {
+    let searching = matches!(projection, Projection::Search { .. });
+    projection.check_session()?;
+    let mut entries = match fs::read_dir(dir).and_then(|entries| entries.collect::<Result<Vec<_>, _>>()) {
+        Ok(entries) => entries,
+        Err(e) if searching && e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    };
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
+        projection.check_session()?;
         let name = entry.file_name().to_string_lossy().to_string();
         let path = entry.path();
-        let ft = entry.file_type().map_err(|e| e.to_string())?;
+        let ft = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(e) if searching && e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.to_string()),
+        };
         if ft.is_dir() {
             if let Some(seg) = decode_segment(&name) {
                 prefix.push(seg);
-                walk(&path, ns, prefix, out, dkey, fields)?;
+                walk(&path, ns, prefix, out, dkey, projection)?;
                 prefix.pop();
             }
             continue;
         }
         let (stem, kind) = if let Some(s) = name.strip_suffix(".json") {
             (s, "json")
-        } else if let Some(s) = name.strip_suffix(".bin").filter(|_| fields.is_none()) {
+        } else if let Some(s) = name.strip_suffix(".bin").filter(|_| matches!(projection, Projection::Full)) {
             (s, "bin")
         } else {
             continue; // .type, .tmp и чужие файлы
         };
         let Some(seg) = decode_segment(stem) else { continue };
         let key = if prefix.is_empty() { seg } else { format!("{}/{}", prefix.join("/"), seg) };
+        if searching && !search_key(ns, &key) { continue; }
         if !ft.is_file() { return Err(format!("Недопустимый файл данных: {ns}/{key}")); }
         if kind == "json" {
-            let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+            let bytes = match fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(e) if searching && e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.to_string()),
+            };
             let plain = crypto::open_record(dkey, &record_context(ns, &key, "json"), &bytes)?;
             let mut value = serde_json::from_slice::<Value>(&plain).map_err(|e| e.to_string())?;
-            if let Some(fields) = fields {
-                let Some(object) = value.as_object_mut() else { continue };
-                object.retain(|name, _| fields.contains(&name.as_str()));
+            match projection {
+                Projection::Full => {}
+                Projection::Fields(fields) => {
+                    let Some(object) = value.as_object_mut() else { continue };
+                    object.retain(|name, _| fields.contains(&name.as_str()));
+                }
+                Projection::Search { .. } => search_fields(ns, &key, &mut value),
             }
             out.json.insert(key, value);
         } else if let Some(meta) = blob_meta(&path.with_extension(""), ns, &key, dkey)? {
@@ -1094,6 +1174,50 @@ mod tests {
         assert!(dump.basis.contains_key("records/removed"));
         assert!(!dump.basis.contains_key("missing"));
         assert_eq!(s.dump_prefix("app", "records").unwrap().basis, dump.basis);
+    }
+
+    #[test]
+    fn search_is_independent_of_write_queue_and_discards_an_old_session() {
+        let (_dir, s) = store();
+        let s = std::sync::Arc::new(s);
+        s.set_json("chronos", "records/r-1", &json!({"name":"run"})).unwrap();
+        let session = Projection::Search { store: &s, session: s.session() };
+        let guard = s.mutation_guard();
+        let reader = s.clone();
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(reader.search_dump("chronos", "records"));
+        });
+        let result = receive.recv_timeout(std::time::Duration::from_secs(5));
+        drop(guard);
+        assert_eq!(result.unwrap().unwrap().json["records/r-1"]["name"], "run");
+        s.set_key(None);
+        assert!(session.check_session().is_err());
+    }
+
+    #[test]
+    fn search_keeps_visibility_and_excludes_blobs_revisions_and_unrelated_values() {
+        let (_dir, s) = store();
+        s.init_revisions("pc", std::iter::empty());
+        s.set_json("knowledge", "notes/n", &json!({"body":"text", "hidden":true, "folderId":"f", "history":["old"]})).unwrap();
+        s.set_blob("knowledge", "notes/file", "text/plain", b"x").unwrap();
+        let data = s.search_dump("knowledge", "notes").unwrap();
+        assert_eq!(data.json["notes/n"], json!({"body":"text", "hidden":true, "folderId":"f"}));
+        assert!(data.basis.is_empty() && data.blobs.is_empty());
+        assert_eq!(s.dump_prefix("knowledge", "notes").unwrap().json["notes/n"]["history"], json!(["old"]));
+
+        s.set_json("hub", "conflicts/causal/c", &json!({"ns":"knowledge","key":"notes/n","variants":["private"]})).unwrap();
+        let conflicts = s.search_dump("hub", "conflicts").unwrap();
+        assert_eq!(conflicts.json["conflicts/causal/c"], json!({"ns":"knowledge","key":"notes/n"}));
+        s.set_json("repetition", "localstorage/tb-log", &json!([1])).unwrap();
+        s.set_json("repetition", "localstorage/tb-records", &json!([{"id":"a"}])).unwrap();
+        s.set_json("repetition", "localstorage/tb-record%2Fr-a", &json!({"deleted":true})).unwrap();
+        let records = s.search_dump("repetition", "localstorage").unwrap();
+        assert_eq!(records.json.len(), 2);
+        assert!(records.json["localstorage/tb-records"].is_array());
+        assert_eq!(records.json["localstorage/tb-record%2Fr-a"]["deleted"], true);
+        s.set_key(None);
+        assert!(s.search_dump("knowledge", "notes").is_err());
     }
 
     #[test]

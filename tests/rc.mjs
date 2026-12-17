@@ -7,7 +7,6 @@ const port=7100+process.pid%1000;
 const server=spawn(process.execPath,["scripts/dev-server.mjs"],{env:{...process.env,PORT:String(port)},stdio:["ignore","pipe","inherit"]});
 const out="tests/out/rc";
 const report=[];
-const auditAllModules=process.argv.includes("--audit-modules");
 const moduleAudit=await readFile("node_modules/axe-core/axe.min.js","utf8");
 const moduleResults=[];
 let browser;
@@ -89,8 +88,8 @@ try {
       }
       for(const width of [320,360,390,1366,1920]) {
         await page.setViewportSize({width,height:width<400?800:900});
-        // Контраст календаря зависит от фона внутри отдельного документа.
-        if ((auditAllModules || id==="calendar") && (width===360 || width===1366)) {
+        // Проверяем содержимое каждого встроенного документа отдельно от оболочки.
+        if (width===360 || width===1366) {
           const child=await (await page.locator('iframe[data-app="'+id+'"]').elementHandle()).contentFrame();
           if (!await child.evaluate(()=>!!window.axe)) await child.evaluate(moduleAudit);
           const findings=await child.evaluate(async()=>{
@@ -98,6 +97,7 @@ try {
             return {issues:violations.map(v=>[v.id,v.nodes.map(n=>n.target)]),manual:incomplete.map(v=>v.id)};
           });
           moduleResults.push({id,theme,width,...findings});
+          if (findings.issues.length) console.log(theme, id, width, JSON.stringify(findings.issues));
           await writeFile(out+"/modules.json",JSON.stringify(moduleResults,null,2));
         }
         if (id==="statistics" && width===320) {

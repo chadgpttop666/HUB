@@ -9,6 +9,14 @@
   :where([data-hub-embedded]) :where(body) { padding: var(--space-4) var(--space-4) var(--space-12); }
 }
 
+/* Фон текста внутри встроенного документа. Рамка выходит в отступ
+   страницы, сохраняя ширину списков и сеток на телефоне. */
+.hub-app-surface {
+  background-color: var(--surface-strong);
+  border-radius: var(--radius-md);
+  box-shadow: 0 0 0 var(--space-2) var(--surface-strong);
+}
+
 /* Общая разметка экранов «Статистики». */
 .hub-statistics { width: min(100%, 74rem); margin-inline: auto; display: grid; gap: var(--space-4); }
 .stats-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-3); }
