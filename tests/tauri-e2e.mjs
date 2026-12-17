@@ -221,16 +221,29 @@ try {
   });
 
   await test("Обратно: мысль с телефона доходит до ПК, ПК перечитывает данные", async () => {
-    const t1 = await phone.js(async () => { await window.__hubShell.state.add("ответ с телефона"); return Date.now(); });
-    await phone.until(async t1 => {
-      const s = await window.__hubShell.core.syncStatus();
-      return s.lastSent?.at > t1 && s.lastSent.count > 0 && s.pending === 0;
-    }, 30000, "телефон отправил", t1);
-    await pc.js(async () => { window.dispatchEvent(new Event("focus")); return true; });
-    await pc.until(async t1 => {
-      const status = await window.__hubShell.core.syncStatus();
-      return status.lastReceived?.at > t1 && window.__hubShell.state.items.some(i => i.text === "ответ с телефона");
-    }, 40000, "ПК получил автоматически", t1);
+    // Сравниваем отметки ядра на каждом устройстве с его состоянием до записи.
+    const progress = async () => {
+      const { state, phase, pending, lastSent, lastReceived, problem, retryAt } = await window.__hubShell.core.syncStatus();
+      return { state, phase, pending, lastSent, lastReceived, problem: problem?.kind, retryAt };
+    };
+    const before = await Promise.all([phone.js(progress), pc.js(progress)]);
+    const id = await phone.js(async () => (await window.__hubShell.state.add("ответ с телефона")).id);
+    assert(id, "телефон сохранил запись");
+    try {
+      await phone.until(async sent => {
+        const s = await window.__hubShell.core.syncStatus();
+        return s.lastSent?.at > sent && s.lastSent.count > 0 && s.pending === 0;
+      }, 30000, "телефон отправил", before[0].lastSent?.at ?? 0);
+      await pc.js(async () => { window.dispatchEvent(new Event("focus")); return true; });
+      await pc.until(async (received, id) => {
+        const { core, state } = window.__hubShell;
+        const status = await core.syncStatus();
+        return status.lastReceived?.at > received && state.items.some(i => i.id === id && i.text === "ответ с телефона");
+      }, 40000, "ПК получил автоматически", before[1].lastReceived?.at ?? 0, id);
+    } catch (error) {
+      const after = await Promise.all([phone.js(progress), pc.js(progress)]);
+      throw new Error(`${error.message}, телефон и ПК: ${JSON.stringify({ before, after })}`);
+    }
   });
 
   await test("Новый ключ восстановления доходит до Drive и второго устройства", async () => {
