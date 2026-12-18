@@ -183,6 +183,7 @@ try {
   assert.equal(await form.locator("[name=tags]").inputValue(), "Черновик");
   assert.deepEqual(await page.evaluate(() => window.linkVersions), []);
   await page.keyboard.press("Escape");
+  await form.waitFor({state:"detached"});
   await search("#философия");
   await controls.first().click();
   await form.locator("[type=submit]").click();

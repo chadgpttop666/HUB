@@ -81,3 +81,16 @@ body { padding: clamp(14px, 3vw, 36px); }
 #category-totals table { width: 100%; border-collapse: collapse; }
 #category-totals caption { text-align: start; color: var(--text-muted); }
 #category-totals :is(th, td) { text-align: start; border-bottom: 1px solid var(--line-soft); padding: var(--space-1); }
+#journal-more {display:none}
+@media (max-width:600px) {
+  .chronos .chronos-header {gap:8px;align-items:center}
+  .chronos-header .hub-page-title {margin:0;font-size:22px;overflow-wrap:anywhere}
+  #journal-more {display:inline-flex}
+  #journal-more[aria-expanded=false] ~ button {display:none}
+  .chronos-header .chronos-actions {gap:6px}
+  .chronos-header .hub-btn {min-height:44px}
+  .chronos #timer-form {display:flex;flex-wrap:nowrap}
+  .chronos #timer-form input {flex:1; min-width:0; font-size:16px}
+  .chronos #timer-form button {width:auto;flex:none}
+  .chronos .timer-panel {gap:12px}
+}

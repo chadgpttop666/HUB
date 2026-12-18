@@ -263,6 +263,9 @@ try {
     await books.getByRole("button", { name: "Рецензия", exact: true }).click();
     await books.getByLabel("Короткий тезис").fill("Хороший пример того, как повседневные маршруты меняют восприятие времени.");
     await books.getByLabel("Текст рецензии").fill("Автор рассматривает историю улиц и общественных пространств. Особое внимание уделено памяти города.\n\nПодойдёт тем, кому интересна повседневная история.");
+    await books.getByRole("button", { name: "Файлы и цитаты", exact: true }).click();
+    await books.getByRole("button", { name: "Рецензия", exact: true }).click();
+    assert.match(await books.getByLabel("Текст рецензии").inputValue(), /повседневная история/);
     await books.getByRole("button", { name: "Сохранить рецензию" }).click();
     await books.getByText("Сохранено", { exact: true }).waitFor();
     await shot("books");

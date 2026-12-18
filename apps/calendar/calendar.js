@@ -121,6 +121,7 @@ function render() {
   $("day-view").hidden = mode !== "day";
   $("week-view").hidden = mode !== "week";
   document.querySelectorAll("[data-view]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.view === mode)));
+  $("calendar-layer").value=layer;
   document.querySelectorAll("[data-layer]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.layer === layer)));
   renderDay(days, now);
   if (mode === "week") renderWeek(days, now);
@@ -568,3 +569,5 @@ hub.inbox.onItem(async item => {
 
 window.__calendar = { parseText };
 setInterval(() => { if (hub.visible && !$("event-dialog").open && !$("import-dialog").open) render(); else card(); }, 60_000);
+
+$("calendar-layer").onchange = e => document.querySelector(`[data-layer="${e.target.value}"]`).click();

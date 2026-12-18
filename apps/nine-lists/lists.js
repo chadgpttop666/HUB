@@ -85,6 +85,20 @@ fields.list.innerHTML = moveForm.elements.list.innerHTML = optionHTML(Object.fro
 sectionForm.elements.icon.innerHTML = optionHTML(sectionIcons);
 sectionForm.elements.color.innerHTML = optionHTML(sectionColors);
 H.icons(document.body);
+function applyLabels(labels) {
+  if (!labels?.backlog) return;
+  document.querySelector("h1").textContent=labels["nine-lists"];
+  const tab=$("tabs").querySelector('[data-list="backlog"]');
+  for(const node of tab.childNodes) if(node.nodeType===3)node.textContent=labels.backlog;
+  for(const node of $("trash").childNodes)if(node.nodeType===3)node.textContent=labels.trash;
+  for(const select of [fields.list,moveForm.elements.list])select.querySelector('[value="backlog"]').textContent=labels.backlog;
+  lists.backlog.title=labels.backlog;
+  trashList.title=labels.trash;
+  lists.backlog.empty=labels.backlog==="Бэклог"?"Бэклог пуст":labels.backlog+" · пока пусто";
+  trashList.empty=labels.trash==="Мусор"?"Мусор пуст":labels.trash+" · пока пусто";
+}
+applyLabels(hub.labels);
+hub.on("interface.labels",labels=>{applyLabels(labels);render();});
 
 function message(id, text = "") {
   const box = $(id);

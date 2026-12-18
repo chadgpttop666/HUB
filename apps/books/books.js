@@ -22,7 +22,7 @@ let selection = 0;
 async function openBook(id, section = "evaluation") {
   const request = ++selection;
   if (id) {
-    const keys = [`reviews/${id}`, ...await hub.data.keys(`reading/${id}/`), ...await hub.data.keys(`materials/${id}/`)];
+    const keys = [`reviews/${id}`, `review-drafts/${id}`, ...await hub.data.keys(`reading/${id}/`), ...await hub.data.keys(`materials/${id}/`)];
     for (let i = 0; i < keys.length; i += 16) {
       if (request !== selection) return;
       await Promise.all(keys.slice(i, i + 16).map(key => hub.data.get(key)));
@@ -134,9 +134,52 @@ function evaluation(book) {
     Ценность · ${format(indices.value?.base)} базовая, ${format(indices.value?.index)} с объёмом, ${format(indices.value?.normalized)} / 10</p>
     <div><button type="submit" class="hub-btn hub-btn--primary">Сохранить оценки</button></div></form>`;
 }
+// Keep each book's unfinished review separate from the published review.
+// A slow write never acknowledges a more recent edit.
+const pendingReviews = new Map(), reviewWrites = new Map();
+function reviewStatus(id, text) {
+  const hint = document.querySelector("[data-review-state]");
+  if (hint && active===id) hint.textContent = text;
+}
+async function flushReview(id) {
+  const change = pendingReviews.get(id);
+  if (!change) return;
+  clearTimeout(change.timer);
+  if (change.write) return change.write;
+  const previous = reviewWrites.get(id);
+  const write = (async()=>{
+    if (previous) await previous.catch(()=>{});
+    await hub.data.set("review-drafts/"+id,change.text);
+    if (pendingReviews.get(id) === change) {
+      pendingReviews.delete(id);
+      reviewStatus(id,"Черновик сохранён");
+    }
+  })();
+  change.write=write;
+  reviewWrites.set(id,write);
+  try { await write; }
+  catch (error) {
+    change.write=null;
+    if (change===pendingReviews.get(id)) reviewStatus(id,"Не удалось записать черновик. Сохраните рецензию.");
+    throw error;
+  } finally { if (reviewWrites.get(id)===write) reviewWrites.delete(id); }
+}
+document.addEventListener("input",event=>{
+  const form=event.target.closest('[data-book-section="review"]');
+  if (!form) return;
+  const id=form.dataset.book;
+  clearTimeout(pendingReviews.get(id)?.timer);
+  pendingReviews.set(id, { text:Object.fromEntries(new FormData(form)),
+    timer:setTimeout(()=>void flushReview(id).catch(()=>{}),350) });
+  reviewStatus(id,"Сохранение черновика…");
+});
+hub.on("app.beforeLock",()=>Promise.all([...pendingReviews.keys()].map(flushReview)));
 function reviewPane(book) {
-  const review = normalizeReview(read("reviews", book.id));
-  return `<form class="book-pane" data-book-section="review">
+  const saved = read("review-drafts",book.id);
+  const pending = pendingReviews.get(book.id);
+  const review = pending?.text ?? normalizeReview(saved ?? read("reviews", book.id));
+  return `<form class="book-pane" data-book-section="review" data-book="${esc(book.id)}">
+    <small class="hub-muted" role="status" data-review-state>${pending?"Изменения в черновике":saved?"Черновик сохранён":""}</small>
     ${field("title", "Заголовок рецензии", review.title, "text", 'maxlength="140"')}
     ${area("intro", "Короткий тезис", review.intro, 600, 2)}
     ${area("body", "Текст рецензии", review.body, 15000, 8)}
@@ -256,7 +299,10 @@ async function submit(event) {
     } else if (section === "evaluation") {
       await hub.data.set("evaluation/" + active, normalizeEvaluation(data));
     } else if (section === "review") {
-      await hub.data.set("reviews/" + active, normalizeReview(data));
+      const id=form.dataset.book;
+      await flushReview(id);
+      await hub.data.set("reviews/" + id, normalizeReview(data));
+      if (!pendingReviews.has(id) && !reviewWrites.has(id)) await hub.data.remove("review-drafts/" + id);
     } else if (section === "quote") {
       const text = bookText(data.text, 4000), id = uid();
       if (!text) throw Error("Введите цитату или тезис");
@@ -401,7 +447,10 @@ async function action(element) {
     for (const prefix of ["reading","materials","material-files"]) {
       for (const key of await hub.data.keys(prefix + "/" + active + "/")) await hub.data.remove(key);
     }
-    for (const prefix of ["evaluation","reviews","covers"]) await hub.data.remove(prefix + "/" + active);
+    clearTimeout(pendingReviews.get(active)?.timer);
+    pendingReviews.delete(active);
+    await reviewWrites.get(active)?.catch(()=>{});
+    for (const prefix of ["evaluation","reviews","review-drafts","covers"]) await hub.data.remove(prefix + "/" + active);
     for (const values of [readings, materials]) for (const full of values.keys()) if (full.startsWith(active + "/")) values.delete(full);
     if (covers.has(active)) { URL.revokeObjectURL(covers.get(active)); covers.delete(active); }
     active = ""; formDialog.close(); render(); return;

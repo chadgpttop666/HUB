@@ -17,6 +17,13 @@ export default defineConfig(({ mode }) => ({
     {
       name: "hub-aquilum-data",
       enforce: "pre",
+      // Aquilum reveals Markdown delimiters at the caret. In reading view
+      // even a text selection must keep the rendered decorations in place.
+      transform(code, id) {
+        if (!id.endsWith("/Editor/extensions/livePreviewPlugin.ts")) return;
+        return code.replaceAll("if (shouldReveal", "if (!state.readOnly && shouldReveal")
+          .replace("const revealed = shouldRevealSyntax", "const revealed = !state.readOnly && shouldRevealSyntax");
+      },
       load(id) {
         const path = id.replaceAll("\\", "/");
         const adapters = [

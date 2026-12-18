@@ -24,6 +24,9 @@
     {id:"activity-grid",title:"Календарь занятий",metric:"minutes",chart:"calendar",size:"large",period:"recent",recent:90,color:"--info"}
   ];
   const defaultPanel = { id: "main", title: "Общая", period: "recent", recent: 14, compare: "off", v: 1 };
+  const analysis = window.HubAnalysis.bind(root,esc);
+  const analysisCards = window.HubAnalysis.presets;
+  const overview = { ...defaultPanel, id: "overview", title: "Обзор", period: "week", compare: "previous" };
   const reportPanels = {
     "time-report": { title: "Время и календарь", cards: [
       ["sessions", "number"], ["activeDays", "number"], ["activeAverage", "number"], ["obligations", "number"],
@@ -65,7 +68,7 @@
   }, config.period || (inherit ? "inherit" : "recent")) + `
     <div data-period-fields="recent">${field("recent", "Дней", config.recent || 14, "number", 'min="1" max="366"')}</div>
     <div data-period-fields="custom" class="dashboard-fields">${field("first", "Начало", config.first, "date")}${field("through", "Конец", config.through, "date")}</div>`;
-  let panelId = "main", panels = [], cards = [], drawn = new Map(), shown = false, editing = false, busy = false, request = 0;
+  let panelId = "overview", panels = [], cards = [], drawn = new Map(), shown = false, editing = false, busy = false, request = 0;
   let activities, categoryList = {}, activityList = new Set(), message = "", sorting = "";
   let newDefaults = false, expandedLayout = false;
   const reports = new Map();
@@ -91,7 +94,8 @@
     for (const [id, { title }] of Object.entries(reportPanels)) {
       if (!panels.some(row => row.id === id)) panels.push({ ...defaultPanel, id, title });
     }
-    panels.sort((a, b) => a.id === "main" ? -1 : b.id === "main" ? 1 : a.title.localeCompare(b.title, "ru"));
+    if (!panels.some(row => row.id === overview.id)) panels.push(overview);
+    panels.sort((a, b) => a.id === overview.id ? -1 : b.id === overview.id ? 1 : a.id === "main" ? -1 : b.id === "main" ? 1 : a.title.localeCompare(b.title, "ru"));
     if (!panels.some(row => row.id === panelId)) panelId = "main";
     const dir = cardPrefix + panelId + "/";
     const data = await hub.data.keys(dir);
@@ -101,6 +105,13 @@
     if (panelId === "main") for (const [order, card] of (expandedLayout ? expanded : newDefaults ? defaults : legacyDefaults).entries()) entries.set(card.id, baseCard({ ...card, order }));
     if (panelId !== "main" && panel().template === "overview-v1") {
       for (const [order, card] of expanded.entries()) entries.set(card.id, baseCard({ ...card, order }));
+    }
+    if (panelId === overview.id) {
+      for (const [order, card] of analysisCards.entries()) entries.set(card.id, baseCard({ ...card, order }));
+    }
+    if (panelId === "time-report") {
+      // The heatmap uses the same timezone boundaries as the reports.
+      entries.set("hour-map", baseCard({ ...expanded.find(c=>c.id==="rhythm"), id:"hour-map", size:"large", order:-1 }));
     }
     for (const card of reportCards(panelId)) entries.set(card.id, baseCard(card));
     for (const path of data) {
@@ -277,19 +288,25 @@
   }
 
   function markup(config, range) {
-    return `<div class="dashboard-header">
-      <div class="hub-btn-row" role="group" aria-label="Панели статистики">${panels.map(row =>
-        `<button class="hub-btn hub-btn--sm" type="button" data-dashboard-panel="${row.id}" aria-pressed="${row.id === panelId}">${esc(row.title)}</button>`).join("")}
-        ${button("new-panel", "+ Панель", "hub-btn--sm hub-btn--quiet")}
-      </div>
-      <div class="hub-btn-row">
+    return `<div class="dashboard-header panel-nav">
+      <select class="hub-input panel-choose" aria-label="Выбрать панель">${panels.map(row => option(row.id,row.title,panelId)).join("")}</select>
+      <div class="hub-btn-row panel-tabs" role="group" aria-label="Панели статистики">${panels.map(row =>
+        `<button class="hub-btn hub-btn--sm" type="button" data-dashboard-panel="${row.id}" aria-pressed="${row.id === panelId}">${esc(row.title)}</button>`).join("")}</div>
+      <div class="hub-btn-row panel-actions">
         ${button("edit-mode", editing ? "Готово" : "Настроить", "hub-btn--sm")}
-        ${button("demo","Пример панели","hub-btn--sm hub-btn--quiet")}
-        ${button("library", "Библиотека карточек", "hub-btn--sm hub-btn--quiet")}
-        ${button("export", "Выгрузить панель", "hub-btn--sm hub-btn--quiet")}
+        <details class="dashboard-menu panel-more"><summary class="hub-btn hub-btn--sm hub-btn--icon" aria-label="Действия панели">${H.icon("ellipsis")}</summary>
+          <div class="hub-menu">
+            ${button("compare", config.compare==="off" ? "Сравнить с…" : "Настроить сравнение", "hub-menu__item")}
+            ${button("new-panel", "+ Панель", "hub-menu__item")}
+            ${button("demo","Пример панели","hub-menu__item")}
+            ${button("library", "Библиотека карточек", "hub-menu__item")}
+            ${button("export", "Выгрузить панель", "hub-menu__item")}
+          </div>
+        </details>
       </div>
     </div>
     <div class="dashboard-header">
+      <select class="hub-input period-choose" aria-label="Период">${Object.entries(periods).map(([id,label]) => option(id,label,config.period)).join("")}</select>
       <div class="hub-segmented dashboard-period" role="group" aria-label="Период панели">${Object.entries(periods).map(([id, label]) =>
         `<button type="button" data-dashboard-period="${id}" aria-pressed="${id === config.period}">${label}</button>`).join("")}</div>
       <div class="period-nav"><button type="button" class="hub-btn hub-btn--icon hub-btn--quiet" data-dashboard-action="previous" aria-label="Предыдущий период">${H.icon("chevron-left")}</button>
@@ -299,11 +316,11 @@
       </div>
       ${range.partial ? '<p class="hub-muted dashboard-incomplete">Текущий день ещё не завершён</p>' : ""}
       ${editing ? `<div class="hub-btn-row">${button("panel-settings", "Параметры панели", "hub-btn--sm")}
-      ${button("new-card", "Добавить карточку", "hub-btn--sm hub-btn--primary")}</div>` : ""}
+      ${button("library","Библиотека карточек","hub-btn--sm")}${button("new-card", "Добавить карточку", "hub-btn--sm hub-btn--primary")}</div>` : ""}
     </div>
     <div class="dashboard-guide" hidden></div>
     <p class="hub-hint hub-hint--error" id="dashboard-message" role="status"${message ? "" : " hidden"}>${esc(message)}</p>
-    <div class="dashboard-grid">${cards.map((card, index) => `<article class="stats-panel dashboard-card" data-card="${card.id}" data-size="${esc(card.size)}" data-kind="${esc(card.chart)}">
+    <div class="dashboard-grid">${cards.map((card, index) => `<article class="stats-panel dashboard-card" ${analysisCards.some(a=>a.analysis===card.analysis)?`data-analysis="${card.analysis}"`:""} data-card="${card.id}" data-size="${esc(card.size)}" data-kind="${esc(card.chart)}">
       <div class="dashboard-card-head">
         <button type="button" class="hub-btn hub-btn--sm hub-btn--icon hub-btn--quiet dashboard-grip" title="Перетащите карточку или нажмите ↑ / ↓" aria-label="Переместить карточку ${esc(card.title)}">${H.icon("ellipsis-vertical")}</button>
         <h2 class="hub-section-title">${esc(card.title || "Показатель")}</h2>
@@ -336,7 +353,26 @@
         config = { ...config, period: "recent" };
         range = M.range(config);
       }
+      root.dataset.panel = panelId;
+      root.toggleAttribute("data-editing",editing);
       root.innerHTML = markup(config, range);
+      if (root.querySelector("[data-analysis]")) {
+        const now = new Date();
+        const data = await dataFor(range);
+        let reference, previous, until = +now, issue;
+        try {
+          reference = M.comparison(config,range,now);
+          if (reference) {
+            previous = await dataFor(reference);
+            if (range.partial) {
+              const end = new Date(reference.through+"T00:00");
+              until = end.setHours(now.getHours(),now.getMinutes(),now.getSeconds(),now.getMilliseconds());
+            }
+          }
+        } catch (e) { issue = e.message; }
+        if (ownRequest !== request || !shown) return;
+        analysis.draw(data,previous,+now,until,range,reference,issue);
+      }
       if (!cards.length) await dataFor(range);
       await Promise.all(cards.map(async card => {
         try {
@@ -348,7 +384,7 @@
             guide.hidden=false;
             guide.innerHTML="За выбранные дни нет времени в Хроносе. Запишите занятие или посмотрите, как выглядят графики. "+button("demo","Посмотреть пример","hub-btn--sm");
           }
-          chartResult(root.querySelector(`[data-chart="${card.id}"]`), entry, true);
+          if (!analysisCards.some(a=>a.analysis===card.analysis)) chartResult(root.querySelector(`[data-chart="${card.id}"]`), entry, true);
         } catch (error) {
           if (ownRequest === request) root.querySelector(`[data-chart="${card.id}"]`).textContent = error.message || error;
         }
@@ -409,7 +445,7 @@
       `<form class="dashboard-editor">${field("title", "Название панели", original?.title, "text", 'maxlength="80" required')}
       ${timeRange(current)}${select("compare", "Сравнение", { off: "Выключено", previous: "Предыдущий равный период", custom: "Свой диапазон" }, current.compare)}
       <div data-custom-compare>${field("compareFrom", "Начало периода сравнения", current.compareFrom, "date")}</div>
-      ${errorOutput}<div class="hub-btn-row">${save}${dismiss}${original && original.id !== "main" && !own(reportPanels, original.id) ? button("delete-panel", "Удалить панель", "hub-btn--quiet") : ""}</div></form>`);
+      ${errorOutput}<div class="hub-btn-row">${save}${dismiss}${original && original.id !== "main" && original.id !== overview.id && !own(reportPanels, original.id) ? button("delete-panel", "Удалить панель", "hub-btn--quiet") : ""}</div></form>`);
     const form = el.querySelector("form");
     updatePeriodFields(form);
     form.onchange = () => updatePeriodFields(form);
@@ -494,7 +530,7 @@
   }
 
   function openLibrary() {
-    const presets = [defaults[4], defaults[5], ...Object.keys(reportPanels).flatMap(reportCards),
+    const presets = [...analysisCards, defaults[4], defaults[5], ...Object.keys(reportPanels).flatMap(reportCards),
       { metric: "goalRate", title: M.measures.goalRate.title, chart: "bars" }];
     const el = dialog("Библиотека карточек", `<ul class="dashboard-library hub-list">${presets.map((card, i) =>
       `<li><button type="button" class="hub-btn" data-preset="${i}">${esc(card.title)}</button></li>`).join("")}</ul>
@@ -512,6 +548,27 @@
   }
 
   function editCard(original, preset) {
+    const linked = original || preset;
+    if (analysisCards.some(a => a.analysis === linked?.analysis)) {
+      const current = baseCard(linked);
+      const el = dialog(original ? "Настроить карточку" : "Добавить карточку",
+        `<form class="dashboard-editor">${field("title","Название",current.title,"text",'required maxlength="80"')}
+        ${select("size","Размер",sizes,current.size)}<p>Период и сравнение берутся из панели.</p>
+        ${errorOutput}<div class="hub-btn-row">${save}${dismiss}</div></form>`);
+      el.querySelector("form").onsubmit = e => {
+        e.preventDefault();
+        const payload = Object.fromEntries(new FormData(e.target));
+        void act(async () => {
+          if (!payload.title.trim() || (!original && cards.length>=30)) {
+            showError(el, Error(!payload.title.trim() ? "Укажите название" : "На панели уже 30 карточек")); return;
+          }
+          const card = {...current,...payload, id:original?.id || crypto.randomUUID(), order:original?.order ?? cards.length};
+          await writeCard(card, card);
+          el.close(); await refresh();
+        });
+      };
+      return;
+    }
     const current = baseCard(original ?? { title: "", chart: "bars", size: "wide", ...preset });
     const dropdown = Object.entries(M.sourceNames).map(([src, label]) => `<optgroup label="${esc(label)}">${Object.entries(M.measures)
       .filter(([, metric]) => metric.source === src).map(([id, metric]) => option(id, metric.title, current.metric)).join("")}</optgroup>`).join("");
@@ -691,8 +748,8 @@
     example.querySelector("[data-use-template]").onclick=()=>act(async()=>{
       try{
         if(panels.length>=20)throw Error("Можно сохранить до 20 панелей");
-        let title="Обзор", n=1;
-        while(panels.some(p=>p.title===title))title="Обзор "+(++n);
+        let title="Пример обзора", n=1;
+        while(panels.some(p=>p.title===title))title="Пример обзора "+(++n);
         const id=crypto.randomUUID();
         await hub.data.set(prefix+id,{...defaultPanel,id,title,template:"overview-v1"});
         panelId=id;editing=false;example.close();
@@ -727,8 +784,13 @@
     }
   }
 
+  root.addEventListener("change", event => {
+    const input=event.target;
+    if (input.matches(".panel-choose")) root.querySelector(`[data-dashboard-panel="${input.value}"]`)?.click();
+    if (input.matches(".period-choose")) root.querySelector(`[data-dashboard-period="${input.value}"]`)?.click();
+  });
   root.addEventListener("click", event => {
-    if(event.target.closest('[data-dashboard-action="demo"]')){showExample();return;}
+    if(event.target.closest('[data-dashboard-action="demo"]')){event.target.closest("details")?.removeAttribute("open");showExample();return;}
     const period = event.target.closest("[data-dashboard-period]")?.dataset.dashboardPeriod;
     if (period) {
       if (period === "custom") editPanel(panel(), period);
@@ -752,7 +814,7 @@
       return;
     }
     if (tab) {
-      panelId = tab.dataset.dashboardPanel;
+      panelId = tab.dataset.dashboardPanel; editing = false;
       try { localStorage.setItem("dashboard-selected", panelId); } catch { /* локальный выбор необязателен */ }
       void refresh(); return;
     }

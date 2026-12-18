@@ -1,5 +1,6 @@
 import { EditorSelection, Prec } from "@codemirror/state";
-import { keymap } from "@codemirror/view";
+import { syntaxTree } from "@codemirror/language";
+import { Decoration, keymap, ViewPlugin, WidgetType } from "@codemirror/view";
 import { indentMore, indentLess, moveLineUp, moveLineDown, toggleLineComment } from "@codemirror/commands";
 import { insertNewlineContinueMarkup, deleteMarkupBackward } from "@codemirror/lang-markdown";
 import { search, searchKeymap } from "@codemirror/search";
@@ -39,8 +40,64 @@ function toggleTask(view) {
   return true;
 }
 
+// Use the Markdown parser so that examples in fenced code remain plain text.
+class TaskBox extends WidgetType {
+  constructor(position, checked, locked, label) {
+    super();
+    Object.assign(this, { position, checked, locked, label });
+  }
+  eq(other) {
+    return this.position === other.position && this.checked === other.checked &&
+      this.locked === other.locked && this.label === other.label;
+  }
+  toDOM(view) {
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.className = "note-task";
+    input.checked = this.checked;
+    input.disabled = this.locked;
+    input.setAttribute("aria-label", this.label || "Задача");
+    input.onchange = () => {
+      const from = this.position;
+      if (view.state.readOnly || !/^\[[ xX]\]$/.test(view.state.sliceDoc(from, from + 3))) return;
+      view.dispatch({ changes: { from: from + 1, to: from + 2, insert: input.checked ? "x" : " " }, userEvent: "input" });
+    };
+    return input;
+  }
+}
+
+function visibleTasks(view) {
+  const ranges = [];
+  const { state } = view;
+  for (const { from, to } of view.visibleRanges) {
+    syntaxTree(state).iterate({ from, to, enter(node) {
+      if (node.name !== "TaskMarker") return;
+      const line = state.doc.lineAt(node.from);
+      const bullet = state.sliceDoc(line.from, node.from).match(/[-+*]\s+$/);
+      const start = node.from - (bullet?.[0].length || 0);
+      if (!state.readOnly && state.selection.ranges.some(r => r.head > start && r.head < node.to)) return;
+      const checked = state.sliceDoc(node.from + 1, node.from + 2) !== " ";
+      const label = state.sliceDoc(node.to, Math.min(line.to, node.to + 120)).trim();
+      ranges.push(Decoration.replace({ widget: new TaskBox(node.from, checked, state.readOnly, label) }).range(start, node.to));
+    } });
+  }
+  return Decoration.set(ranges, true);
+}
+
+const taskBoxes = ViewPlugin.fromClass(class {
+  constructor(view) { this.decorations = visibleTasks(view); }
+  update(update) {
+    if (update.docChanged || update.selectionSet || update.viewportChanged ||
+        update.startState.readOnly !== update.state.readOnly || syntaxTree(update.startState) !== syntaxTree(update.state)) {
+      this.decorations = visibleTasks(update.view);
+    }
+  }
+}, { decorations: plugin => plugin.decorations });
+
+
 const code = "`";
 export const markdownEditing = [
+  taskBoxes,
   search({ top: true }),
   Prec.high(keymap.of([
     { key: "Enter", run: insertNewlineContinueMarkup },

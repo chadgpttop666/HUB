@@ -138,3 +138,10 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--focus); o
 
 html[data-calendar-platform="phone"] .calendar-head { justify-content: flex-end; }
 html[data-calendar-platform="phone"] .calendar-head h1 { display: none; }
+#calendar-layer {display:none}
+@media(max-width:600px) {
+  .calendar-head .hub-page-title {font-size:24px;margin:0}
+  .calendar #calendar-layer {display:block;min-height:44px;width:100%;font-size:16px}
+  #calendar-layer+.hub-segmented {display:none}
+  .calendar .calendar-toolbar {margin-block:8px}
+}

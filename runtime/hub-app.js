@@ -284,6 +284,7 @@ document.addEventListener("contextmenu", event => event.preventDefault());
   var hub = {
     __ready: true,
     appId: appId,
+    labels: Object.freeze(boot.labels || {}),
     platform: boot.platform || "pc",
     calendar: {
       permissions: function (request) { return call("calendar.permissions", { request: request || "" }); },

@@ -12,6 +12,7 @@
     <h1 class="hub-page-title">Хронос</h1>
     <div class="chronos-actions">
       <button class="hub-btn hub-btn--sm hub-btn--primary" id="quick" type="button" aria-haspopup="dialog"><i data-icon="list-checks"></i>Быстрые занятия</button>
+      <button id="journal-more" type="button" class="hub-btn hub-btn--sm hub-btn--icon" aria-expanded="false" aria-label="Действия журнала"><i data-icon="ellipsis"></i></button>
       <button class="hub-btn hub-btn--sm" id="import" type="button"><i data-icon="download"></i>Импорт</button>
       <button class="hub-btn hub-btn--sm" id="export" type="button"><i data-icon="upload"></i>Экспорт</button>
       <button class="hub-btn hub-btn--sm" id="manage-categories" type="button">Категории</button>
@@ -130,5 +131,12 @@
 </dialog>
 <script src="chronos.js"></script>
 <script src="categories.js"></script>
+<script>
+  const journalMore=document.getElementById("journal-more");
+  journalMore.onclick=()=>journalMore.setAttribute("aria-expanded", String(journalMore.getAttribute("aria-expanded")!=="true"));
+  function applyChronosTitle(labels) { document.querySelector("h1").textContent=labels?.chronos || "Хронос"; }
+  applyChronosTitle(hub.labels);
+  hub.on("interface.labels",applyChronosTitle);
+</script>
 </body>
 </html>

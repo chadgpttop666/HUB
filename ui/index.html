@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Хаб</title>
-<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="brand/orbit.svg" type="image/svg+xml">
 <link rel="stylesheet" href="hub/tokens.css">
 <link rel="stylesheet" href="hub/hub.css">
 <link rel="stylesheet" href="shell.css">
@@ -22,7 +22,7 @@
 
 <!-- Заголовок окна: в цвет темы, вместо системной белой полосы -->
 <header class="shell-titlebar" id="titlebar" data-tauri-drag-region>
-  <span class="shell-titlebar__name" data-tauri-drag-region><img class="shell-brand" src="favicon.svg" alt="" width="18" height="18">Хаб<span id="titlebar-place"></span></span>
+  <span class="shell-titlebar__name" data-tauri-drag-region><img class="shell-brand" src="brand/orbit.svg" alt="" width="18" height="18">Хаб<span id="titlebar-place"></span></span>
   <span class="shell-titlebar__toggles" id="titlebar-toggles">
     <button class="shell-titlebar__text" type="button" data-panel="rail" aria-pressed="false" title="Боковая панель приложений">Панель</button>
     <button class="shell-titlebar__text" type="button" data-panel="top" aria-pressed="false" title="Строка ввода сверху · Ctrl+Пробел">Строка ввода</button>
@@ -40,8 +40,9 @@
 <!-- «Сегодня» -->
 <div class="hub-today" id="screen-today" hidden>
   <header class="hub-topbar">
-    <div><img class="shell-brand shell-brand--mobile" src="favicon.svg" alt="" width="20" height="20"><span class="hub-topbar__hello" id="today-hello">Добрый день</span> · <span id="today-date"></span></div>
+    <div><img class="shell-brand shell-brand--mobile" src="brand/orbit.svg" alt="" width="20" height="20"><span class="hub-topbar__hello" id="today-hello">Добрый день</span><span class="shell-desktop"> · </span><span id="today-date"></span></div>
     <div class="hub-topbar__right">
+      <button type="button" class="hub-btn hub-btn--sm hub-btn--glass" data-act="tour" aria-label="Как начать"><i data-icon="lightbulb"></i><span>Как начать</span></button>
       <span id="today-sync"></span>
       <button class="hub-btn hub-btn--sm hub-btn--glass hub-btn--icon shell-desktop" type="button" data-go="settings" aria-label="Настройки" title="Настройки"><i data-icon="settings"></i></button>
       <button class="hub-btn hub-btn--sm hub-btn--glass shell-desktop" type="button" data-go="lock" title="Ctrl+L"><i data-icon="lock"></i>Заблокировать</button>

@@ -157,7 +157,7 @@
       for (let cursor = start; cursor < end;) {
         const date = byDate(cursor), cut = Math.min(end, startOf(shift(date, 1), card.utc));
         if (cursor >= cut) break;
-        rows.push({ date, value: (cut - cursor) / 60000, ...group });
+        rows.push({ date, start: cursor, end: cut, value: (cut - cursor) / 60000, ...group });
         cursor = cut;
       }
     }

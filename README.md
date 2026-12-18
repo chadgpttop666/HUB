@@ -1,28 +1,34 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/branding/modular/logo-dark.svg">
-    <img src="docs/branding/modular/logo-light.svg" width="172" alt="Хаб">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/branding/orbit/logo-dark.svg">
+    <img src="docs/branding/orbit/logo-light.svg" width="172" alt="Хаб">
   </picture>
 </p>
-<h1 align="center">Хаб 1.1</h1>
+<h1 align="center">Хаб</h1>
 <p align="center">Личный органайзер для Windows и Android<br>Планируйте неделю, собирайте заметки и сравнивайте планы с реальным временем.<br>Можно работать офлайн без регистрации. Синхронизация через свой Google Drive — по желанию.</p>
 <p align="center">
   <a href="https://github.com/chadgpttop666/HUB/releases/download/v1.1.0/Hub-1.1.0-windows-x64-setup.exe"><img alt="Скачать для Windows x64" src="docs/branding/windows.svg"></a>
   <a href="https://github.com/chadgpttop666/HUB/releases/download/v1.1.0/Hub-1.1.0-android-arm64.apk"><img alt="Скачать для Android ARM64" src="docs/branding/android.svg"></a>
 </p>
 <p align="center">
-  <a href="https://github.com/chadgpttop666/HUB/releases/tag/v1.1.0">Файлы выпуска</a> ·
+  <a href="https://github.com/chadgpttop666/HUB/releases/tag/v1.1.0">Файлы выпуска 1.1.0</a> ·
   <a href="GUIDE.md">Руководство</a> ·
-  <a href="docs/screenshots/workspace">Новые экраны</a> ·
+  <a href="docs/1.3.0.md">Экраны 1.3.0</a> ·
   <a href="docs/screenshots/v1">Галерея</a> ·
   <a href="docs/security.md">Защита данных</a>
 </p>
 
-[![Домашний экран в теме «Империя» на ПК и недельный отчёт на телефоне](docs/screenshots/v1/cover.webp)](docs/screenshots/v1)
+[![Разбор дня на панели «Обзор» в разрабатываемой версии 1.3.0](docs/screenshots/v1.3.0/desktop-fri.png)](docs/1.3.0.md)
 
 [Что нового](#что-нового-в-11) · [Возможности](#возможности) · [Установка](#первый-запуск) · [Вопросы](#частые-вопросы) · [Разработка](#для-разработчиков)
 
-## В разработке · 1.2.1
+## В разработке · 1.3.0
+
+[Сравнение экранов 1.2.1 и 1.3.0 на ПК и телефоне](docs/1.3.0.md)
+
+В «Статистике» появилась панель «Обзор» с разбивкой по дням и занятиям. В Базе знаний кнопки «Читать» и «Править» меняют режим открытой заметки. В настройках можно выбрать названия и вернуться к прежней сетке «Сегодня».
+
+### Предыдущие изменения
 
 [Статус синхронизации, мобильные карточки и управление с клавиатуры](docs/1.2.1.md)
 

@@ -600,3 +600,93 @@ html[data-hub-embedded] {
 .tree-row[data-note-drop="before"] { box-shadow: inset 0 2px var(--accent); }
 .tree-row[data-note-drop="after"] { box-shadow: inset 0 -2px var(--accent); }
 .note-filters { flex-wrap: wrap; }
+/* One live document for reading and editing. */
+#note-mode { color:var(--accent); background:var(--accent-soft); padding:7px 12px; gap:7px; flex:none; font-weight:600; }
+.knowledge[data-reading] #editor .cm-cursorLayer,
+.knowledge[data-reading] :is(#attach, .knowledge-image-tools) { display:none }
+.knowledge[data-reading] .cm-content { user-select:text; cursor:text }
+.knowledge #editor .cm-line { line-height:1.65 }
+.knowledge #editor .cm-content { padding-bottom:25vh }
+.knowledge .note-filters { display:grid; gap:2px }
+.knowledge .note-search { grid-row:1; min-height:40px; margin-bottom:2px }
+.knowledge #import-markdown { justify-content:flex-start; margin:0 }
+.knowledge .sidebar-heading { gap:3px }
+.knowledge .links h2 { font:var(--text-t-label); color:var(--text); }
+.knowledge #backlinks small { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; color:var(--text-muted); line-height:1.45; margin-top:5px }
+.knowledge .links nav:is(#backlinks,#outgoing) button { padding:9px; color:var(--accent); border-bottom:1px solid var(--line-soft) }
+.knowledge .links nav:empty::after { content:"Пока нет ссылок"; display:block; font:var(--text-t-small); padding:8px; color:var(--text-muted) }
+#local-nodes { position:relative; width:min(100%,260px); margin:0 auto 12px; aspect-ratio:1; background:radial-gradient(var(--line-soft) 1px, transparent 1px) center/14px 14px; }
+#local-nodes :is(strong,button) { position:absolute; z-index:1; top:50%; left:50%; transform:translate(-50%,-12px); display:block; padding:0; max-width:35%; text-align:center; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#local-nodes :is(strong,button)::before { content:""; display:block; width:11px; height:11px; background:var(--accent); border-radius:50%; margin:6px auto; }
+#local-nodes button::before { background:var(--success,var(--text-muted)); }
+#local-nodes i { position:absolute; top:50%; left:50%; width:34%; height:1px; background:var(--line); transform-origin:left; }
+@media (min-width:981px), (min-width:601px) and (pointer:fine) {
+  .knowledge[data-hide-files] .notes { display:none }
+  .knowledge[data-hide-files] { grid-template-columns:minmax(0,1fr) }
+  .knowledge .document-toolbar { min-height:44px; padding-inline:16px }
+}
+@media (min-width:981px), (min-width:930px) and (pointer:fine) {
+  .knowledge.knowledge--inspect:not(.knowledge--pdf):not(:has(#graph:not([hidden]))) { grid-template-columns:minmax(228px,21%) minmax(0,1fr) minmax(218px,22%); }
+  .knowledge[data-hide-files].knowledge--inspect:not(.knowledge--pdf):not(:has(#graph:not([hidden]))) { grid-template-columns:minmax(0,1fr) minmax(230px,22%); }
+}
+@media (max-width:600px), (max-width:980px) and (pointer:coarse) {
+  .knowledge .mobile-note-bar { padding:1px 6px; gap:2px }
+  .knowledge .document-toolbar { padding-inline:8px }
+  .knowledge .document-toolbar #note-path { display:none }
+  .knowledge .document-toolbar #status { flex:1; max-width:none }
+  .knowledge #note-mode { order:-1; min-height:42px; margin-inline-end:auto }
+  .knowledge .document-toolbar .icon-action { min-height:42px; min-width:42px }
+  .knowledge .mobile-note-tools { margin:0; border-radius:0; border:0; border-block-start:1px solid var(--line-soft); padding:4px 6px; overflow-x:auto; gap:2px; justify-content:space-evenly; }
+  .knowledge .mobile-note-tools button { flex:none; width:44px; min-height:44px; text-align:center; justify-content:center; padding:0; }
+  .knowledge .mobile-note-tools.keyboard-tools { display:none }
+  .knowledge:not([data-reading]):has(#editor .cm-focused) .keyboard-tools { display:flex }
+  .knowledge:not([data-reading]):has(#editor .cm-focused) .keyboard-tools + nav { display:none }
+  .knowledge.knowledge--inspect .links { inset:46px 0 0 auto; width:min(88vw,330px); max-height:none; background:var(--surface-strong); box-shadow:var(--shadow-float) }
+  .knowledge .note-title { margin-block-start:16px }
+  .knowledge .document { --note-inset:20px }
+  .knowledge #editor .cm-scroller { font-size:16px }
+}
+#note-mode { display:inline-flex; align-items:center }
+.knowledge .links nav:is(#outline,#backlinks,#outgoing) { display:block; white-space:normal; overflow-wrap:anywhere; max-height:none }
+.knowledge .links nav:is(#outline,#backlinks,#outgoing) button { display:block; white-space:normal; overflow-wrap:anywhere; width:100%; text-align:start; height:auto }
+.knowledge .links nav#backlinks small { white-space:normal }
+@media (max-width:600px), (max-width:980px) and (pointer:coarse) {
+ .knowledge.knowledge--inspect .links {background:linear-gradient(var(--surface-strong),var(--surface-strong)),var(--bg); background-color:var(--bg); backdrop-filter:blur(36px); }
+ .knowledge .mobile-note-bar { padding-inline-end:100px }
+ .knowledge:has(#note:not([hidden])) .mobile-note-bar { padding-inline-end:148px }
+ .knowledge .document-toolbar {position:absolute; top:2px; right:4px; padding:0}
+ .knowledge .document-toolbar #export-markdown, .knowledge .document-toolbar #note-path {display:none}
+ .knowledge .document-toolbar #status { position:absolute; top:46px; right:6px; padding-inline:6px; font-size:11px; max-width:75vw; background:var(--surface-strong); border-radius:6px }
+ .knowledge .mobile-note-bar #mobile-vault-label {font-size:12px}
+ .knowledge:not(:has(#note:not([hidden]))) .mobile-note-bar {padding-inline-end:4px}
+ .knowledge #note-mode {padding-inline:7px;gap:4px}
+ .knowledge .mobile-note-bar #mobile-markdown-help {display:none}
+ .knowledge .document-toolbar { left:0; justify-content:flex-end; pointer-events:none }
+ .knowledge .document-toolbar button { pointer-events:auto }
+ .knowledge .document-toolbar #note-mode { margin:0 }
+ .knowledge .document-toolbar #status[data-saved] { top:22px; left:52px; right:auto; font-size:11px; background:none; padding:0; }
+ .knowledge:has(#status[data-saved]):has(#note:not([hidden])) #mobile-vault-label {margin-block-end:15px}
+ .knowledge[data-reading]:has(#note:not([hidden])) .mobile-note-bar { padding-inline-end:100px }
+ .knowledge .document-toolbar #status:not([data-saved]) { top:44px; left:10px; right:6px; max-width:none; white-space:normal; line-height:1.35; }
+ .knowledge:has(#status:not(:empty):not([data-saved])) .note-title { margin-block-start:32px }
+
+ .knowledge .keyboard-tools {justify-content:start}
+}
+
+@media (max-width:365px) {
+  .knowledge:has(#note:not([hidden])) .mobile-note-bar { padding-inline-end:114px; gap:0; }
+  .knowledge[data-reading]:has(#note:not([hidden])) .mobile-note-bar { padding-inline-end:78px }
+  .knowledge .document-toolbar #note-mode .hub-icon {display:none}
+  .knowledge .document-toolbar #status[data-saved] {font-size:10px; left:50px}
+  .knowledge .mobile-note-tools.keyboard-tools button { width:calc((100vw - 28px)/8); min-width:35px; }
+}
+
+.knowledge #editor .note-task {
+  inline-size:18px; block-size:18px; margin:0 4px 0 0;
+  accent-color:var(--accent); vertical-align:-3px; cursor:pointer;
+}
+.knowledge #editor .note-task:disabled { cursor:default; opacity:1 }
+.knowledge #editor .cm-line.q-md-blockquote {
+  border-inline-start:3px solid var(--accent);
+  background:color-mix(in srgb, var(--accent) 6%, transparent);
+}

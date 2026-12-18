@@ -197,3 +197,14 @@ button.lists-text { cursor: pointer; }
   padding-inline-start: 1.5rem;
   overflow-wrap: anywhere;
 }
+@media (max-width:650px) {
+  .lists.hub-app-surface {gap:10px; min-width:0; max-width:100%}
+  .lists>.lists-header .hub-page-title {font-size:23px;margin:0; overflow-wrap:anywhere}
+  .lists #tabs {display:flex;flex-flow:row nowrap;overflow:auto;max-width:100%; min-width:0;padding:2px;gap:6px}
+  .lists #tabs .hub-btn {flex:0 0 auto;min-height:44px;white-space:nowrap; padding-inline:12px}
+  .lists #tabs .hub-btn .hub-icon {display:none}
+  .lists .lists-section,.lists>.lists-header,.lists-search {min-width:0}
+  .lists .lists-work-header {gap:5px}
+  .lists #list-description {font-size:13px;margin:4px 0}
+  .lists .lists-controls {gap:5px}
+}

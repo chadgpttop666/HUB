@@ -29,7 +29,7 @@ export function createMyDay(ctx) {
       main: result.closed ? "День завершён" : result.total ? `Цели ${result.done} из ${result.total}` : "Нет целей",
       progress: result.total ? result.done / result.total : null,
       note: result.closed && result.total ? `Цели ${result.done} из ${result.total}` : "",
-      action: { label: result.closed ? "Открыть итоги" : evening ? "Вечернее ревью" : "Открыть цели" },
+      action: { label: result.closed ? "Открыть итоги" : evening ? ctx.reviewLabel() : "Открыть цели" },
     };
   }
 
@@ -150,7 +150,7 @@ export function createMyDay(ctx) {
   function review() {
     const sequence = activeSteps(), index = Math.max(0, sequence.findIndex(([id]) => id === step));
     const ready = sequence.every(([id]) => id === "notes" || statusOf(id));
-    return `${header("Вечернее ревью")}
+    return `${header(esc(ctx.reviewLabel()))}
       <div class="my-day-heading"><p class="hub-muted">Этап ${index + 1} из ${sequence.length}</p>${button("goals", "К целям", "hub-btn--quiet")}</div>
       <div class="my-day-review">
         <nav class="my-day-steps" aria-label="Этапы ревью">${sequence.map(([id, title]) =>
@@ -189,7 +189,7 @@ export function createMyDay(ctx) {
     else if (screen === "result") content = result();
     else content = `${header("Мой день")}${progress()}${goalList()}
       <div class="hub-btn-row">${button("once", "Добавить на этот день")}${button("settings", "Настроить цели")}
-      ${button("review", atDate().closed ? "Итоги дня" : "Вечернее ревью", "hub-btn--primary")}</div>`;
+      ${button("review", atDate().closed ? "Итоги дня" : esc(ctx.reviewLabel()), "hub-btn--primary")}</div>`;
     const animation = dialog.querySelector(":scope > .hub-celebration");
     dialog.dataset.dayScreen = screen;
     ctx.reviewTheme?.(dialog, screen === "review" || screen === "result");

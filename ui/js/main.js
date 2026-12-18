@@ -1,3 +1,4 @@
+import { term, grouped, editLabels, tour, explain, interfaceOptions, appLabels } from "./interface.js";
 /* main.js — оболочка хаба: «Сегодня», строка ввода, разбор корзины, панель приложений, настройки, клавиши. */
 import { core, inTauri } from "./core.js";
 import { alarmSettings } from "./alarm-settings.js";
@@ -48,6 +49,7 @@ const builtIn = id => host?.apps.get(id)?.source === "builtin";
 const showAchievement = (kind, parent) => celebrate(kind, { enabled: state.settings.celebrations !== false, parent });
 const rules=createRules({enabled:builtIn,openApp,toast,refresh:key=>host.refreshData("nine-lists",[key])});
 const myDay = createMyDay({
+  reviewLabel:()=>term(state.settings,"review"),
   builtIn,
   unlocked: () => unlocked,
   inboxCount: () => state.visibleCount(),
@@ -267,7 +269,7 @@ window.addEventListener("popstate", e => {
 });
 /* заголовок окна: где мы, кнопки панелей, окно */
 function renderTitlebar() {
-  const place = view.name === "app" ? host.name(view.app) : view.name === "settings" ? "Настройки" : view.name === "triage" ? "Разбор корзины" : view.name === "apps" ? "Приложения" : "";
+  const place = view.name === "app" ? appTitle(view.app) : view.name === "settings" ? "Настройки" : view.name === "triage" ? triageTitle() : view.name === "apps" ? "Приложения" : "";
   $("#titlebar-place").textContent = place ? ` · ${place}` : "";
   const local = state.local || {};
   html.dataset.rail = local.rail ? "on" : "off";
@@ -344,7 +346,7 @@ function openApp(id, action, event) {
   if (target === "repetition" && !action) host.show(target, { open: "library" }, "app.open");
   else if (target === "statistics" && !action) host.show(target, { open: "dashboard" }, "app.open");
   else host.show(target, action, event, screen);
-  $("#appbar-title").textContent = host.name(id);
+  $("#appbar-title").textContent = appTitle(id);
   renderRail(); remember();
   requestAnimationFrame(() => host.focus(target));
 }
@@ -419,11 +421,11 @@ function renderSyncPills() {
     if (focused) el.querySelector("button")?.focus({preventScroll:true});
   }
 }
-function cardHTML(c) {
+function cardHTML(c, help = false) {
   const list = c.list || null;
   const action = c.action && !c.done ? c.action : null;
   return `<article class="hub-card shell-open-card${isPhone() ? " hub-card--compact" : ""}${c.done ? " hub-card--done" : ""}" data-card="${esc(c.key)}">
-    <div class="hub-card__app">${iconHTML(c.icon)}<span>${esc(c.name)}</span></div>
+    <div class="hub-card__app">${iconHTML(c.icon)}<span>${esc(c.name)}</span>${help?`<button type="button" class="card-help" data-act="card-help" aria-label="Что означает карточка «${esc(c.name)}»?">${iconHTML("info")}</button>`:""}</div>
     ${c.loading
       ? `<div class="shell-card-skeleton"><div class="hub-skeleton hub-skeleton--title"></div><div class="hub-skeleton hub-skeleton--text"></div></div>`
       : `<div class="hub-card__main" title="${esc(c.main)}">${esc(c.main)}</div>`}
@@ -456,21 +458,47 @@ function appCard(a) {
   return Object.assign(base, { main: a.manifest.description || "Открыть приложение", action: { label: "Открыть" } });
 }
 const cardMarkup = new WeakMap();
+let appsExpanded = localStorage.getItem("hub:today-apps")==="open";
+const baseCard = c => ["inbox","my-day"].includes(c.key);
 function renderToday() {
   renderHello();
   const hidden=new Set(Array.isArray(layout().hiddenCards)?layout().hiddenCards:[]);
   const allCards = arrange([inboxCard(), ...appsInOrder().map(appCard), myDay.card()], layout().todayOrder, card => card.key);
-  const cards=allCards.filter(c=>!hidden.has(c.key));
+  const compact = grouped(state.settings);
+  const primary = allCards.filter(baseCard);
+  const extra = allCards.filter(c=>!baseCard(c)&&!hidden.has(c.key));
+  const cards=compact ? primary.concat(extra) : allCards.filter(c=>!hidden.has(c.key));
   if(!cards.length)cards.push(inboxCard());
   const box = $("#today-cards");
-  box.toggleAttribute("data-arranged",!!layout().todayOrder);
-  const existing = new Map([...box.children].map(el => [el.dataset.card, el]));
+  box.toggleAttribute("data-arranged",compact || !!layout().todayOrder);
+  box.toggleAttribute("data-grouped",compact);
+  let expand=box.querySelector("[data-act=expand-apps]");
+  if (compact && extra.length) {
+    if (!expand) {
+      expand = document.createElement("button");
+      expand.type = "button";
+      expand.dataset.act="expand-apps";
+      expand.className="hub-btn today-expand";
+      box.append(expand);
+    }
+    const label="Карточки приложений · "+extra.length;
+    if(expand.getAttribute("aria-expanded")!==String(appsExpanded) || expand.textContent!==label) {
+      expand.setAttribute("aria-expanded",String(appsExpanded));
+      expand.innerHTML=iconHTML("layout-grid")+label+iconHTML(appsExpanded?"chevron-up":"chevron-down");
+      H.icons(expand);
+    }
+  } else { expand?.remove(); expand=null; }
+  const existing = new Map([...box.children].filter(el=>el.dataset.card).map(el => [el.dataset.card, el]));
   const template = document.createElement("template");
   const focused = document.activeElement;
   const focusedKey = focused.closest("[data-card]")?.dataset.card;
   let next = box.firstElementChild;
   for (const card of cards) {
-    const markup = cardHTML({...card,name:layoutName("todayOrder",card.key,card.name)});
+    if (expand && card === extra[0]) {
+      if(next!==expand) box.insertBefore(expand,next);
+      next=expand.nextElementSibling;
+    }
+    const markup = cardHTML({...card,name:layoutName("todayOrder",card.key,card.name)},true);
     const old = existing.get(card.key);
     existing.delete(card.key);
     let el = old;
@@ -482,6 +510,7 @@ function renderToday() {
       if (old === next && old) { old.replaceWith(el); next = el; }
       else old?.remove();
     }
+    el.hidden = !!expand && !baseCard(card) && !appsExpanded;
     el.toggleAttribute("data-wide",Array.isArray(layout().wideCards)&&layout().wideCards.includes(card.key));
     if (el !== next) box.insertBefore(el, next);
     if (card.key === focusedKey && !focused.isConnected) {
@@ -524,9 +553,9 @@ function renderRail() {
   html.dataset.railSide = settings.railSide === "right" ? "right" : "left";
   const groups = {
     today: `<button class="hub-rail__item" type="button" data-go="today" title="Сегодня" aria-label="Сегодня"><i data-icon="house"></i></button>`,
-    inbox: `<button class="hub-rail__item" type="button" data-go="triage" title="Корзина" aria-label="Корзина${n ? `, ${n}` : ""}"><i data-icon="inbox"></i>${n ? `<span class="hub-rail__badge">${n > 99 ? "99+" : n}</span>` : ""}</button>`,
+    inbox: `<button class="hub-rail__item" type="button" data-go="triage" title="${esc(layoutName("railOrder","inbox","Корзина"))}" aria-label="${esc(layoutName("railOrder","inbox","Корзина"))}${n ? `, ${n}` : ""}"><i data-icon="inbox"></i>${n ? `<span class="hub-rail__badge">${n > 99 ? "99+" : n}</span>` : ""}</button>`,
     apps: `<div class="hub-rail__sep"></div>${appsInOrder().map((a, i) => `<button class="hub-rail__item" type="button" data-open="${esc(a.id)}"
-        title="${esc(a.manifest.name || a.id)}${i < 9 ? ` · ${esc(shortcutLabel(getShortcut(`app:${i + 1}`)))}` : ""}" aria-label="${esc(a.manifest.name || a.id)}"${cur("app", a.id)}>${iconHTML(a.manifest.icon)}</button>`).join("")}`,
+        title="${esc(appTitle(a.id))}${i < 9 ? ` · ${esc(shortcutLabel(getShortcut(`app:${i + 1}`)))}` : ""}" aria-label="${esc(appTitle(a.id))}"${cur("app", a.id)}>${iconHTML(a.manifest.icon)}</button>`).join("")}`,
     settings: `<button class="hub-rail__item" type="button" data-go="settings" title="Настройки" aria-label="Настройки"${cur("settings")}><i data-icon="settings"></i></button>`,
   };
   const ordered = arrange(railGroups, settings.railOrder);
@@ -551,6 +580,13 @@ const primaryTargets = [
   ["nine-lists", "waiting", "Ожидание", "hourglass"],
   ["nine-lists", "projects", "Проекты", "folder"],
 ];
+function sectionName(key, classic, format) {
+  const name = term(state.settings, key);
+  return name === term({}, key) ? classic : format(name);
+}
+function triageTitle() {
+  return sectionName("inbox", "Разбор корзины", name => `Разбор · ${name}`);
+}
 function startTriage() {
   view = { name: "triage", app: null };
   tri.pos = 0; tri.busy = false; tri.stats = { moved: 0, snoozed: 0, trashed: 0 }; tri.menu = null;
@@ -638,7 +674,7 @@ function renderTriage() {
     const waiting = state.items.length;
     el.innerHTML = `<div class="hub-glass" style="margin-top:8vh"><div class="hub-empty" style="padding:var(--space-12) var(--space-6)">
       <i data-icon="inbox" class="hub-empty__icon"></i>
-      <h2 class="hub-empty__title">Корзина пуста</h2>
+      <h2 class="hub-empty__title">${esc(sectionName("inbox", "Корзина пуста", n => `${n} · пока пусто`))}</h2>
       <p class="hub-empty__text">Всё разобрано${parts.length ? `: ${parts.join(", ")}` : ""}.${waiting ? ` Отложенные вернутся сами.` : ""}
         ${platform !== "phone" && desktopKeys?.captureAvailable !== false ? `Новая мысль из любой программы · ${shortcutKbd(getShortcut("globalCapture"))}.` : ""}</p>
       <div class="hub-empty__action"><button class="hub-btn hub-btn--primary" type="button" data-go="today">На «Сегодня» <span class="shell-desktop">${shortcutKbd(getShortcut("back"))}</span></button></div>
@@ -653,17 +689,17 @@ function renderTriage() {
   const tile = (t, i) => `<button class="hub-target" type="button" data-target="${i}">
     ${iconHTML(t.icon)}<span class="hub-target__name">${esc(layoutName("inboxTargets",targetId(t),t.name))}</span><span class="hub-target__what">${esc(t.label)}</span>${i < 9 ? `<span class="shell-desktop">${shortcutKbd(getShortcut(`target:${i + 1}`))}</span>` : ""}</button>`;
   const settings = layout();
-  const primary = Array.isArray(settings.inboxTargets) ? targets : targets.filter(t => t.primary);
+  const primary = isPhone() ? targets.slice(0,4) : Array.isArray(settings.inboxTargets) ? targets : targets.filter(t => t.primary);
   const other = targets.slice(primary.length);
   const actions = {
     done: listAction("done") ? '<button class="hub-btn hub-btn--primary" type="button" data-tri="done"><i data-icon="check"></i>Готово</button>' : "",
     snooze: `<button class="hub-btn" type="button" data-tri="snooze" aria-haspopup="listbox" aria-expanded="false"><i data-icon="alarm-clock"></i>Отложить <span class="shell-desktop">${shortcutKbd(getShortcut("snooze"))}</span></button>`,
-    trash: `<button class="hub-btn hub-btn--quiet" type="button" data-tri="trash"><i data-icon="trash-2"></i>В мусор <span class="shell-desktop">${shortcutKbd(getShortcut("delete"))}</span></button>`,
+    trash: `<button class="hub-btn hub-btn--quiet" type="button" data-tri="trash"><i data-icon="trash-2"></i>${esc(sectionName("trash", "В мусор", n=>`В «${n}»`))} <span class="shell-desktop">${shortcutKbd(getShortcut("delete"))}</span></button>`,
     skip: `<button class="hub-btn hub-btn--quiet" type="button" data-tri="skip">Пропустить <span class="shell-desktop">${shortcutKbd(getShortcut("next"))}</span></button>`,
   };
   el.innerHTML = `
     <div class="hub-triage__head">
-      <h1 class="hub-triage__title">Разбор корзины</h1>
+      <h1 class="hub-triage__title">${esc(triageTitle())}</h1>
       <div class="hub-meter" style="width:240px"><div class="hub-meter__head"><span>элемент</span><b>${tri.pos + 1} из ${items.length}</b></div>
         <progress class="hub-progress" max="${items.length}" value="${tri.pos + 1}"></progress></div>
     </div>
@@ -683,8 +719,8 @@ function renderTriage() {
     ${review ? "" : `<section data-layout-block="destinations">
       <div class="hub-triage__label" style="margin-bottom:var(--space-3)">Куда перенести</div>
       ${primary.length ? `<div class="hub-targets">${primary.map(tile).join("")}</div>` : ""}
-      ${other.length ? `${primary.length ? '<h2 class="triage-other-title hub-triage__label">Другие приложения</h2>' : ""}
-        <div class="hub-targets">${other.map((t, i) => tile(t, i + primary.length)).join("")}</div>` : ""}
+      ${other.length ? `${isPhone()?`<details class="other-targets"><summary>Ещё вариантов · ${other.length}</summary>`:primary.length?'<h2 class="triage-other-title hub-triage__label">Другие приложения</h2>':""}
+        <div class="hub-targets">${other.map((t, i) => tile(t, i + primary.length)).join("")}</div>${isPhone()?"</details>":""}` : ""}
       ${targets.length ? "" : '<p class="hub-muted">Пока ни одно приложение не принимает элементы корзины.</p>'}
     </section>`}
     ${platform !== "phone" ? `<p class="hub-hint" style="justify-content:center">${shortcutKbd(getShortcut("previous"))} — предыдущая мысль</p>` : ""}`;
@@ -902,7 +938,11 @@ function triageKey(e) {
 
 /* ───────── настройки ───────── */
 let stopEditing;
-const layoutName=(group,id,fallback)=>layout().names?.[group+"/"+id]||fallback;
+function layoutName(group,id,fallback) {
+  const key=id==="nine-lists/backlog"?"backlog":id;
+  return layout().names?.[group+"/"+id] || term(state.settings,key,fallback);
+}
+const appTitle = id => layoutName("appOrder",id,host.name(id));
 function openLayoutEditor() {
   if(stopEditing)return;
   go("today");
@@ -911,7 +951,8 @@ function openLayoutEditor() {
   const snapshot=()=>JSON.stringify([layout(),state.settings.appOrder]);
   const original=snapshot();
   const initial={...layout(),appOrder:apps.map(a=>a.id)};
-  if(isPhone()&&!initial.todayOrder)initial.todayOrder=["chronos",...cards.filter(c=>c.key!=="chronos").map(c=>c.key)];
+  const wasGrouped=grouped(state.settings);
+  if(!wasGrouped&&isPhone()&&!initial.todayOrder)initial.todayOrder=["chronos",...cards.filter(c=>c.key!=="chronos").map(c=>c.key)];
   stopEditing=editLayout({
     root:$("#screen-today"),initial,renderCard:cardHTML,icon:iconHTML,
     groups:{
@@ -921,7 +962,7 @@ function openLayoutEditor() {
     },
     save:async ({appOrder,...layout})=>{
       if(original!==snapshot())return false;
-      if (!await state.updateSettings({appOrder,layout})) return "failed";
+      if (!await state.updateSettings({appOrder,layout,homeLayout:wasGrouped?"grouped":"classic"})) return "failed";
       toast("Расположение сохранено",{icon:"check"});
     },
     close:()=>{
@@ -972,6 +1013,7 @@ function renderSettings() {
     </section>
     <section class="shell-section" id="settings-alarm"></section>
     <section class="shell-section" id="settings-layout"><h2 class="hub-section-title">Расположение интерфейса</h2>
+      ${interfaceOptions(state,esc)}
       <button class="hub-btn" type="button" data-act="edit-layout"><i data-icon="sliders-horizontal"></i>Редактировать расположение</button>
       <label class="hub-check"><input id="settings-celebrations" type="checkbox"${state.settings.celebrations !== false ? " checked" : ""}><span>Анимации достижений</span></label>
     </section>
@@ -1290,7 +1332,8 @@ function handleHotkey(k) {
 function openPalette() {
   const session=hubDataQueue;
   openCommand({
-    apps: () => appsInOrder().map(a => ({ id: a.id, name: a.manifest.name || a.id, icon: a.manifest.icon })),
+    apps: () => appsInOrder().map(a => ({ id: a.id, name: appTitle(a.id), icon: a.manifest.icon })),
+    inboxName:term(state.settings,"inbox"),
     items: () => state.visibleItems(),
     ready: () => session.tail,
     recent: () => recentApps,
@@ -1307,7 +1350,7 @@ function openPalette() {
       { id:"rules", label:"Правила и уведомления", icon:"bell", run:rules.open },
       { id: "capture", label: "Новая мысль", icon: "lightbulb", keys: shortcutLabels(getShortcut("capture")), words: "корзина ввод", run: () => focusCapture() },
       { id: "today", label: "Сегодня", icon: "house", words: "главная", run: () => go("today") },
-      { id: "triage", label: "Разобрать корзину", icon: "inbox", meta: plural(state.visibleItems().length, ["элемент", "элемента", "элементов"]), words: "разбор", run: () => go("triage") },
+      { id: "triage", label: sectionName("inbox", "Разобрать корзину", n=>`Разобрать · ${n}`), icon: "inbox", meta: plural(state.visibleItems().length, ["элемент", "элемента", "элементов"]), words: "разбор", run: () => go("triage") },
       ...(syncStatus.configured && !syncStatus.paused && syncStatus.state !== "running" ? [{ id: "sync", label: "Синхронизировать сейчас", icon: "refresh-cw", words: "drive google", run: async () => {
         try {
           await core.syncNow();
@@ -1384,6 +1427,23 @@ document.addEventListener("click", e => {
   else if (d.act === "backup-export" && unlocked) openBackupExport(toast);
   else if (d.act === "install-folder") pickAndInstall("folder", installCtx());
   else if (d.act === "install-zip") pickAndInstall("zip", installCtx());
+  else if (d.act === "labels" && unlocked) editLabels(state,esc);
+  else if (d.act === "home-layout" && unlocked) {
+    void state.updateSettings({homeLayout:d.choice}).then(saved=>{
+      if(!saved) toast("Не удалось сохранить раскладку",{tone:"danger"});
+      else $("#settings-layout")?.querySelector(`[data-choice="${d.choice}"]`)?.focus({preventScroll:true});
+    });
+  }
+  else if (d.act === "tour" && unlocked) tour(state.settings,esc);
+  else if (d.act === "expand-apps" && unlocked) {
+    appsExpanded=!appsExpanded;
+    localStorage.setItem("hub:today-apps",appsExpanded?"open":"closed");
+    renderToday();
+  }
+  else if (d.act === "card-help" && unlocked) {
+    const key=t.closest("[data-card]").dataset.card;
+    explain({key,name:t.parentNode.querySelector("span").textContent},host.apps.get(key)?.manifest.description,esc);
+  }
   else if (d.act === "edit-layout") openLayoutEditor();
   else if (d.act === "theme-new") themeEditor(themeCtx());
   else if (d.act === "theme-copy") editTheme(allThemes().find(t => t.id === manualThemeId()) || currentTheme(), true);
@@ -1514,6 +1574,12 @@ state.addEventListener("change", e => {
     renderHello();
   } else if (what === "settings") {
     applyTheme();
+    if (unlocked && host) {
+      renderNavbar();
+      if(view.name==="apps") renderApps();
+      if(view.name==="app") { $("#appbar-title").textContent=appTitle(view.app); renderTitlebar(); }
+      for(const id of ["chronos","nine-lists"]) if(builtIn(id) && host.frames.get(id)?.loaded) host.post(id,"interface.labels",appLabels(state.settings,id));
+    }
     if (unlocked && host) {
       renderRail();
       if (view.name === "today") renderToday();

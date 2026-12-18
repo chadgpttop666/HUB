@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>База знаний</title>
-  <script type="module" crossorigin src="./assets/index-DapOeTaz.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-CNN80hDU.css">
   <style>.knowledge .workspace-start { color: var(--text-muted); }</style>
+  <script type="module" crossorigin src="./assets/index-CQPxEvyB.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-DtptDbQt.css">
 </head>
 <body>
   <main class="knowledge hub-app-surface" inert>
@@ -44,6 +44,7 @@
         <button id="mobile-markdown-help" type="button" class="icon-action" aria-label="Справка по Markdown"><i data-icon="info"></i></button>
       </header>
       <header class="workspace-strip" id="workspace-tabs">
+        <button type="button" class="icon-action" id="desk-files" aria-label="Показать или скрыть файлы" title="Показать или скрыть файлы" aria-expanded="true"><i data-icon="panel-left"></i></button>
         <div id="note-tabs" role="group" aria-label="Вкладки заметок"></div>
         <button id="tab-new" class="icon-action" type="button" aria-label="Новая вкладка" title="Новая вкладка"><i data-icon="plus"></i></button>
         <button id="graph-toggle" class="icon-action" type="button" aria-label="Граф знаний" aria-pressed="false" title="Граф знаний"><i data-icon="share-2"></i></button>
@@ -53,6 +54,7 @@
       <div id="document-toolbar" class="document-toolbar" hidden>
         <span id="note-path"></span>
         <span id="status" role="status" aria-live="polite"></span>
+        <button type="button" id="note-mode" aria-keyshortcuts="Control+E Meta+E"></button>
         <button id="attach" class="icon-action" type="button" aria-label="Прикрепить файлы" title="Прикрепить файлы"><i data-icon="plus"></i></button>
         <button id="export-markdown" class="icon-action" type="button" aria-label="Выгрузить Markdown" title="Выгрузить Markdown (.md)"><i data-icon="download"></i></button>
         <button id="note-menu" class="icon-action" type="button" aria-label="Действия заметки" title="Действия заметки"><i data-icon="ellipsis"></i></button>
@@ -73,7 +75,19 @@
         <div id="graph-canvas"></div>
         <button id="graph-options" class="icon-action" type="button" aria-label="Настройки графа" aria-expanded="false"><i data-icon="sliders-horizontal"></i></button>
       </div>
+      <nav class="mobile-note-tools keyboard-tools" aria-label="Форматирование">
+        <button type="button" data-mark="[]" aria-label="Связать заметки">[[ ]]</button>
+        <button type="button" data-mark="## " aria-label="Заголовок">H2</button>
+        <button type="button" data-mark="**" aria-label="Полужирный"><strong>Ж</strong></button>
+        <button type="button" data-mark="*" aria-label="Курсив"><em>К</em></button>
+        <button type="button" data-mark="- [ ] " aria-label="Задача">☑</button>
+        <button type="button" data-mark="- " aria-label="Список">•</button>
+        <button type="button" data-mark="> " aria-label="Цитата">❞</button>
+        <button type="button" id="hide-input" aria-label="Скрыть клавиатуру"><i data-icon="chevron-down"></i></button>
+      </nav>
       <nav class="mobile-note-tools" aria-label="Действия Базы знаний">
+        <button type="button" class="icon-action" id="note-back" aria-label="Назад" title="Назад" ><i data-icon="chevron-left"></i></button>
+        <button type="button" class="icon-action" id="note-forward" aria-label="Вперёд" title="Вперёд" ><i data-icon="chevron-right"></i></button>
         <button id="mobile-search" type="button" class="icon-action" aria-label="Поиск заметок"><i data-icon="search"></i></button>
         <button id="mobile-add" type="button" class="icon-action" aria-label="Новая заметка"><i data-icon="plus"></i></button>
         <button id="mobile-tabs" type="button" class="icon-action" aria-label="Вкладки" aria-controls="workspace-tabs" aria-expanded="false"><i data-icon="layers"></i><span id="mobile-tab-count"></span></button>
@@ -82,12 +96,18 @@
     </section>
     <button id="file-scrim" type="button" aria-label="Закрыть панель файлов" hidden></button>
     <aside class="links" aria-label="Связи заметки">
+      <div id="local-map" hidden>
+        <div class="sidebar-heading"><h2>Локальный граф</h2><button class="icon-action" type="button" id="local-full" aria-label="Весь граф"><i data-icon="share-2"></i></button></div>
+        <div id="local-nodes"></div>
+      </div>
       <section id="outline-panel" hidden>
         <div class="sidebar-heading"><h2>Оглавление</h2></div>
         <nav id="outline" aria-label="Оглавление"></nav>
       </section>
       <div class="sidebar-heading"><h2>Обратные ссылки</h2></div>
       <nav id="backlinks"></nav>
+      <div class="sidebar-heading"><h2>Из этой заметки</h2></div>
+      <nav id="outgoing"></nav>
     </aside>
   </main>
   <div id="knowledge-menu" class="knowledge-menu" role="menu" aria-label="Действия" hidden></div>

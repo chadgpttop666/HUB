@@ -403,9 +403,11 @@ export function runLock() {
       }
       const phone = window.matchMedia("(max-width: 600px)").matches;
       el.innerHTML = `<main class="hub-lock${phone ? " hub-lock--phone" : ""}" aria-label="Вход в хаб">
+          <div class="lock-face"><img class="shell-brand" src="brand/orbit.svg" alt="" width="42" height="42">
           <div class="hub-lock__clock">${hm(now)}</div>
-          <div class="hub-lock__date">${esc(fmtLong.format(now))}</div>
-          <h1 class="hub-lock__greet"><span>${phone ? '<img class="shell-brand" src="favicon.svg" alt="" width="24" height="24">' : ""}${esc(greet())}</span></h1>
+          <div class="hub-lock__date">${esc(fmtLong.format(now))}</div></div>
+          <h1 class="hub-lock__greet"><span>${esc(greet())}</span></h1>
+          ${mode==="lock"?`<button type="button" class="hub-btn hub-btn--primary lock-start"><i data-icon="lock-open"></i>Войти</button>`:""}
           <form class="hub-lock__form"${mode === "lock" ? " hidden" : ""}>
             <div class="hub-lock__row">
               <input class="hub-input hub-input--line hub-input--secret" type="password" placeholder="Пароль" aria-label="Пароль" autocomplete="current-password">
@@ -417,7 +419,7 @@ export function runLock() {
             <button class="hub-btn hub-btn--quiet" type="button" data-safe>${localStorage.getItem("hub:safe-boot")==="1"?"Вернуть обычный запуск":"Войти без сторонних приложений"}</button>
           </form>
         </main>
-        <p class="hub-lock__hint">${mode === "lock" ? "Нажмите любую клавишу" : "Хаб откроется после ввода пароля · Esc — назад"}</p>`;
+        <p class="hub-lock__hint">${mode === "lock" ? (phone?"":"Нажмите любую клавишу") : "Хаб откроется после ввода пароля · Esc — назад"}</p>`;
       applyBrand();
       H.icons(el);
       el.querySelector("[data-safe]").onclick=()=>{if(localStorage.getItem("hub:safe-boot")==="1") localStorage.removeItem("hub:safe-boot"); else localStorage.setItem("hub:safe-boot","1");location.reload();};

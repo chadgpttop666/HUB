@@ -44,7 +44,7 @@ function mark(text, q) {
 }
 const short = (s, n = 90) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 
-function search(ctx, raw, all) {
+function search(ctx, raw, all, source="") {
   const q = norm(raw.trim());
   const groups = [];
   if (!q) {
@@ -55,12 +55,13 @@ function search(ctx, raw, all) {
   }
   const pick = (list, text) => list.map(x => ({ x, s: score(text(x), q) })).filter(r => r.s >= 0).sort((a, b) => b.s - a.s).map(r => r.x);
   const apps = pick(ctx.apps(), a => a.name);
-  if (apps.length) groups.push({ title: "Приложения", rows: apps.map(a => ({ icon: a.icon, html: mark(a.name, q), meta: "приложение", run: () => ctx.openApp(a.id) })) });
+  if (!source && apps.length) groups.push({ title: "Приложения", rows: apps.map(a => ({ icon: a.icon, html: mark(a.name, q), meta: "приложение", run: () => ctx.openApp(a.id) })) });
   const cmds = pick(ctx.commands, c => c.label + " " + (c.words || ""));
-  if (cmds.length) groups.push({ title: "Команды", rows: cmds.map(c => ({ icon: c.icon, html: mark(c.label, q), meta: c.meta, keys: c.keys, run: c.run })) });
+  if (!source && cmds.length) groups.push({ title: "Команды", rows: cmds.map(c => ({ icon: c.icon, html: mark(c.label, q), meta: c.meta, keys: c.keys, run: c.run })) });
   if (all) {
     const bySource = new Map();
     for (const hit of find(all, q)) {
+      if(source && hit.ns!==source)continue;
       if (!bySource.has(hit.ns)) bySource.set(hit.ns, []);
       bySource.get(hit.ns).push(hit);
     }
@@ -91,6 +92,8 @@ export function openCommand(ctx) {
   dlg.style.marginTop = "12vh";
   dlg.innerHTML = `<label class="hub-command__search"><i data-icon="search"></i>
       <input id="cmd-q" role="combobox" aria-haspopup="grid" aria-controls="cmd-list" aria-expanded="true" aria-autocomplete="list" placeholder="Поиск · #метка · @ГГГГ-ММ-ДД" aria-label="Поиск" autocomplete="off" spellcheck="false"><kbd class="hub-kbd">Esc</kbd></label>
+    <label class="cmd-filter">Искать в<select class="hub-input" aria-label="Источник поиска"><option value="">Везде</option>
+      ${Object.entries(labels).map(([id,title])=>`<option value="${esc(id)}">${esc(id==="inbox"?ctx.inboxName:ctx.apps().find(a=>a.id===id)?.name||title)}</option>`).join("")}</select></label>
     <p class="hub-hint hub-hint--error" role="alert" hidden></p>
     <div class="hub-command__list" aria-label="Результаты поиска" id="cmd-list"></div>
     <div class="hub-command__foot"><span>${kbd(["↑", "↓"])} выбрать</span><span>${kbd(["Enter"])} открыть</span><span>${kbd(["Tab"])} к следующей группе</span><span>${kbd(["Esc"])} закрыть</span></div>`;
@@ -98,6 +101,8 @@ export function openCommand(ctx) {
   H.icons(dlg);
   const input = dlg.querySelector("#cmd-q"), list = dlg.querySelector("#cmd-list");
   const failure = dlg.querySelector("[role=alert]");
+  const scope=dlg.querySelector(".cmd-filter select");
+  scope.onchange=()=>{ pages.clear(); active=0; render(); input.focus(); };
   const pages = new Map();
   let all, pending=false, dirty=false;
   let rows = [], active = 0, groupStarts = [], alt = null;
@@ -126,7 +131,7 @@ export function openCommand(ctx) {
   function render(jumpTo) {
     input.removeAttribute("aria-activedescendant");
     const q = input.value;
-    const groups = search(ctx, q, all);
+    const groups = search(ctx, q, all, scope.value);
     rows = []; groupStarts = []; alt = null;
     list.setAttribute("aria-busy", String(pending && !all));
     input.setAttribute("aria-expanded", String(groups.length > 0));
@@ -137,7 +142,7 @@ export function openCommand(ctx) {
     }
     if (!groups.length) {
       const fixed = switchLayout(q.trim());
-      alt = fixed && search(ctx, fixed, all).length ? fixed : null;
+      alt = fixed && search(ctx, fixed, all, scope.value).length ? fixed : null;
       list.innerHTML = `<div class="hub-empty"><i data-icon="search" class="hub-empty__icon"></i><h2 class="hub-empty__title" style="font-size:var(--font-size-2xl)">Ничего не нашлось</h2>
         <p class="hub-empty__text">${alt ? "Похоже, запрос набран в другой раскладке." : "Можно положить набранное в корзину, чтобы не пропало."}</p>
         <div class="hub-btn-row" style="justify-content:center;margin-top:var(--space-3)">
@@ -231,7 +236,7 @@ export function openCommand(ctx) {
   window.addEventListener("hub-search-refresh",invalidate);
   input.addEventListener("input", () => { pages.clear(); active = 0; failure.hidden = true; void load(); render(); });
   dlg.addEventListener("keydown", e => {
-    if (e.key === "Escape") { e.preventDefault(); dlg.close(); return; }
+    if (e.key === "Escape") { e.preventDefault(); dlg.close(); dlg.remove(); return; }
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); toInbox(); return; }
     if (e.key === "Enter" && e.target.closest("button")) return;
     if (e.key === "Enter") {

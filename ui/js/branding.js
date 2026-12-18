@@ -4,7 +4,7 @@ import { core, inTauri } from "./core.js";
 const STORAGE = "hub:logo";
 const options = { modular: "Модульный", orbit: "Орбита" };
 const assets = { modular: "favicon.svg", orbit: "brand/orbit.svg" };
-let selected = "modular";
+let selected = "orbit";
 let custom = "";
 let launcherQueue = Promise.resolve();
 try {
@@ -113,7 +113,7 @@ export function renderBrand(el, toast, platform) {
         const result = await launcherIcon(platform, selected, custom, true);
         toast(result?.requested ? "Подтвердите добавление ярлыка на главном экране Android" : "Ярлык обновлён", { icon: "check" });
       });
-    } else if (button.hasAttribute("data-logo-remove")) run(() => saveLogo(platform, selected === "custom" ? "modular" : selected, ""));
+    } else if (button.hasAttribute("data-logo-remove")) run(() => saveLogo(platform, selected === "custom" ? "orbit" : selected, ""));
     else if (button.dataset.logo) run(() => saveLogo(platform, button.dataset.logo));
   };
   input.onchange = async () => {

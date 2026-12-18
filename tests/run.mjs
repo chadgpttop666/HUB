@@ -99,7 +99,7 @@ await test("локальный первый вход без пароля и вк
     assert((await recovery.locator("pre").innerText()).trim().length > 20);
     await recovery.getByRole("button", { name: "Готово", exact: true }).click();
     await local.reload();
-    await local.getByText("Нажмите любую клавишу").waitFor();
+    await local.locator(".lock-start").waitFor();
     await local.keyboard.press("Space");
     await local.fill(".hub-lock__form input", PASSWORD);
     await local.locator("#screen-today:not([hidden])").waitFor();
@@ -445,6 +445,128 @@ await test("Хронос: шесть часов, обратный сдвиг ч�
   eq(values[6], "new", "изменение начала не меняет порядок запусков таймера");
 });
 
+await test("Интерфейс: базовые карточки и названия, возврат сетки 1.2.1", async () => {
+  const box = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  box.setDefaultTimeout(9000);
+  try {
+    await box.addInitScript(() => {
+      if (top !== window) return;
+      localStorage.setItem("hubdev-keys", "display");
+      localStorage.setItem("hubdev-device-entry", "display");
+    });
+    await box.goto(URL0);
+    const today = box.locator("#today-cards");
+    const more = today.locator("[data-act=expand-apps]");
+    const settings = () => box.evaluate(() => window.__hubShell.go("settings"));
+    const home = () => box.evaluate(() => window.__hubShell.go("today"));
+    await more.waitFor();
+    eq(await today.locator("article:visible").count(), 2);
+    await today.locator('[data-card="inbox"] .card-help').click();
+    await box.getByRole("button", { name: "Понятно", exact: true }).click();
+    await more.click();
+    await today.locator('[data-card="chronos"]').waitFor();
+    await box.reload();
+    await today.locator('[data-card="chronos"]').waitFor();
+    await settings();
+    await box.locator('[data-act="home-layout"][data-choice="classic"]').click();
+    await box.locator('[data-choice="classic"][aria-pressed=true]').waitFor();
+    async function labels(mode, custom) {
+      await box.locator('[data-act="labels"]').click();
+      const dlg = box.getByRole("dialog", { name: "Названия интерфейса" });
+      await dlg.locator('[data-mode="' + mode + '"]').click();
+      if (custom) await dlg.locator('[name="inbox"]').fill(custom);
+      await dlg.getByRole("button", { name: "Сохранить" }).click();
+      await dlg.waitFor({ state: "hidden" });
+    }
+    await labels("custom", "Мои мысли");
+    await home();
+    await today.getByText("Мои мысли", { exact: true }).waitFor();
+    eq(await more.count(), 0);
+    await settings();
+    await labels("clear");
+    await home();
+    await today.getByText("Входящие", { exact: true }).waitFor();
+    await settings();
+    await labels("custom");
+    await box.reload();
+    await box.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host);
+    await home();
+    await today.getByText("Мои мысли", { exact: true }).waitFor();
+  } finally { await box.close(); }
+});
+
+await test("Обзор и заметки: расшифровка дня, чтение и ввод на ПК и телефоне", async () => {
+  const box = await browser.newPage({ viewport: { width: 1366, height: 768 }, timezoneId: "Europe/Moscow" });
+  box.setDefaultTimeout(9000);
+  try {
+    await box.clock.setFixedTime(new Date("2026-12-14T09:00:00+03:00"));
+    await box.addInitScript(() => {
+      if (top !== window) return;
+      localStorage.setItem("hubdev-keys", "review");
+      localStorage.setItem("hubdev-device-entry", "review");
+      const put = (app, key, value) => localStorage.setItem("hubdev:" + app + ":" + key, JSON.stringify(value));
+      const startedAt = Date.parse("2026-12-11T09:00:00+03:00");
+      put("chronos", "records/r-test", { id: "test", name: "Пленэр", startedAt, endedAt: startedAt + 5400000 });
+      put("calendar", "events/plan", { id: "plan", title: "Зарисовки", date: "2026-12-11", time: "09:00", endTime: "10:00" });
+      for (const [id, title, body] of [["n0", "Этюд", "## Город\n\nУ воды [[Мост]]"], ["n1", "Мост", "См. [[Этюд]]\n\n- [ ] Проверить мост"]]) {
+        put("knowledge", "notes/" + id, { id, title, body, createdAt: Date.now(), updatedAt: Date.now() });
+      }
+    });
+    await box.goto(URL0);
+    await box.locator("#screen-today:not([hidden])").waitFor();
+    await box.evaluate(() => window.__hubShell.openApp("statistics"));
+    const stats = box.frameLocator('iframe[data-app="statistics"]');
+    await stats.locator("[data-dashboard-action=previous]").click();
+    await stats.locator('[data-an-day="2026-12-11"]').click();
+    const detail = stats.locator(".an-detail");
+    await detail.getByText(/Пленэр/).waitFor();
+    assert((await detail.innerText()).includes("30 мин"), "видно отклонение от плана");
+    await detail.locator(".an-close").click();
+    await stats.locator('[data-an-group="0"]').click();
+    await detail.getByText(/Пленэр/).waitFor();
+    await box.evaluate(() => window.__hubShell.openApp("knowledge"));
+    const app = box.frameLocator('iframe[data-app="knowledge"]');
+    await app.locator('[data-note="n0"]').first().click();
+    const mode = app.locator("#note-mode"), body = app.locator("#editor .cm-content"), title = app.locator("#title");
+    await mode.click();
+    await app.locator("[data-reading] #editor .cm-content").waitFor();
+    assert(await title.evaluate(el => el.readOnly));
+    assert(!await body.evaluate(el => el.isContentEditable));
+    assert((await body.innerText()).includes("Город"));
+    await body.click();
+    await box.keyboard.type("DO-NOT-WRITE");
+    assert(!(await body.innerText()).includes("DO-NOT-WRITE"));
+    await box.setViewportSize({ width: 320, height: 740 });
+    await app.locator("#mobile-files").waitFor();
+    assert(await app.locator("body").evaluate(el => el.scrollWidth <= el.clientWidth));
+    await mode.click();
+    await body.click();
+    await app.locator('[data-mark="**"]').click();
+    await box.keyboard.insertText("Парк");
+    await app.getByText("Сохранено", { exact: true }).waitFor();
+    const stored = await box.evaluate(() => window.__hubShell.core.get("knowledge", "notes/n0"));
+    assert(stored.body.includes("**Парк**") && !stored.body.includes("DO-NOT-WRITE"));
+    await box.keyboard.press("Control+e");
+    await app.locator("[data-reading]").waitFor();
+    await box.setViewportSize({ width: 390, height: 844 });
+    await app.locator("#mobile-inspector").click();
+    await app.locator("#backlinks button").filter({ hasText: "Мост" }).click();
+    eq(await title.inputValue(), "Мост");
+    const task = app.getByRole("checkbox", { name: "Проверить мост" });
+    await task.waitFor();
+    assert(await task.isDisabled(), "чтение не допускает правки чек-листа");
+    await mode.click();
+    await task.check();
+    await app.getByText("Сохранено", { exact: true }).waitFor();
+    assert((await box.evaluate(() => window.__hubShell.core.get("knowledge", "notes/n1"))).body.includes("[x] Проверить мост"));
+    await mode.click();
+    assert(!await body.evaluate(el => el.isContentEditable));
+    await app.locator("#note-back").click();
+    eq(await title.inputValue(), "Этюд");
+  } finally { await box.close(); }
+});
+
+
 await test("Мой день: история целей, завершение ревью и пользовательская панель", async () => {
   const dayPage = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, acceptDownloads: true });
   dayPage.setDefaultTimeout(10_000);
@@ -527,7 +649,9 @@ await test("Мой день: история целей, завершение р�
       openApp("statistics");
     });
     const stats = dayPage.frameLocator('iframe[data-app="statistics"]');
+    await stats.locator(".panel-choose").selectOption("main");
     await stats.locator('.dashboard-card[data-card="goals"]').getByText(/66,67\s*%/).waitFor();
+    await stats.locator(".panel-more summary").click();
     await stats.getByRole("button", { name: "+ Панель" }).click();
     const panel = stats.getByRole("dialog", { name: "Новая панель" });
     await panel.getByLabel("Название панели").fill("Учёба");
@@ -543,6 +667,7 @@ await test("Мой день: история целей, завершение р�
     await edit.getByRole("button", { name: "Сохранить", exact: true }).click();
     const card = stats.locator(".dashboard-card").filter({ hasText: "Мои цели" });
     await card.getByText("50 %", { exact: true }).waitFor();
+    await stats.locator(".panel-more summary").click();
     await stats.getByRole("button", { name: "Выгрузить панель" }).click();
     const exportDialog = stats.getByRole("dialog", { name: "Выгрузить статистику" });
     await exportDialog.getByLabel("Формат", { exact: true }).selectOption("xlsx");
@@ -552,6 +677,7 @@ await test("Мой день: история целей, завершение р�
     const workbook = await readFile(await download.path());
     eq(workbook.subarray(0, 2).toString(), "PK");
     assert(workbook.includes(Buffer.from("xl/worksheets/sheet1.xml")) && workbook.includes(Buffer.from("<v>50</v>")));
+    await stats.locator(".panel-more summary").click();
     await stats.getByRole("button", { name: "Выгрузить панель" }).click();
     await exportDialog.getByLabel("Формат", { exact: true }).selectOption("pdf");
     await exportDialog.getByLabel("Подтверждаю выгрузку открытого файла").check();
@@ -581,7 +707,7 @@ await test("Мой день: история целей, завершение р�
     await dayPage.reload();
     await dayPage.locator("#screen-today:not([hidden])").waitFor();
     await dayPage.evaluate(() => window.__hubShell.openApp("statistics"));
-    await stats.getByRole("button", { name: "Учёба", exact: true }).click();
+    await stats.getByLabel("Выбрать панель").selectOption({ label: "Учёба" });
     await stats.locator(".dashboard-card").filter({ hasText: "Мои цели" }).getByText("50 %", { exact: true }).waitFor();
     assert(await stats.locator("body").evaluate(body => body.scrollWidth <= body.clientWidth));
   } finally { await dayPage.close(); }
@@ -614,12 +740,17 @@ await test("Сегодня и Статистика: актуальный Хро�
       if (state.visibleItems().length) throw Error("Обработанная мысль осталась видимой");
       host.activityChanged(["records/r-current"]);
     });
+    const expander = box.locator('[data-act="expand-apps"]');
+    eq(await expander.getAttribute("aria-expanded"), "false");
+    await expander.click();
     await box.locator('[data-card="chronos"]').getByText("Актуальное занятие", { exact: true }).waitFor();
     eq(await box.locator('iframe[data-app="chronos"]').count(), 0, "карточка обновляется без открытия Хроноса");
     await box.reload();
     await box.locator('[data-card="chronos"]').getByText("Актуальное занятие", { exact: true }).waitFor();
     await box.evaluate(() => window.__hubShell.openApp("statistics"));
     const stats = box.frameLocator('iframe[data-app="statistics"]');
+    await stats.locator('[data-analysis="days"] .an-bars').waitFor();
+    await stats.getByRole("button",{name:"Общая",exact:true}).click();
     await stats.getByRole("button", { name: "День", exact: true }).click();
     await stats.getByRole("button", { name: "Сравнить с…" }).click();
     const compare = stats.getByRole("dialog", { name: "Сравнение периодов" });
@@ -948,6 +1079,7 @@ await test("мини-окно: мысль при запертом хабе по�
 });
 
 await test("на «Сегодня» открывается вся карточка, а неизменившаяся карточка сохраняется", async () => {
+  await page.locator('[data-act="expand-apps"]').click();
   const card = page.locator('[data-card="repetition"]');
   assert(await card.evaluate(el => {
     window.__hubShell.state.changed("inbox");
@@ -1035,6 +1167,7 @@ await test("системное перетаскивание направляет
       return (await files).map(file => file.name);
     });
     eq(picked, ["для-заметки.txt"], "системное перетаскивание передаёт файл открытому диалогу");
+    await native.locator('[data-act="expand-apps"]').click();
     await native.locator('[data-card="repetition"]').click({ position: { x: 60, y: 55 } });
     await native.evaluate(() => {
       const frame = document.querySelector('iframe[data-app="repetition"]');
@@ -1365,6 +1498,7 @@ await test("большая база Повторения: повторный в�
       };
     });
     await native.goto(URL0);
+    await native.locator('[data-act="expand-apps"]').click();
     const card = native.locator('[data-card="repetition"]');
     await card.getByRole("button", { name: "Начать — Повторение" }).waitFor();
     const frame = await (await native.locator('iframe[data-app="repetition"]').elementHandle()).contentFrame();
@@ -1513,6 +1647,8 @@ await test("логотип переключается на телефоне, с�
     await phone.goto(URL0);
     await phone.locator('#navbar [data-go="settings"]').click();
     const brand = phone.locator("#settings-brand");
+    eq(await brand.getByRole("button", { name: "Орбита" }).getAttribute("aria-pressed"), "true", "новый профиль использует Орбиту");
+    await brand.getByRole("button", { name: "Модульный" }).click();
     await brand.getByRole("button", { name: "Орбита" }).click();
     await phone.waitForFunction(() => {
       const icon = document.querySelector(".shell-brand--mobile");
@@ -1530,7 +1666,7 @@ await test("логотип переключается на телефоне, с�
       return last?.variant === "custom" && last?.pin === true && last?.image.startsWith("iVBOR");
     });
     await brand.getByRole("button", { name: "Удалить свой логотип" }).click();
-    eq(await brand.getByRole("button", { name: "Модульный", exact: true }).getAttribute("aria-pressed"), "true", "по умолчанию выбран модульный");
+    eq(await brand.getByRole("button", { name: "Орбита", exact: true }).getAttribute("aria-pressed"), "true", "после удаления своего значка возвращается Орбита");
   } finally { await phone.close(); }
 });
 
@@ -1680,7 +1816,7 @@ await test("Hub API 2: права, устойчивые ID, обновления
       body: '<!doctype html><html><head></head><body><input id="draft"><button id="open">Событие</button><button id="files">Вложения</button></body></html>',
     }));
     await api.goto(URL0);
-    await api.getByText("Нажмите любую клавишу").waitFor();
+    await api.locator(".lock-start").waitFor();
     await api.keyboard.press("Space");
     await api.fill(".hub-lock__form input", PASSWORD);
     await api.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("calendar"));
@@ -1783,7 +1919,7 @@ await test("Хронос: импорт без дублей, таймер, ста
     await chronos.clock.setFixedTime(new Date("2026-12-01T07:00:00Z"));
     await chronos.addInitScript(password => { if (window === window.top) localStorage.setItem("hubdev-keys", password); }, PASSWORD);
     await chronos.goto(URL0);
-    await chronos.getByText("Нажмите любую клавишу").waitFor();
+    await chronos.locator(".lock-start").waitFor();
     await chronos.keyboard.press("Space");
     await chronos.fill(".hub-lock__form input", PASSWORD);
     await chronos.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("chronos"));
@@ -1799,6 +1935,7 @@ await test("Хронос: импорт без дублей, таймер, ста
       current: { name: "Разбор конспекта", startedAt: Date.parse("2026-12-01T11:40:00+05:00") },
     };
     const pickHistory = async () => {
+      if (!await app.locator("#import").isVisible()) await app.locator("#journal-more").click();
       await app.getByRole("button", { name: "Импорт", exact: true }).click();
       await chronos.locator("dialog[open] input[type=file]").setInputFiles({
         name: "chronos.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(payload)),
@@ -1834,14 +1971,14 @@ await test("Хронос: импорт без дублей, таймер, ста
       openApp("calendar");
     });
     const cal = chronos.frameLocator("iframe[data-app=calendar]");
-    await cal.getByRole("button", { name: "Вместе", exact: true }).click();
+    await cal.locator("#calendar-layer").selectOption("both");
     await cal.locator("#day-list").getByText("Вечерний план").waitFor();
     await cal.locator("#day-list").getByText("Пишу доклад").waitFor();
     assert(!(await cal.locator("#day-list").innerText()).includes("Утренний план"), "смешанный вид показывает факт до текущего времени");
-    await cal.getByRole("button", { name: "События", exact: true }).click();
+    await cal.locator("#calendar-layer").selectOption("plan");
     await cal.locator("#day-list").getByText("Утренний план").waitFor();
     eq(await cal.locator("#day-list [data-activity]").count(), 0, "факт скрыт в планах");
-    await cal.getByRole("button", { name: "Хронос", exact: true }).click();
+    await cal.locator("#calendar-layer").selectOption("fact");
     assert(!(await cal.locator("#day-list").innerText()).includes("Вечерний план"));
     await cal.locator("#day-picker [data-date='2026-11-30']").click();
     assert((await cal.locator("#day-list").innerText()).includes("23:30–24:00"), "ночная запись делится по полуночи");
@@ -1874,7 +2011,7 @@ await test("Хронос: импорт без дублей, таймер, ста
       el.closest("li").style.getPropertyValue("--event-color")), "#367bc0");
     eq(await chronos.evaluate(async () => Object.keys((await window.__hubShell.core.dump("chronos")).json).length), 3);
 
-    await cal.getByRole("button", { name: "Хронос", exact: true }).press("Control+Alt+j");
+    await cal.locator("#calendar-layer").press("Control+Alt+j");
     const quick = app.locator("#quick-dialog[open]");
     await quick.waitFor();
     const pinName = quick.getByRole("textbox", { name: "Название занятия" });
@@ -1944,7 +2081,7 @@ await test("Статистика: дела, Корзина, автоматиче
     await overview.clock.setFixedTime(new Date("2026-12-02T18:00:00+05:00"));
     await overview.addInitScript(password => { if (window === window.top) localStorage.setItem("hubdev-keys", password); }, PASSWORD);
     await overview.goto(URL0);
-    await overview.getByText("Нажмите любую клавишу").waitFor();
+    await overview.locator(".lock-start").waitFor();
     await overview.keyboard.press("Space");
     await overview.fill(".hub-lock__form input", PASSWORD);
     await overview.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("statistics"));
@@ -2175,13 +2312,13 @@ await test("Календарь: серия по будням, свой цвет,
     await phone.clock.install({ time: new Date("2026-12-07T08:00:00+05:00") });
     await phone.addInitScript(password => { if (window === window.top) localStorage.setItem("hubdev-keys", password); }, PASSWORD);
     await phone.goto(URL0);
-    await phone.getByText("Нажмите любую клавишу").waitFor();
+    await phone.locator(".lock-start").waitFor();
     await phone.keyboard.press("Space");
     await phone.fill(".hub-lock__form input", PASSWORD);
     await phone.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("calendar"));
     await phone.evaluate(() => window.__hubShell.openApp("calendar"));
     const app = phone.frameLocator('iframe[data-app="calendar"]');
-    await app.getByRole("button", { name: "События", exact: true }).click();
+    await app.locator("#calendar-layer").selectOption("plan");
     await app.getByRole("button", { name: "Добавить событие" }).click();
     const dialog = app.locator("#event-dialog");
     await dialog.getByLabel("Название", { exact: true }).fill("Лабораторная");
@@ -2233,7 +2370,7 @@ await test("Тема по времени меняется через полно�
     await config.clock.install({ time: new Date("2026-12-02T18:15:00+05:00") });
     await config.addInitScript(password => { if (window === window.top) localStorage.setItem("hubdev-keys", password); }, PASSWORD);
     await config.goto(URL0);
-    await config.getByText("Нажмите любую клавишу").waitFor();
+    await config.locator(".lock-start").waitFor();
     await config.keyboard.press("Space");
     await config.fill(".hub-lock__form input", PASSWORD);
     await config.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("chronos"));
@@ -2308,7 +2445,7 @@ await test("Android: виджет Корзины принимает мысль �
     await phone.getByText("Мысль сохранена и появится в Корзине после входа").waitFor();
     eq(await phone.evaluate(() => window.__inboxWidgetTest.saved), ["Мысль с виджета"]);
     assert(!await phone.evaluate(() => window.__hubShell.unlocked), "ввод с виджета не разблокирует Хаб");
-    await phone.getByText("Нажмите любую клавишу").waitFor();
+    await phone.locator(".lock-start").waitFor();
   } finally { await phone.close(); }
 });
 
@@ -2356,7 +2493,7 @@ await test("Корзина: перетаскивание, фото и Ctrl+Z д�
   try {
     await box.addInitScript(password => { if (window === window.top) localStorage.setItem("hubdev-keys", password); }, PASSWORD);
     await box.goto(URL0);
-    await box.getByText("Нажмите любую клавишу").waitFor();
+    await box.locator(".lock-start").waitFor();
     await box.keyboard.press("Space");
     await box.fill(".hub-lock__form input", PASSWORD);
     await box.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("nine-lists"));
@@ -2451,6 +2588,7 @@ await test("База знаний загружается по запросу и 
       }
     });
     await box.goto(URL0);
+    await box.locator('[data-act="expand-apps"]').click();
     const card = box.locator('[data-card="knowledge"]');
     await card.getByText("Заметок: 2", { exact: true }).waitFor();
     eq(appRequests, 0, "карточка готова без загрузки iframe");
@@ -2726,7 +2864,7 @@ await test("База знаний: история из меню, вложени�
   try {
     await box.addInitScript(password => { if (window === window.top) localStorage.setItem("hubdev-keys", password); }, PASSWORD);
     await box.goto(URL0);
-    await box.getByText("Нажмите любую клавишу").waitFor();
+    await box.locator(".lock-start").waitFor();
     await box.keyboard.press("Space");
     await box.fill(".hub-lock__form input", PASSWORD);
     await box.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("knowledge"));
@@ -2944,7 +3082,7 @@ await test("Проекты: шаги и задачи Корзины раздел
       }
     }, PASSWORD);
     async function openProjects() {
-      await box.getByText("Нажмите любую клавишу").waitFor();
+      await box.locator(".lock-start").waitFor();
       await box.keyboard.press("Space");
       await box.fill(".hub-lock__form input", PASSWORD);
       await box.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("nine-lists"));
@@ -2989,7 +3127,7 @@ await test("9 списков: направления разбора, кален�
   try {
     await phone.addInitScript(password => { if (window === window.top) localStorage.setItem("hubdev-keys", password); }, PASSWORD);
     async function unlock() {
-      await phone.getByText("Нажмите любую клавишу").waitFor();
+      await phone.locator(".lock-start").waitFor();
       await phone.keyboard.press("Space");
       await phone.fill(".hub-lock__form input", PASSWORD);
       await phone.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("nine-lists"));
@@ -3002,6 +3140,7 @@ await test("9 списков: направления разбора, кален�
       go("triage");
       return item;
     }, { text, attachment });
+    await phone.locator('[data-act="expand-apps"]').click();
     await phone.locator('[data-card="nine-lists"]').getByText("Списки", { exact: true }).waitFor();
     const destinations = ["Бэклог", "Проекты", "Ожидание", "Когда-нибудь потом", "Заметки", "Календарь"];
     const byKey = ["Бэклог", "Когда-нибудь потом", "Заметки", "Календарь", "Ожидание", "Проекты"];
@@ -3009,7 +3148,9 @@ await test("9 списков: направления разбора, кален�
     for (const [index, title] of destinations.entries()) {
       const item = await addThought(texts[index], index === 4 ? "идея.txt" : index === 0 ? "план.txt" : null);
       if (index === 0) eq(await phone.locator(".hub-target__name").allTextContents(), [...byKey, "Повторение", "Книги"]);
-      await phone.locator("[data-target]").filter({ has: phone.getByText(title, { exact: true }) }).click();
+      const destination=phone.locator("[data-target]").filter({ has: phone.getByText(title, { exact: true }) });
+      if(!await destination.isVisible())await phone.locator(".other-targets summary").click();
+      await destination.click();
       await phone.waitForFunction(id => !window.__hubShell.state.items.some(item => item.id === id), item.id);
     }
     await addThought("Отправил документы");
@@ -3150,7 +3291,7 @@ await test("9 списков: 512 старых записей, подразде�
   try {
     await box.addInitScript(password => { if (window === window.top) localStorage.setItem("hubdev-keys", password); }, PASSWORD);
     async function openLists() {
-      await box.getByText("Нажмите любую клавишу").waitFor();
+      await box.locator(".lock-start").waitFor();
       await box.keyboard.press("Space");
       await box.fill(".hub-lock__form input", PASSWORD);
       await box.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("nine-lists"));
@@ -3295,7 +3436,7 @@ await test("9 списков: перетаскивание вверх, вниз 
   try {
     await box.addInitScript(password => { if (window === window.top) localStorage.setItem("hubdev-keys", password); }, PASSWORD);
     async function unlock() {
-      await box.getByText("Нажмите любую клавишу").waitFor();
+      await box.locator(".lock-start").waitFor();
       await box.keyboard.press("Space");
       await box.fill(".hub-lock__form input", PASSWORD);
       await box.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("nine-lists"));

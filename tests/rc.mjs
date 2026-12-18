@@ -123,6 +123,7 @@ try {
           await writeFile(out+"/modules.json",JSON.stringify(moduleResults,null,2));
         }
         if (id==="statistics" && width===320) {
+          await frame.locator(".panel-choose").selectOption("main");
           const card=frame.locator('.dashboard-card[data-kind="number"][data-size="small"]').first();
           await card.waitFor();
           assert(await card.evaluate(el=>el.clientWidth>el.parentElement.clientWidth*0.9),"Слишком узкая карточка статистики");

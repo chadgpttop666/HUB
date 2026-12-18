@@ -1,3 +1,4 @@
+import { appLabels } from "./interface.js";
 // Создание изолированной страницы и загрузка данных до запуска её скриптов.
 import { core } from "./core.js";
 
@@ -62,6 +63,7 @@ export async function loadFrame(host, id, f) {
   f.patches = new Map();
   f.patchId = 0;
   const boot = { appId: id, session, platform: document.documentElement.dataset.platform || "pc", data: dump.json, deferred: dump.deferred, blobs: dump.blobs, theme: host.getTheme(), shortcuts: host.getShortcuts(), visible: host.active === id, statisticsScreen: f.statisticsScreen, metricWriter: app.manifest.permissions?.metrics === true };
+  if (app.source === "builtin") boot.labels = appLabels(host.state.settings, id);
   boot.streamAttachments = partial && id === "knowledge" && !!core.saveAttachment;
   const network = (app.manifest.permissions && app.manifest.permissions.network) || [];
   const csp = buildCsp(base, appBase, network, ["knowledge", "books"].includes(id) && app.source === "builtin");
@@ -85,6 +87,14 @@ export async function loadFrame(host, id, f) {
     if (!current()) { void core.appDocumentClose(ticket).catch(() => {}); return; }
     f.ticket = ticket;
   }
+  // Reloading a hidden document with a modal in Chromium can leave its next
+  // document without a layout tree. Start a fresh browsing context on reload.
+  const previous = f.iframe;
+  if (previous.hidden && (previous.hasAttribute("srcdoc") || previous.hasAttribute("src"))) {
+    f.iframe = previous.cloneNode(false);
+    f.iframe.removeAttribute("src");
+    f.iframe.removeAttribute("srcdoc");
+  }
   f.inboxReady = false; f.sent.clear();
   f.iframe.addEventListener("load", () => {
     if (!current()) return;
@@ -107,4 +117,5 @@ export async function loadFrame(host, id, f) {
   }, { once: true });
   if (ticket) f.iframe.src = appBase + "__document";
   else f.iframe.srcdoc = frameHtml;
+  if (previous !== f.iframe) previous.replaceWith(f.iframe);
 }
