@@ -46,7 +46,7 @@ try {
   },data);
   for(let i=0;i<20;i++) {
     await page.reload();
-    await page.getByText("Нажмите любую клавишу").waitFor();
+    await page.locator(".hub-lock").waitFor();
     await page.keyboard.press("Space");
     await page.locator(".hub-lock__form input").waitFor();
     const t = performance.now();
