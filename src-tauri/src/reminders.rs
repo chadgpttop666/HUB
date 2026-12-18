@@ -242,7 +242,7 @@ struct Android(tauri::plugin::PluginHandle<tauri::Wry>);
 pub fn android_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("hub-calendar-reminders")
         .setup(|app, api| {
-            app.manage(Android(api.register_android_plugin("local.hub.mobile", "CalendarReminders")?));
+            app.manage(Android(api.register_android_plugin("local.hub.mobile2", "CalendarReminders")?));
             Ok(())
         })
         .build()

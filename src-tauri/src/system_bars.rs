@@ -5,7 +5,7 @@ struct SystemBars(tauri::plugin::PluginHandle<tauri::Wry>);
 pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("hub-system-bars")
         .setup(|app, api| {
-            app.manage(SystemBars(api.register_android_plugin("local.hub.mobile", "SystemBars")?));
+            app.manage(SystemBars(api.register_android_plugin("local.hub.mobile2", "SystemBars")?));
             Ok(())
         })
         .build()

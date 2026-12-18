@@ -1,4 +1,4 @@
-package local.hub.mobile
+package local.hub.mobile2
 
 import android.app.Activity
 import android.app.AlarmManager
@@ -31,10 +31,10 @@ import app.tauri.plugin.Plugin
 import org.json.JSONArray
 import org.json.JSONObject
 
-private const val FIRE_ALARM = "local.hub.mobile.CALENDAR_RING"
-private const val FIRE_REGULAR = "local.hub.mobile.CALENDAR_NOTIFY"
-private const val STOP = "local.hub.mobile.CALENDAR_STOP"
-private const val SNOOZE = "local.hub.mobile.CALENDAR_SNOOZE"
+private const val FIRE_ALARM = "local.hub.mobile2.CALENDAR_RING"
+private const val FIRE_REGULAR = "local.hub.mobile2.CALENDAR_NOTIFY"
+private const val STOP = "local.hub.mobile2.CALENDAR_STOP"
+private const val SNOOZE = "local.hub.mobile2.CALENDAR_SNOOZE"
 private const val ALARM_NOTIFICATION = 3287
 private const val LATE_MS = 120_000L
 private const val SNOOZE_MS = 5 * 60_000L

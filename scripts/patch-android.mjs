@@ -29,15 +29,15 @@ for (const [directory, prefix] of [["brand-icons", "hub_launcher"], ["orbit-icon
 m = m.replace(/<application\b[^>]*>/, tag => tag
   .replace(/\s+android:(?:icon|roundIcon)="[^"]*"/g, "")
   .replace(/>$/, ' android:icon="@mipmap/hub_launcher" android:roundIcon="@mipmap/hub_launcher_round">'));
-if (!m.includes("local.hub.mobile.OrbitLauncher")) {
+if (!m.includes("local.hub.mobile2.OrbitLauncher")) {
   // Сохраняем имя исходной кнопки при обновлении. Обе кнопки открывают один экран.
   m = m.replace(/<activity\b[^>]*>[\s\S]*?<\/activity>/g, activity => {
-    if (!/android:name="(?:local\.hub\.mobile\.)?\.?MainActivity"/.test(activity)) return activity;
-    const target = activity.replace(/android:name="(?:local\.hub\.mobile\.)?\.?MainActivity"/, 'android:name="local.hub.mobile.HubActivity"')
+    if (!/android:name="(?:local\.hub\.mobile2\.)?\.?MainActivity"/.test(activity)) return activity;
+    const target = activity.replace(/android:name="(?:local\.hub\.mobile2\.)?\.?MainActivity"/, 'android:name="local.hub.mobile2.HubActivity"')
       .replace(/<intent-filter\b[^>]*>[\s\S]*?<\/intent-filter>/g, filter => filter.includes("android.intent.category.LAUNCHER") ? "" : filter);
     const aliases = [["MainActivity", "hub_launcher", true], ["OrbitLauncher", "hub_launcher_orbit", false]];
     return target + aliases.map(([name, icon, enabled]) => `
-    <activity-alias android:name="local.hub.mobile.${name}" android:targetActivity="local.hub.mobile.HubActivity"
+    <activity-alias android:name="local.hub.mobile2.${name}" android:targetActivity="local.hub.mobile2.HubActivity"
       android:exported="true" android:enabled="${enabled}" android:icon="@mipmap/${icon}">
       <intent-filter>
         <action android:name="android.intent.action.MAIN" />
@@ -45,10 +45,10 @@ if (!m.includes("local.hub.mobile.OrbitLauncher")) {
       </intent-filter>
     </activity-alias>`).join("");
   });
-  if (!m.includes("local.hub.mobile.OrbitLauncher")) throw new Error("В манифесте Android не найдено главное окно");
+  if (!m.includes("local.hub.mobile2.OrbitLauncher")) throw new Error("В манифесте Android не найдено главное окно");
 }
 if (!m.includes("android.intent.action.SEND")) {
-  m=m.replace(/(<activity\b[^>]*android:name="local.hub.mobile.HubActivity"[^>]*>)/, `$1
+  m=m.replace(/(<activity\b[^>]*android:name="local.hub.mobile2.HubActivity"[^>]*>)/, `$1
     <intent-filter>
       <action android:name="android.intent.action.SEND" />
       <category android:name="android.intent.category.DEFAULT" />
@@ -72,7 +72,7 @@ for (const perm of [...optional.filter(([, enabled]) => enabled).map(([name]) =>
   if (!m.includes(perm)) m = m.replace(/<application/, `<uses-permission android:name="${perm}" />\n    <application`);
 }
 if (!m.includes("UpdateFileProvider")) {
-  m = m.replace("</application>", `    <provider android:name="local.hub.mobile.UpdateFileProvider"
+  m = m.replace("</application>", `    <provider android:name="local.hub.mobile2.UpdateFileProvider"
       android:authorities="\${applicationId}.update-files"
       android:exported="false" android:grantUriPermissions="true">
       <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/hub_update_paths" />
@@ -80,14 +80,14 @@ if (!m.includes("UpdateFileProvider")) {
   </application>`);
 }
 if (!m.includes("CalendarAlarmActivity")) {
-  m=m.replace("</application>",`    <activity android:name="local.hub.mobile.CalendarAlarmActivity" android:exported="false"
+  m=m.replace("</application>",`    <activity android:name="local.hub.mobile2.CalendarAlarmActivity" android:exported="false"
       android:excludeFromRecents="true" android:showWhenLocked="true" android:turnScreenOn="true"
-      android:launchMode="singleTop" android:taskAffinity="local.hub.mobile.alarm"
+      android:launchMode="singleTop" android:taskAffinity="local.hub.mobile2.alarm"
       android:theme="@android:style/Theme.Material.NoActionBar" />
   </application>`);
 }
 if (!m.includes("CalendarAlarmReceiver")) {
-  m = m.replace("</application>", `    <receiver android:name="local.hub.mobile.CalendarAlarmReceiver" android:exported="false">
+  m = m.replace("</application>", `    <receiver android:name="local.hub.mobile2.CalendarAlarmReceiver" android:exported="false">
       <intent-filter>
         <action android:name="android.intent.action.BOOT_COMPLETED" />
         <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
@@ -97,17 +97,17 @@ if (!m.includes("CalendarAlarmReceiver")) {
         <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
       </intent-filter>
     </receiver>
-    <service android:name="local.hub.mobile.CalendarAlarmService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
+    <service android:name="local.hub.mobile2.CalendarAlarmService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
   </application>`);
 }
-if (!m.includes('android:name="local.hub.mobile.ChronosQuickActivity"')) {
-  m = m.replace("</application>", `    <activity android:name="local.hub.mobile.ChronosQuickActivity"
+if (!m.includes('android:name="local.hub.mobile2.ChronosQuickActivity"')) {
+  m = m.replace("</application>", `    <activity android:name="local.hub.mobile2.ChronosQuickActivity"
       android:exported="false" android:excludeFromRecents="true"
-      android:taskAffinity="local.hub.mobile.chronos" android:theme="@android:style/Theme.DeviceDefault.Dialog.NoActionBar" />
+      android:taskAffinity="local.hub.mobile2.chronos" android:theme="@android:style/Theme.DeviceDefault.Dialog.NoActionBar" />
   </application>`);
 }
-if (!m.includes('android:name="local.hub.mobile.ChronosWidget"')) {
-  m = m.replace("</application>", `    <receiver android:name="local.hub.mobile.ChronosWidget"
+if (!m.includes('android:name="local.hub.mobile2.ChronosWidget"')) {
+  m = m.replace("</application>", `    <receiver android:name="local.hub.mobile2.ChronosWidget"
       android:label="@string/hub_chronos_widget_name" android:exported="false">
       <intent-filter>
         <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -118,8 +118,8 @@ if (!m.includes('android:name="local.hub.mobile.ChronosWidget"')) {
     </receiver>
   </application>`);
 }
-if (!m.includes('android:name="local.hub.mobile.InboxWidget"')) {
-  m = m.replace("</application>", `    <receiver android:name="local.hub.mobile.InboxWidget"
+if (!m.includes('android:name="local.hub.mobile2.InboxWidget"')) {
+  m = m.replace("</application>", `    <receiver android:name="local.hub.mobile2.InboxWidget"
       android:label="@string/hub_inbox_widget_name" android:exported="false">
       <intent-filter>
         <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -129,7 +129,7 @@ if (!m.includes('android:name="local.hub.mobile.InboxWidget"')) {
   </application>`);
 }
 writeFileSync(manifestPath, m);
-const kotlin = join(sources, "java", "local", "hub", "mobile");
+const kotlin = join(sources, "java", "local", "hub", "mobile2");
 const xml = join(sources, "res", "xml");
 mkdirSync(kotlin, { recursive: true });
 mkdirSync(xml, { recursive: true });

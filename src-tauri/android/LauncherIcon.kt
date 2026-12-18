@@ -1,4 +1,4 @@
-package local.hub.mobile
+package local.hub.mobile2
 
 import android.app.Activity
 import android.content.ComponentName
@@ -31,8 +31,8 @@ class LauncherIconArgs {
 @TauriPlugin
 class LauncherIcon(private val activity: Activity) : Plugin(activity) {
     private val shortcutId = "hub-home"
-    private val modular get() = ComponentName(activity.packageName, "local.hub.mobile.MainActivity")
-    private val orbit get() = ComponentName(activity.packageName, "local.hub.mobile.OrbitLauncher")
+    private val modular get() = ComponentName(activity.packageName, "local.hub.mobile2.MainActivity")
+    private val orbit get() = ComponentName(activity.packageName, "local.hub.mobile2.OrbitLauncher")
 
     private fun changeAlias(variant: String) {
         val pm = activity.packageManager

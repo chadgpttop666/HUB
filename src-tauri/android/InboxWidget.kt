@@ -1,4 +1,4 @@
-package local.hub.mobile
+package local.hub.mobile2
 
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
@@ -7,7 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
 
-internal const val OPEN_INBOX_WIDGET = "local.hub.mobile.OPEN_INBOX_WIDGET"
+internal const val OPEN_INBOX_WIDGET = "local.hub.mobile2.OPEN_INBOX_WIDGET"
 
 class InboxWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {

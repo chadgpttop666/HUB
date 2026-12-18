@@ -338,7 +338,7 @@ fn install(app: AppHandle, file: std::path::PathBuf) -> Result<&'static str, Str
 pub fn android_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("hub-updates")
         .setup(|app, api| {
-            let installer = api.register_android_plugin("local.hub.mobile", "UpdateInstaller")?;
+            let installer = api.register_android_plugin("local.hub.mobile2", "UpdateInstaller")?;
             app.manage(installer);
             Ok(())
         })

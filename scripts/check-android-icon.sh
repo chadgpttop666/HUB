@@ -23,11 +23,11 @@ test -n "$(resource_id mipmap/hub_launcher_foreground)"
 test -n "$(resource_id mipmap/hub_launcher_orbit_foreground)"
 for alias in MainActivity:hub_launcher OrbitLauncher:hub_launcher_orbit; do
   id=$(resource_id "mipmap/${alias#*:}")
-  if [[ -z $id ]] || ! awk -v name="local.hub.mobile.${alias%:*}" -v icon="$id" '
+  if [[ -z $id ]] || ! awk -v name="local.hub.mobile2.${alias%:*}" -v icon="$id" '
     /E: / { in_alias = /E: activity-alias/; named = 0; pictured = 0; routed = 0 }
     in_alias && /android:name\(/ && index($0, "\"" name "\"") { named = 1 }
     in_alias && /android:icon\(/ && index($0, "=@" icon) { pictured = 1 }
-    in_alias && /android:targetActivity\(/ && /local\.hub\.mobile\.HubActivity/ { routed = 1 }
+    in_alias && /android:targetActivity\(/ && /local\.hub\.mobile2\.HubActivity/ { routed = 1 }
     named && pictured && routed { found = 1 }
     END { exit !found }
   ' <<< "$manifest"; then
@@ -38,5 +38,17 @@ done
 echo "В APK оба переключаемых значка Хаба открывают главное окно"
 test -n "$(resource_id xml/hub_inbox_widget_info)"
 test -n "$(resource_id layout/hub_inbox_widget)"
-grep -Fq 'local.hub.mobile.InboxWidget' <<< "$manifest"
+grep -Fq 'local.hub.mobile2.InboxWidget' <<< "$manifest"
 echo "В APK зарегистрирован виджет Корзины"
+
+# Проверяем также неподписанную сборку, пока нет доступа к ключу выпуска.
+details=$("$(dirname "$aapt")/aapt" dump badging "$apk")
+grep -Fq "package: name='local.hub.mobile2' " <<< "$details"
+grep -Fxq "application-label:'Хаб 2'" <<< "$details"
+grep -Fq "native-code: 'arm64-v8a'" <<< "$details"
+grep -Fq 'local.hub.mobile2.update-files' <<< "$manifest"
+if grep -Fq 'local.hub.mobile.' <<< "$manifest"; then
+  echo 'В манифесте остались ссылки на прежнее приложение' >&2
+  exit 1
+fi
+echo 'Хаб 2 · отдельный пакет local.hub.mobile2 для ARM64'
