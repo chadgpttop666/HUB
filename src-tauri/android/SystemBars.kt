@@ -1,4 +1,4 @@
-package local.hub.mobile
+package local.hub.mobile2
 
 import android.Manifest
 import app.tauri.plugin.JSObject

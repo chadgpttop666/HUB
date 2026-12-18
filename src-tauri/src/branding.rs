@@ -12,7 +12,7 @@ struct Launcher(tauri::plugin::PluginHandle<tauri::Wry>);
 pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("hub-launcher-icon")
         .setup(|app, api| {
-            app.manage(Launcher(api.register_android_plugin("local.hub.mobile", "LauncherIcon")?));
+            app.manage(Launcher(api.register_android_plugin("local.hub.mobile2", "LauncherIcon")?));
             Ok(())
         })
         .build()

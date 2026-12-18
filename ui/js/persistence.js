@@ -25,7 +25,9 @@ export function persist(ns, entries, revisions, active = () => {}, batch = false
   }
   return withKeys(revisions, keys, async () => {
     active();
-    const changes = entries.map(({key, value}) => ({key, value, basis: revisions.get(key) || {}}));
+    const changes = entries.map(({key, value, prepare}) => ({
+      key, value: typeof prepare === "function" ? prepare() : value, basis: revisions.get(key) || {},
+    }));
     let clocks;
     if (!batch && changes.length === 1) {
       const [{key, value, basis}] = changes;
@@ -36,6 +38,7 @@ export function persist(ns, entries, revisions, active = () => {}, batch = false
     for (const [i, key] of keys.entries()) {
       if (clocks[i] && typeof clocks[i] === "object") revisions.set(key, clocks[i]);
     }
+    for (const entry of entries) if (typeof entry.committed === "function") entry.committed();
   });
 }
 

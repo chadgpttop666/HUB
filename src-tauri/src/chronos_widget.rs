@@ -11,7 +11,7 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("hub-chronos-widget")
         .setup(|app, api| {
             app.manage(Widget {
-                plugin: api.register_android_plugin("local.hub.mobile", "ChronosWidgetPlugin")?,
+                plugin: api.register_android_plugin("local.hub.mobile2", "ChronosWidgetPlugin")?,
                 refresh: tauri::async_runtime::Mutex::new(()),
             });
             Ok(())

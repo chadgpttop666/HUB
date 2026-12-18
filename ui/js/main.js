@@ -105,6 +105,13 @@ const wait = t => new Promise(r => void setTimeout(r, t));
 function toast(text, opts) { return H.toast(text, opts); }
 state.onError = e => toast(`Не сохранилось: ${e.message || e}`, { tone: "danger", icon: "circle-alert", timeout: 8000 });
 
+const preferenceFailures = new Map();
+state.onPreferenceResult = (key, error) => {
+  preferenceFailures.get(key)?.();
+  preferenceFailures.delete(key);
+  if (error) preferenceFailures.set(key, state.onError(error));
+};
+
 /* ───────── темы ───────── */
 const THEME_IDS = ["forest", "mist", "solid", "empire", "marble"];
 async function loadThemes() {
@@ -293,7 +300,10 @@ function go(name) {
   else if (name === "triage") startTriage();
   else if (name === "sync") {
     go("settings");
-    $(`#${syncPillTarget(state.unresolvedCount)}`)?.scrollIntoView({ block: "start" });
+    const section = $(`#${syncPillTarget(state.unresolvedCount)}`);
+    const heading = section?.querySelector("h2");
+    if (heading) { heading.tabIndex = -1; heading.focus({preventScroll:true}); }
+    section?.scrollIntoView({ block: "start" });
   }
   else if (name === "lock") lockNow();
   else if (name === "settings") {
@@ -311,6 +321,7 @@ function phoneCapture() {
   updatePhoneLayout();
   const f = $("#capture-main");
   f.classList.toggle("hub-capture--phone", isPhone());
+  f.querySelector(".hub-capture__input").placeholder = isPhone() ? "Мысль…" : "Мысль в корзину…";
   const send = f.querySelector(".hub-capture__send");
   if (isPhone()) { send.innerHTML = H.icon("arrow-up", { label: "В корзину" }); }
   else if (!send.textContent.trim()) send.textContent = "В корзину";
@@ -374,8 +385,6 @@ function moveApp(id, d) {
   if (i < 0 || j < 0 || j >= ids.length || i === j) return;
   ids.splice(j, 0, ids.splice(i, 1)[0]);
   state.setSetting("appOrder", ids);
-  renderRail();
-  if (view.name === "settings") renderSettings();
 }
 const recentApps = [];
 
@@ -404,8 +413,10 @@ function renderSyncPills() {
   for (const [sel, style] of [["#today-sync", isPhone() ? "phone" : "full"], ["#shell-sync", "icon"], ["#appbar-sync", "phone"], ["#titlebar-sync", "icon"]]) {
     const el = $(sel);
     if (!el) continue;
+    const focused = el.contains(document.activeElement);
     el.innerHTML = syncPill(conflicts, style);
     H.icons(el);
+    if (focused) el.querySelector("button")?.focus({preventScroll:true});
   }
 }
 function cardHTML(c) {
@@ -455,6 +466,8 @@ function renderToday() {
   box.toggleAttribute("data-arranged",!!layout().todayOrder);
   const existing = new Map([...box.children].map(el => [el.dataset.card, el]));
   const template = document.createElement("template");
+  const focused = document.activeElement;
+  const focusedKey = focused.closest("[data-card]")?.dataset.card;
   let next = box.firstElementChild;
   for (const card of cards) {
     const markup = cardHTML({...card,name:layoutName("todayOrder",card.key,card.name)});
@@ -471,6 +484,10 @@ function renderToday() {
     }
     el.toggleAttribute("data-wide",Array.isArray(layout().wideCards)&&layout().wideCards.includes(card.key));
     if (el !== next) box.insertBefore(el, next);
+    if (card.key === focusedKey && !focused.isConnected) {
+      const selector = focused.matches(".today-timer-action") ? ".today-timer-action" : "[data-card-action]";
+      el.querySelector(selector)?.focus({preventScroll:true});
+    }
     next = el.nextElementSibling;
   }
   existing.forEach(el => el.remove());
@@ -902,12 +919,16 @@ function openLayoutEditor() {
       railOrder:railGroups.map((r,i)=>({...r,icon:["house","inbox","layout-grid","settings"][i]})),appOrder:apps,
       inboxTargets:triageTargets(null,null).map(t=>({id:targetId(t),name:t.name,icon:t.icon})),
     },
-    save:({appOrder,...layout})=>{
+    save:async ({appOrder,...layout})=>{
       if(original!==snapshot())return false;
-      state.updateSettings({appOrder,layout});
+      if (!await state.updateSettings({appOrder,layout})) return "failed";
       toast("Расположение сохранено",{icon:"check"});
     },
-    close:()=>{stopEditing=null;renderToday();renderRail();renderNavbar();},
+    close:()=>{
+      stopEditing=null;
+      renderToday(); renderRail(); renderNavbar();
+      if (view.name==="today" && !locking && !isPhone()) focusCapture();
+    },
   });
 }
 
@@ -919,6 +940,7 @@ const settingsSyncDescription = () => syncStatus.paused
 
 function renderSettings() {
   const el = $("#settings");
+  const focused = el.contains(document.activeElement) ? document.activeElement : null;
   const mobileData = inTauri && platform === "phone";
   const syncPanel = $("#settings-sync");
   const keepConnection = !syncStatus.configured && !!syncPanel?.querySelector("#gc-id");
@@ -939,7 +961,9 @@ function renderSettings() {
     <section class="shell-section" id="settings-profile"><h2 class="hub-section-title">Профиль</h2>
       <p class="hub-muted" id="settings-sync-description">${settingsSyncDescription()}</p>
       <label class="hub-field" style="max-width:360px"><span class="hub-label">Как к вам обращаться</span>
-        <input class="hub-input" id="set-name" maxlength="40" value="${esc(userName())}" placeholder="Имя для приветствия"></label>
+        <input class="hub-input" id="set-name" aria-describedby="name-status" maxlength="40" value="${esc(userName())}" placeholder="Имя для приветствия"></label>
+      <p class="hub-hint" role="status" id="name-status"></p>
+      <button type="button" class="hub-btn hub-btn--sm" id="name-retry" hidden>Повторить сохранение</button>
       <p class="hub-hint" style="margin-top:var(--space-3)">Видно в приветствии на «Сегодня» и на экране входа. Своё приветствие можно задать в теме.</p>
     </section>
     <section class="shell-section" id="settings-rules"><h2 class="hub-section-title">Автоматизация</h2>
@@ -954,7 +978,7 @@ function renderSettings() {
     <section class="shell-section" id="settings-brand"></section>
     <section class="shell-section" id="settings-themes"><h2 class="hub-section-title">Тема</h2>
       <div class="hub-themes" role="radiogroup" aria-label="Тема">${allThemes().map(t => `
-        <button class="hub-theme" type="button" role="radio" aria-checked="${t.id === cur.id}" data-theme-id="${esc(t.id)}">
+        <button class="hub-theme" type="button" role="radio" tabindex="${t.id === cur.id ? 0 : -1}" aria-checked="${t.id === cur.id}" data-theme-id="${esc(t.id)}">
           <div class="hub-theme__shot shell-theme-shot" data-theme="${esc(t.base)}"
             style="--hub-photo:${esc(themePhoto(t))};--hub-photo-pos:${esc(t.photoPosition || "50% 38%")}">
             <span class="shell-theme-preview__label">${iconHTML("lightbulb")}Мысль в корзину…</span>
@@ -1078,8 +1102,22 @@ function renderSettings() {
     draggedApp = null;
   };
   appOrder.ondragend = () => { draggedApp = null; clearDrop(); };
-  $("#settings-celebrations").onchange = event => state.setSetting("celebrations", event.target.checked);
-  $("#theme-schedule").onsubmit = event => {
+  $("#settings-celebrations").onchange = async event => {
+    const field = event.target;
+    if (!await state.setSetting("celebrations", field.checked)) field.checked = state.settings.celebrations !== false;
+  };
+  el.querySelector(".hub-themes").onkeydown = event => {
+    if (!event.target.matches("[data-theme-id]") || event.altKey || event.ctrlKey || event.metaKey) return;
+    const radios = [...el.querySelectorAll("[data-theme-id]")];
+    const i = radios.indexOf(event.target), last = radios.length - 1;
+    const index = { ArrowRight:i+1, ArrowDown:i+1, ArrowLeft:i-1, ArrowUp:i-1, Home:0, End:last }[event.key];
+    if (typeof index !== "number") return;
+    event.preventDefault();
+    const next = radios[(index + radios.length) % radios.length];
+    next.focus();
+    next.click();
+  };
+  $("#theme-schedule").onsubmit = async event => {
     event.preventDefault();
     const { enabled, start, end, manual, scope } = Object.fromEntries(new FormData(event.currentTarget));
     if (enabled && (!validThemeTime(start) || !validThemeTime(end) || start === end)) {
@@ -1089,15 +1127,49 @@ function renderSettings() {
     const schedules = { ...state.local.themeSchedules };
     schedules[cur.id] = { enabled: Boolean(enabled), start, end, ...(cur.id === "marble" ? { manual: Boolean(manual), scope } : {}) };
     if (cur.id === "forest") delete schedules["forest-evening"];
-    state.setLocal("themeSchedules", schedules);
+    if (!await state.setLocal("themeSchedules", schedules)) return;
     toast("Расписание темы сохранено", { icon: "check" });
   };
-  const nm = $("#set-name");
-  nm.addEventListener("change", () => { if (nm.value.trim() === userName()) return; state.setSetting("name", nm.value.trim()); applyTheme(); renderHello(); toast("Сохранено", { icon: "check" }); });
+  const nm = $("#set-name"), note = $("#name-status"), retry = $("#name-retry");
+  const clearNameStatus = () => {
+    nm.removeAttribute("aria-invalid");
+    note.textContent = "";
+    retry.hidden = true;
+  };
+  let savingName = false;
+  async function saveName() {
+    if (savingName || nm.value.trim() === userName()) return;
+    savingName = true;
+    nm.readOnly = true;
+    clearNameStatus();
+    note.textContent = "Сохраняем имя…";
+    const saved = await state.setSetting("name", nm.value.trim());
+    nm.readOnly = savingName = false;
+    if (saved) {
+      note.textContent = "Сохранено на устройстве";
+    } else {
+      nm.setAttribute("aria-invalid", "true");
+      note.textContent = "Имя не сохранено. Проверьте доступ к хранилищу и повторите попытку.";
+      retry.hidden = false;
+    }
+  }
+  nm.addEventListener("input", clearNameStatus);
+  nm.addEventListener("change", saveName);
+  retry.onclick = () => { nm.focus(); void saveName(); };
   const syncSlot = $("#settings-sync");
   if (keepConnection) syncSlot.replaceWith(syncPanel);
   else renderSyncSettings(syncSlot, syncCtx());
   settingsNavigation(el);
+  // При перерисовке возвращаем фокус на тот же элемент, включая крайние позиции списка.
+  if (focused && !focused.isConnected) {
+    let next;
+    if (focused.dataset.themeId) next = el.querySelector('[data-theme-id][aria-checked="true"]');
+    else if (focused.dataset.appMove) {
+      const buttons = [...el.querySelectorAll("[data-app-move]:enabled")].filter(b => b.dataset.appMove === focused.dataset.appMove);
+      next = buttons.find(b => b.dataset.d === focused.dataset.d) || buttons[0];
+    } else if (focused.id) next = document.getElementById(focused.id);
+    if (next && el.contains(next)) next.focus({preventScroll:true});
+  }
   const infoFields = [...el.querySelectorAll("[data-info]")];
   const updates = $("#settings-updates");
   core.info().then(info => {
@@ -1191,8 +1263,7 @@ async function saveShortcut(id, value) {
     desktopKeys = { ...desktopKeys, chronosShortcut: value, chronosAvailable: true };
   } else {
     const shortcuts = { ...state.local.shortcuts, [id]: value };
-    await state.save("settings-local", { ...state.local, shortcuts });
-    state.local.shortcuts = shortcuts;
+    if (!await state.setLocal("shortcuts", shortcuts)) throw new Error("Сочетание не сохранено. Повторите попытку.");
   }
   refreshShortcuts();
   renderRail();
@@ -1237,7 +1308,14 @@ function openPalette() {
       { id: "capture", label: "Новая мысль", icon: "lightbulb", keys: shortcutLabels(getShortcut("capture")), words: "корзина ввод", run: () => focusCapture() },
       { id: "today", label: "Сегодня", icon: "house", words: "главная", run: () => go("today") },
       { id: "triage", label: "Разобрать корзину", icon: "inbox", meta: plural(state.visibleItems().length, ["элемент", "элемента", "элементов"]), words: "разбор", run: () => go("triage") },
-      ...(syncStatus.configured ? [{ id: "sync", label: "Синхронизировать сейчас", icon: "refresh-cw", words: "drive google", run: () => { core.syncNow(); toast("Синхронизация запущена", { icon: "refresh-cw" }); } }] : []),
+      ...(syncStatus.configured && !syncStatus.paused && syncStatus.state !== "running" ? [{ id: "sync", label: "Синхронизировать сейчас", icon: "refresh-cw", words: "drive google", run: async () => {
+        try {
+          await core.syncNow();
+          toast("Запрос на синхронизацию отправлен", { icon: "refresh-cw" });
+        } catch (error) {
+          toast("Не удалось запустить обмен. " + (error.message || error), { tone:"danger" });
+        }
+      } }] : []),
       { id: "theme", label: "Сменить тему…", icon: "palette", words: "фон фото", run: () => { go("settings"); setTimeout(() => { const s = $("#settings-themes"); if (s) s.scrollIntoView({ block: "start" }); }, 80); } },
       ...(inTauri && platform !== "phone" ? [{ id: "install", label: "Установить приложение…", icon: "package", words: "zip папка", run: () => pickAndInstall("folder", installCtx()) }] : []),
       { id: "settings", label: "Настройки", icon: "settings", run: () => go("settings") },
@@ -1319,7 +1397,7 @@ document.addEventListener("click", async e => {
   else if (t.dataset.appRemove) { const a = host.apps.get(t.dataset.appRemove); if (a) uninstall(a, installCtx()); }
   else {
     const id = t.dataset.themeRemove;
-    if (state.local.theme === id) state.setLocal("theme", "forest");
+    if (state.local.theme === id && !await state.setLocal("theme", "forest")) return;
     await core.removeTheme(id);
     if (customPhotos.has(id)) { URL.revokeObjectURL(customPhotos.get(id)); customPhotos.delete(id); }
     await state.load();
@@ -1350,7 +1428,7 @@ function themeCtx() {
     afterSave: async id => {
       if (customPhotos.has(id)) { URL.revokeObjectURL(customPhotos.get(id)); customPhotos.delete(id); }
       await state.load(); await loadCustomPhotos();
-      if (state.local.theme === id) applyTheme(); else state.setLocal("theme", id);
+      if (state.local.theme === id) applyTheme(); else if (!await state.setLocal("theme", id)) return;
       if (view.name === "settings") renderSettings();
       renderHello();
       toast("Тема сохранена", { tone: "success", icon: "circle-check" });
@@ -1406,7 +1484,7 @@ async function reloadApps(updatedId, active = () => unlocked) {
 /* кнопки заголовка: панели и окно */
 document.addEventListener("click", e => {
   const p = e.target.closest("[data-panel]");
-  if (p && unlocked) { state.setLocal(p.dataset.panel, !(state.local && state.local[p.dataset.panel])); renderTitlebar(); return; }
+  if (p && unlocked) { state.setLocal(p.dataset.panel, !state.local[p.dataset.panel]).then(renderTitlebar); return; }
   const w = e.target.closest("[data-win]");
   if (w) core.windowAction(w.dataset.win);
 });
@@ -1431,6 +1509,9 @@ state.addEventListener("change", e => {
     if (view.name === "app" || view.name === "settings") renderRail();
   } else if (what === "cards") {
     if (view.name === "today") renderToday();
+  } else if (what === "profile") {
+    applyTheme();
+    renderHello();
   } else if (what === "settings") {
     applyTheme();
     if (unlocked && host) {
@@ -1471,6 +1552,8 @@ async function lockNow() {
   if (!unlocked || locking || passwordOptional) return;
   locking = true;
   clearSearchIndex();
+  for (const close of preferenceFailures.values()) close();
+  preferenceFailures.clear();
   stopEditing?.();
   rules.stop();
   voiceCapture.lock();
@@ -1479,7 +1562,7 @@ async function lockNow() {
   document.body.style.visibility = "hidden";
   let timer;
   const saved = await Promise.race([
-    Promise.allSettled([host?.flushBeforeLock(), myDay.flushNote(), ...state.pendingCaptures])
+    Promise.allSettled([host?.flushBeforeLock(), myDay.flushNote(), ...state.pendingCaptures, ...state.pendingSettings])
       .then(results => results.every(r => r.status === "fulfilled" && r.value !== false)),
     new Promise(resolve => { timer = setTimeout(() => resolve(false), 5000); }),
   ]);
@@ -1536,7 +1619,7 @@ function applySyncStatus(st) {
       || !!previous.paused !== !!st.paused || JSON.stringify(previous.returnPoints || []) !== JSON.stringify(st.returnPoints || [])) {
     if (panel && (st.configured || !panel.querySelector("#gc-id"))) renderSyncSettings(panel, syncCtx());
   } else {
-    updateSyncSettingsStatus(panel);
+    updateSyncSettingsStatus(panel, state.unresolvedCount);
     if (JSON.stringify(previous.folders) !== JSON.stringify(st.folders)) updateSyncFolderList(panel, state.folders);
   }
 }
@@ -1546,7 +1629,7 @@ if (inTauri) {
     if (!unlocked || !syncStatus.configured) return;
     setSyncProgress(progress);
     renderSyncPills();
-    updateSyncSettingsStatus($("#settings-sync"));
+    updateSyncSettingsStatus($("#settings-sync"), state.unresolvedCount);
   });
   const reportActivity = event => core.syncActivity(!document.hidden, event.type === "online").catch(() => {});
   document.addEventListener("visibilitychange", reportActivity);
@@ -1751,14 +1834,18 @@ async function enterHub() {
     }),
   ]);
   if (typeof state.local.theme !== "string") {
-    state.setLocal("theme", canonicalThemeId(cached("hub:theme-manual") || state.settings.theme));
-    if (state.settings.themeSchedules) state.setLocal("themeSchedules", state.settings.themeSchedules);
+    await state.setLocal("theme", canonicalThemeId(cached("hub:theme-manual") || state.settings.theme));
+    if (state.settings.themeSchedules) await state.setLocal("themeSchedules", state.settings.themeSchedules);
   }
   refreshShortcuts();
   unlocked = true; lastActivity = Date.now();
   checkAutoBackup();
-  // имя, введённое при настройке (до того, как появились данные), переезжает в общие настройки
-  if (typeof state.settings.name !== "string") { let n = ""; try { n = localStorage.getItem("hub:name") || ""; } catch { /* нет */ } state.setSetting("name", n); }
+  // При подключении к существующему Хабу имя ещё едет с другого устройства.
+  // Пустая строка из кэша не должна создавать встречную правку общих настроек.
+  if (typeof state.settings.name !== "string") {
+    const initialName = cached("hub:name");
+    if (initialName?.trim()) await state.setSetting("name", initialName);
+  }
   setDevice(syncStatus.device || (platform === "phone" ? "phone" : "pc"));
   applyTheme();
   if (!host) {

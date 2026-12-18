@@ -1,4 +1,4 @@
-package local.hub.mobile
+package local.hub.mobile2
 
 import android.app.Activity
 import android.app.PendingIntent
@@ -19,7 +19,7 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import org.json.JSONArray
 
-internal const val OPEN_CHRONOS_WIDGET = "local.hub.mobile.OPEN_CHRONOS_WIDGET"
+internal const val OPEN_CHRONOS_WIDGET = "local.hub.mobile2.OPEN_CHRONOS_WIDGET"
 
 @InvokeArg
 class WidgetTimer {

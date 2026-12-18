@@ -1,5 +1,6 @@
 {
-  "identifier": "local.hub.mobile",
+  "productName": "Хаб 2",
+  "identifier": "local.hub.mobile2",
   "bundle": {
     "externalBin": []
   }

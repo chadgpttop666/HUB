@@ -54,6 +54,7 @@ export class HubState extends EventTarget {
     this.folders = [];               // описания помеченных папок (общие для устройств)
     this.themes = [];                // свои темы (themes/<id>)
     this.onError = null;
+    this.onPreferenceResult = null;
   }
   async load(active = () => true) {
     const { json, basis } = await core.dump(NS);
@@ -409,20 +410,49 @@ export class HubState extends EventTarget {
   }
 
   setSetting(key, value) {
-    this.updateSettings({ [key]: value });
+    return this.updateSettings({ [key]: value });
   }
   updateSettings(patch) {
-    Object.assign(this.settings, patch);
-    const shared = { ...this.settings };
-    delete shared.theme;
-    delete shared.themeSchedules;
-    this.save("settings", shared);
-    this.changed("settings");
+    return this.savePreferences("settings", patch);
   }
   setLocal(key, value) {
-    this.local[key] = value;
-    this.save("settings-local", this.local);
-    this.changed("settings");
+    return this.savePreferences("settings-local", { [key]: value });
+  }
+
+  pendingSettings = new Set();
+  savePreferences(key, patch) {
+    const field = key === "settings" ? "settings" : "local";
+    const revisions = this.revisions;
+    // Формируем снимок внутри очереди, чтобы не захватить отклонённую правку.
+    const prepare = () => {
+      const next = { ...this[field], ...patch };
+      if (field === "settings") {
+        delete next.theme;
+        delete next.themeSchedules;
+      }
+      return next;
+    };
+    const committed = () => {
+      if (this.revisions === revisions) Object.assign(this[field], patch);
+    };
+    const preference = key + "/" + Object.keys(patch).sort().join(",");
+    const job = persist(NS, [{key, prepare, committed}], revisions, () => {
+      if (this.revisions !== revisions) throw new Error("Профиль изменился. Откройте настройки снова.");
+    }).then(() => {
+      if (this.revisions !== revisions) return false;
+      this.onPreferenceResult?.(preference);
+      // При уходе из поля имени следующий элемент уже может получать фокус.
+      this.changed(field === "settings" && Object.keys(patch).length === 1 && Object.hasOwn(patch,"name") ? "profile" : "settings");
+      return true;
+    }, error => {
+      if (this.onPreferenceResult) this.onPreferenceResult(preference, error);
+      else this.onError?.(error);
+      return false;
+    });
+    this.pendingSettings.add(job);
+    const done = () => this.pendingSettings.delete(job);
+    job.then(done, done);
+    return job;
   }
 
   /* конфликты синхронизации: вернуть проигравшую версию или забыть о ней */

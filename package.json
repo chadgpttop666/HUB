@@ -1,7 +1,7 @@
 {
   "name": "hub",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Личный хаб: оболочка, корзина, приложения в песочницах",
   "type": "module",
   "scripts": {
@@ -10,7 +10,7 @@
     "test": "node tests/run.mjs && node tests/phase-de.mjs && node tests/safety.mjs && node tests/rclone-integrity.mjs",
     "bench": "node tests/performance.mjs",
     "fixture": "node scripts/load-profile.mjs",
-    "lint": "eslint ui/js/persistence.js ui/js/inbox-capture.js ui/js/app-frame.js ui/js/state.js ui/js/pairing.js ui/js/diagnostics.js ui/js/command.js ui/js/core.js ui/js/discovery.js ui/js/host.js ui/js/main.js scripts/load-profile.mjs scripts/fetch-rclone.mjs tests/performance.mjs tests/safety.mjs tests/features.mjs tests/rc.mjs tests/rclone-integrity.mjs tests/tauri-e2e.mjs",
+    "lint": "eslint ui/js/syncui.js ui/js/layout-editor.js tests/accessibility.mjs ui/js/persistence.js ui/js/inbox-capture.js ui/js/app-frame.js ui/js/state.js ui/js/pairing.js ui/js/diagnostics.js ui/js/command.js ui/js/core.js ui/js/discovery.js ui/js/host.js ui/js/main.js scripts/load-profile.mjs scripts/fetch-rclone.mjs tests/performance.mjs tests/safety.mjs tests/features.mjs tests/rc.mjs tests/rclone-integrity.mjs tests/tauri-e2e.mjs",
     "tauri": "tauri"
   },
   "devDependencies": {

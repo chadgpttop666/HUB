@@ -1,4 +1,4 @@
-package local.hub.mobile
+package local.hub.mobile2
 
 import android.app.Activity
 import android.appwidget.AppWidgetManager
