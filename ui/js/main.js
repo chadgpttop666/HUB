@@ -461,6 +461,7 @@ const cardMarkup = new WeakMap();
 let appsExpanded = localStorage.getItem("hub:today-apps")==="open";
 const baseCard = c => ["inbox","my-day"].includes(c.key);
 function renderToday() {
+  html.toggleAttribute("data-hide-tips", state.settings.showTips === false);
   renderHello();
   const hidden=new Set(Array.isArray(layout().hiddenCards)?layout().hiddenCards:[]);
   const allCards = arrange([inboxCard(), ...appsInOrder().map(appCard), myDay.card()], layout().todayOrder, card => card.key);
@@ -1013,6 +1014,7 @@ function renderSettings() {
     </section>
     <section class="shell-section" id="settings-alarm"></section>
     <section class="shell-section" id="settings-layout"><h2 class="hub-section-title">Расположение интерфейса</h2>
+      <label class="hub-row"><input id="show-tips" type="checkbox" ${state.settings.showTips === false ? "" : "checked"}> Показывать подсказки на главной</label>
       ${interfaceOptions(state,esc)}
       <button class="hub-btn" type="button" data-act="edit-layout"><i data-icon="sliders-horizontal"></i>Редактировать расположение</button>
       <label class="hub-check"><input id="settings-celebrations" type="checkbox"${state.settings.celebrations !== false ? " checked" : ""}><span>Анимации достижений</span></label>
@@ -1144,6 +1146,13 @@ function renderSettings() {
     draggedApp = null;
   };
   appOrder.ondragend = () => { draggedApp = null; clearDrop(); };
+  $("#show-tips").onchange = async event => {
+    const showTips = event.target.checked;
+    if (!await state.updateSettings({showTips})) {
+      event.target.checked = !showTips;
+      toast("Не удалось сохранить настройку", {tone:"danger"});
+    }
+  };
   $("#settings-celebrations").onchange = async event => {
     const field = event.target;
     if (!await state.setSetting("celebrations", field.checked)) field.checked = state.settings.celebrations !== false;
@@ -1293,7 +1302,7 @@ function refreshShortcuts() {
   if (lockHint) lockHint.innerHTML = shortcutKbd(getShortcut("lock"));
   const input = $("#capture-main .hub-capture__input");
   const note = $("#capture-main .hub-capture__note");
-  if (!input.value && !note.classList.contains("is-ok")) note.textContent = `${shortcutLabel(getShortcut("submit"))} — сохранить, разобрать можно потом`;
+  if (!input.value && note.classList.contains("is-idle")) note.textContent = `${shortcutLabel(getShortcut("submit"))} — сохранить, разобрать можно потом`;
 }
 
 async function saveShortcut(id, value) {

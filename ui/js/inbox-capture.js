@@ -43,6 +43,7 @@ export function createCapture({ state, isUnlocked, screen, focusApp, go, toast, 
     function showIdle() {
       note.classList.remove("is-ok");
       const tags = tagsOf(input.value);
+      note.classList.toggle("is-idle", !tags.length && !files().length);
       if (tags.length) note.innerHTML = `<span>метки:</span>${tags.map(t => `<span class="hub-tag">#${esc(t)}</span>`).join("")}`;
       else note.textContent = idle();
       if (files().length) note.innerHTML = `<span>${files().map(file => esc(file.name)).join(", ")}</span><button class="hub-btn hub-btn--quiet hub-btn--sm" type="button" data-capture-clear>Убрать файлы</button>`;
@@ -85,13 +86,13 @@ export function createCapture({ state, isUnlocked, screen, focusApp, go, toast, 
       e.preventDefault();
       if (saving) return;
       const text = input.value.trim();
-      if (!text && !files().length) { note.textContent = "Напишите мысль или прикрепите файл"; return; }
+      if (!text && !files().length) { note.classList.remove("is-idle"); note.textContent = "Напишите мысль или прикрепите файл"; return; }
       let item;
       saving = true; attach.disabled = true; send.disabled = true; input.readOnly = true;
       try {
         item = await state.addWithFiles(text, {}, files(), () => { if (!isUnlocked()) throw new Error("Хаб заперт"); });
       } catch (error) {
-        note.classList.remove("is-ok");
+        note.classList.remove("is-ok", "is-idle");
         note.textContent = `Не удалось сохранить — ${error.message || error}`;
         return;
       } finally {
@@ -108,6 +109,7 @@ export function createCapture({ state, isUnlocked, screen, focusApp, go, toast, 
         return;
       }
       clearTimeout(okTimer);
+      note.classList.remove("is-idle");
       note.classList.add("is-ok");
       note.innerHTML = `${H.icon("check")}<span>В корзине — ${esc(plural(n, UNSORTED))} · ${shortcutKbd(getShortcut("undo"))} — отменить</span>`;
       okTimer = setTimeout(() => { okTimer = null; showIdle(); }, 2600);
@@ -122,7 +124,7 @@ export function createCapture({ state, isUnlocked, screen, focusApp, go, toast, 
         e.preventDefault();
         if (!await undoCapture() || !isUnlocked() || input.value || lastAdded) return;
         clearTimeout(okTimer); okTimer = null;
-        note.classList.remove("is-ok"); note.textContent = "Убрано из корзины";
+        note.classList.remove("is-ok", "is-idle"); note.textContent = "Убрано из корзины";
         okTimer = setTimeout(() => { okTimer = null; showIdle(); }, 2600);
       } else if (matchesKey(e, "back") && screen() === "app") {
         e.preventDefault();

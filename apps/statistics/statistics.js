@@ -24,13 +24,10 @@ let records = [], report = null, reportPeriod = "", activityDirty = true, dataDi
 let visibleRecords = [], visibleActivities = [], categories = new Map(), customKeys = [];
 let visibleDays = [];
 let olderHistory = [], historyCursor = "", historyLoading = false, historyDone = false, historyRequest = 0;
+function periodDays() { return {day:1, week:7, month:30}[period]; }
 function range() {
-  let start = startOfDay(selected);
-  if (period === "month") start.setDate(1);
-  if (period === "week") start = nextDate(start, -((start.getDay() + 6) % 7));
-  const after = new Date(start);
-  if (period === "month") after.setMonth(after.getMonth() + 1);
-  else after.setDate(after.getDate() + (period === "week" ? 7 : 1));
+  const after = nextDate(startOfDay(selected), 1);
+  const start = nextDate(after, -periodDays());
   return { start, after, key: dateKey(start) + "/" + dateKey(after) };
 }
 
@@ -70,7 +67,7 @@ function makeDays({ start, after }, plans, reviews) {
   const days = new Map();
   for (let d = start; d < after; d = nextDate(d, 1)) {
     const date = dateKey(d);
-    days.set(date, { date, start: +d, after: +nextDate(d, 1), plan: 0, actual: 0, answers: 0, tracked: new Map() });
+    days.set(date, { date, start: +d, after: +nextDate(d, 1), plan: 0, actual: 0, answers: 0, tracked: new Map(), activities: new Map() });
   }
   for (const plan of plans) days.get(plan.date).plan += (plan.minutes || 0) * minute;
   for (const review of reviews) days.get(review.date).answers = review.answers;
@@ -91,6 +88,7 @@ function makeDays({ start, after }, plans, reviews) {
       const day = days.get(dateKey(new Date(position)));
       const end = Math.min(to, day.after);
       day.actual += end - position;
+      day.activities.set(name, (day.activities.get(name) || 0) + end - position);
       day.tracked.set(category, (day.tracked.get(category) || 0) + end - position);
       position = end;
     }
@@ -136,9 +134,17 @@ function timeStep(peak) {
   return minute * (minutes > 240 ? Math.ceil(minutes / 240) * 60 : Math.max(1, Math.ceil(minutes / 60)) * 15);
 }
 
-function renderTimeChart(days) {
+function renderTimeChart(days, entries) {
   $("time-heading").textContent = period === "month" ? "Время по неделям" : "Время по дням";
-  $("time-chart").innerHTML = barChart(days, [["Хронос", "actual", "actual"]], duration, timeStep);
+  const series = entries.map(({name,color},i)=>[name,"actual",i,color]);
+  const values = days.map(day=>{
+    const tracked = distribution==="activity" ? day.activities : day.tracked;
+    const row = {date:day.date};
+    entries.forEach(({keys},i)=>{ row[i] = keys.reduce((sum,key)=>sum+(tracked.get(key)||0),0); });
+    return row;
+  });
+  $("time-chart").innerHTML = series.length ? barChart(values, series, duration, timeStep, true)
+    : '<p class="hub-muted">За этот период записей нет.</p>';
   $("time-table").innerHTML = `<table class="stats-table"><thead><tr><th>Дата</th><th>Хронос</th></tr></thead><tbody>${
     days.map(d => `<tr><th scope="row">${shortDate.format(d.start)}</th><td>${esc(duration(d.actual))}</td></tr>`).join("")
   }</tbody></table>`;
@@ -199,18 +205,20 @@ function barList(entries, max) {
 function renderDistribution(total) {
   $("distribution-title").textContent = distribution === "activity" ? "Время по делам" : "Доли по категориям";
   if (distribution === "category") {
-    const entries = categoryDistribution().map(([id, ms]) => ({ name: categories.get(id) || "Без категории", ms, color: categoryColor(id) }));
+    const entries = categoryDistribution().map(([id, ms]) => ({ keys:[id], name: categories.get(id) || "Без категории", ms, color: categoryColor(id) }));
+    renderTimeChart(visibleDays, entries);
     $("category-chart").innerHTML = renderDistributionChart(entries, total);
     return;
   }
   const entries = [...visibleActivities].sort((a, b) => b.ms - a.ms || a.name.localeCompare(b.name, "ru"));
   const count = sessions => H.plural(sessions, ["запись", "записи", "записей"]);
-  const shown = entries.slice(0, colors.length).map((entry, i) => ({ ...entry, color: colors[i], count: count(entry.sessions) }));
+  const shown = entries.slice(0, colors.length).map((entry, i) => ({ ...entry, keys:[entry.name], color: colors[i], count: count(entry.sessions) }));
   const other = entries.slice(shown.length);
-  if (other.length) shown.push({ name: "Остальные дела", color: "var(--text-muted)", ms: other.reduce((sum, entry) => sum + entry.ms, 0) });
+  if (other.length) shown.push({ keys:other.map(item=>item.name), name: "Остальные дела", color: "var(--text-muted)", ms: other.reduce((sum, entry) => sum + entry.ms, 0) });
   const details = other.length ? `<details class="chart-data"><summary>Ещё ${H.plural(other.length, ["дело", "дела", "дел"])}</summary>${
     barList(other.map(({ name, ms, sessions }) => ({ name, value: ms, label: `${duration(ms)} · ${count(sessions)}` })), total)
   }</details>` : "";
+  renderTimeChart(visibleDays, shown);
   $("category-chart").innerHTML = renderDistributionChart(shown, total, details);
 }
 
@@ -343,9 +351,7 @@ function renderCreations(creations) {
 // Compare calendar periods in local time, including DST and shorter months.
 function renderTrend(days,total){
   const {start,after}=range(), now=new Date();
-  const previous=new Date(start);
-  if(period==="month")previous.setMonth(previous.getMonth()-1);
-  else previous.setDate(previous.getDate()-days.length);
+  const previous=nextDate(start,-days.length);
   let stop=+start;
   if(now<after){
     const elapsed=days.filter(day=>day.after<=+now).length;
@@ -356,7 +362,7 @@ function renderTrend(days,total){
   const baseline=records.reduce((sum,row)=>sum+Math.max(0,
     Math.min(stop,row.endedAt??+now,+now)-Math.max(+previous,row.startedAt)),0);
   const title=$("trend-title"), note=$("trend-note"), chart=$("trend-days");
-  const periodName={day:"вчера",week:"неделей ранее",month:"месяцем ранее"}[period];
+  const periodName={day:"вчера",week:"неделей ранее",month:"30 днями ранее"}[period];
   const difference=Math.floor(total/minute)-Math.floor(baseline/minute);
   const peak=Math.max(...days.map(day=>day.actual));
   if(now<start){
@@ -403,7 +409,6 @@ function renderOverview(days, plans, reviews, diary, diaryColumns, inbox, creati
   $("stats-plan").textContent = available ? plans.filter(event => event.time).length : "—";
   $("stats-reviews").textContent = available ? answers : "—";
   $("stats-reviews-info").textContent = graded ? `Ответов · ${Math.round(100 * remembered / graded)}% «помню»` : "Ответов за период";
-  renderTimeChart(days);
   renderPriorityChart(days);
   renderCreations(creations);
   renderDistribution(total);
@@ -486,10 +491,7 @@ function changePeriod() {
 }
 
 function shiftPeriod(offset) {
-  const { start } = range();
-  if (period === "month") start.setMonth(start.getMonth() + offset);
-  else start.setDate(start.getDate() + offset * (period === "week" ? 7 : 1));
-  const next = dateKey(start);
+  const next = dateKey(nextDate(startOfDay(selected), offset * periodDays()));
   if (!/^2\d{3}-/.test(next)) return;
   selected = next;
   changePeriod();

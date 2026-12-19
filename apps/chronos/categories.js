@@ -7,6 +7,16 @@
   const esc = value => String(value).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const dialog = $("categories-dialog"), form = $("category-form"), filter = $("category-filter");
   const plainDate = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short" });
+  const palette = [
+    ["Мёд","#dfa85b"], ["Персик","#ed9676"], ["Роза","#dc7897"], ["Сирень","#b495e4"],
+    ["Барвинок","#8a9ee3"], ["Небо","#70b6df"], ["Бирюза","#53bdb3"], ["Шалфей","#91bc86"],
+    ["Олива","#b7be72"], ["Песок","#cfb593"], ["Вереск","#ac87ab"], ["Сланец","#879eb2"]
+  ];
+  function swatches(id, name, current) {
+    return `<details class="category-palette"><summary aria-label="Палитра для «${esc(name)}»">Палитра</summary><div>${
+      palette.map(([label,color])=>`<button type="button" data-palette="${esc(id)}" value="${color}" style="--chip:${color}" title="${label}" aria-label="${label}" aria-pressed="${current===color}"></button>`).join("")
+    }</div></details>`;
+  }
   const primary = "#d8aa6a";
   const validColor = value => /^#[0-9a-f]{6}$/i.test(value || "");
   let request = 0, start, after, take = 30, source, categories = new Map(), activities = [];
@@ -28,7 +38,7 @@
       H.plural(sessions, ["запись", "записи", "записей"]) + '</small></div>' +
       '<select class="hub-input" aria-label="Категория: ' + esc(name) + '" data-activity="' + esc(name) + '">' +
       options().replace('value="' + esc(category) + '"', 'selected value="' + esc(category) + '"') + '</select></li>').join("") ||
-      '<li class="hub-muted">За эту неделю подходящих занятий нет.</li>';
+      '<li class="hub-muted">За эти 7 дней подходящих занятий нет.</li>';
     $("category-more").hidden = rows.length <= take;
   }
 
@@ -55,7 +65,7 @@
       [...categories].map(([id, name]) => {
         const pref = settings["category-display/" + id] || {};
         return '<tr><th scope="row">' + esc(name) + '</th><td><input type="color" data-color="' + esc(id) +
-          '" aria-label="Цвет категории «' + esc(name) + '»" value="' + (validColor(pref.color) ? pref.color : primary) + '"></td><td>' +
+          '" aria-label="Цвет категории «' + esc(name) + '»" value="' + (validColor(pref.color) ? pref.color : primary) + '">' + swatches(id, name, pref.color) + '</td><td>' +
           (id === M.unassigned ? "—" : '<input type="checkbox" data-priority="' + esc(id) +
             '" aria-label="Приоритет категории «' + esc(name) + '»"' + (pref.priority ? ' checked' : '') + '>') +
           '</td><td>' + M.duration(totals.get(id) || 0) + '</td><td>' + (Object.hasOwn(manual, id) ? M.duration(manual[id]) : '—') + '</td></tr>';
@@ -79,7 +89,7 @@
     const date = /^\d{4}-\d\d-\d\d$/.test(selected || "") ? selected : $("journal-date").value;
     if (!date) return;
     start = new Date(date + "T00:00");
-    start.setDate(start.getDate() - (start.getDay() + 6) % 7);
+    start.setDate(start.getDate() - 6);
     after = new Date(start); after.setDate(start.getDate() + 7);
     if (!dialog.open) dialog.showModal();
     message("");
@@ -106,6 +116,10 @@
   $("category-records").onchange = event => {
     const select = event.target.closest("[data-activity]");
     if (select) void save({ kind: "assign", name: select.dataset.activity, category: select.value }, select, "Категория занятия сохранена.");
+  };
+  $("category-totals").onclick = event => {
+    const button = event.target.closest("[data-palette]");
+    if (button) void save({kind:"color", category:button.dataset.palette, value:button.value}, button, "Цвет сохранён.");
   };
   $("category-totals").onchange = event => {
     const input = event.target;

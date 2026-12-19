@@ -26,8 +26,8 @@ html[data-active-theme="marble"][data-theme-phase="evening"] .hub-backdrop__phot
 }
 @media (min-width: 760px) {
   html:not([data-phone-layout]) .hub-today { gap: var(--space-3); padding-block: var(--space-4); }
-  html:not([data-phone-layout]) .shell-capture-wrap { margin-top: clamp(0px, 2vh, var(--space-4)); }
-  html:not([data-phone-layout]) .shell-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-block-start: var(--space-2); gap: var(--space-3); }
+  html:not([data-phone-layout]) .shell-capture-wrap { margin-top: clamp(0px, 5vh - 38px, var(--space-3)); }
+  html:not([data-phone-layout]) .shell-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-block-start: 0; gap: var(--space-3); }
   html:not([data-phone-layout]) .shell-cards .hub-card { min-block-size: calc(var(--space-16) * 1.8); padding: var(--space-3) var(--space-4); }
   html:not([data-phone-layout]) .shell-cards .hub-card__action { padding-block-start: var(--space-2); }
   html:not([data-phone-layout]) .shell-cards .hub-card__main { font-size: var(--font-size-xl); -webkit-line-clamp: 1; }
@@ -595,3 +595,17 @@ html[data-phone-layout] .hub-command {margin-top:5dvh!important;max-width:95vw}
 .hub-backdrop[data-scene="pass"] .hub-backdrop__veil {background:linear-gradient(180deg,var(--scrim-mid),var(--scrim-bottom))}
 #screen-lock .hub-lock__greet:has(+.lock-start)>span {background:none}
 #screen-lock .hub-lock__hint:empty {display:none}
+
+html[data-hide-tips] #screen-today :is([data-act="tour"], .card-help, .hub-capture__note.is-idle) { display:none; }
+@container (min-width: 52.01rem) {
+  .settings-grid { grid-template-columns: minmax(12rem,14rem) minmax(0,1fr); gap:var(--space-8); }
+  .settings-side { max-height:calc(100dvh - var(--shell-titlebar) - 6rem); gap:8px; scrollbar-width:thin; }
+  .settings-side:has(#settings-matches:empty) { scrollbar-width:none; }
+  #settings-sections { gap:1px; }
+  #settings-sections .hub-btn { min-height:28px; padding-block:4px; border-radius:8px; }
+  .settings-content .shell-section { margin:0; padding:22px 4px; border:none; border-radius:0; background:transparent; }
+  .settings-content .shell-section:first-child { padding-top:6px; }
+  .settings-content .shell-section + .shell-section { border-top:1px solid var(--line-soft); }
+  .settings-content .hub-section-title { margin-bottom:10px; }
+  #settings-alarm p { margin-block:10px; }
+}

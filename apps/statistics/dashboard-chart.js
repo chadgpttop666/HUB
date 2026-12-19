@@ -161,30 +161,35 @@
     if (card.chart === "rank") {
       const rows = points.filter(numberOf).slice(0, 12);
       const max = Math.max(1, ...rows.map(row => row.value));
-      const step = (bottom - top) / Math.max(1, rows.length), offset = w * 0.3;
+      const step = Math.min(42, (bottom - top) / Math.max(1, rows.length)), offset = w * 0.34;
+      const labelWidth = Math.min(94, w * 0.26);
       for (const [index, point] of rows.entries()) {
         const y = top + index * step;
         ctx.fillStyle = text;
         ctx.fillText(short(point.label), 12, y + step / 2 + 5, offset - 30);
-        rect(offset, y + 4, Math.max(1, (right - offset) * point.value / max), step - 8, accent, `${point.label} · ${M.format(point.value, result.unit)}`);
+        ctx.textAlign = "right";
+        ctx.fillText(M.format(point.value, result.unit), right, y + step / 2 + 5, labelWidth - 4);
+        ctx.textAlign = "left";
+        rect(offset, y + 4, Math.max(1, (right - offset - labelWidth) * point.value / max), step - 8, result.categoryColors?.[point.label] || accent, `${point.label} · ${M.format(point.value, result.unit)}`);
       }
       return boxes;
     }
 
     if (["stacked", "percent"].includes(card.chart)) {
       const days = M.dates(span);
+      const labelFor = row => (card.group === "activity" ? row.activity : row.category) || "Все";
       const byDay = rows => {
         const data = new Map();
         for (const row of rows) {
           if (!data.has(row.date)) data.set(row.date, new Map());
-          const items = data.get(row.date), kind = row.category || "Все";
+          const items = data.get(row.date), kind = labelFor(row);
           items.set(kind, (items.get(kind) || 0) + row.value);
         }
         return data;
       };
       const prevDates = options.reference ? M.dates(options.reference) : [];
       const prevRows = options.against?.rows || [];
-      const kinds = [...new Set([...result.rows, ...prevRows].map(row => row.category || "Все"))];
+      const kinds = [...new Set([...result.rows, ...prevRows].map(labelFor))];
       const current = byDay(result.rows), previous = byDay(prevRows);
       const total = data => data ? [...data.values()].reduce((a, b) => a + b, 0) : 0;
       const percent = card.chart === "percent", max = Math.max(1, ...[...current.values(), ...previous.values()].map(total));

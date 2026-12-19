@@ -94,3 +94,8 @@ body { padding: clamp(14px, 3vw, 36px); }
   .chronos #timer-form button {width:auto;flex:none}
   .chronos .timer-panel {gap:12px}
 }
+
+.category-palette summary { cursor:pointer; font-size:13px; color:var(--accent); }
+.category-palette > div { display:grid; grid-template-columns:repeat(3,30px); gap:5px; padding:6px 0; }
+.category-palette button { width:30px; height:30px; background:var(--chip); border:2px solid transparent; border-radius:50%; cursor:pointer; }
+.category-palette button:is(:hover,:focus-visible,[aria-pressed=true]) { outline:2px solid var(--text); outline-offset:1px; }

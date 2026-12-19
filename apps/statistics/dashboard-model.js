@@ -70,21 +70,18 @@
     stacked: "Составные столбцы", percent: "Составные столбцы, %", heat: "День недели × час", calendar: "Календарь активности",
     histogram: "Распределение сессий", box: "Диаграмма размаха" };
 
+  function activityColors(rows) {
+    const names = [...new Set(rows.map(row=>row.activity))].sort();
+    return Object.fromEntries(names.map((name,i)=>[name, `hsl(${(i*137.508+34)%360} 60% 65%)`]));
+  }
+
   function range(settings, now = new Date()) {
     const today = localDate(now);
     const anchor = validDate(settings.anchor) && settings.anchor < today ? settings.anchor : today;
     let first = anchor, through = anchor;
-    const month = Number(anchor.slice(5, 7));
-    const months = settings.period === "month" ? 1 : settings.period === "quarter" ? 3 : settings.period === "year" ? 12 : 0;
-    if (settings.period === "week") {
-      first = shift(anchor, -((noon(anchor).getDay() + 6) % 7));
-      through = shift(first, 6);
-    } else if (months) {
-      const start = noon(anchor);
-      start.setMonth(Math.floor((month - 1) / months) * months, 1);
-      first = localDate(start);
-      start.setMonth(start.getMonth() + months, 0);
-      through = localDate(start);
+    const lengths = { week:7, month:30, quarter:90, year:365 };
+    if (Object.hasOwn(lengths, settings.period)) {
+      first = shift(anchor, 1 - lengths[settings.period]);
     } else if (settings.period === "custom") {
       if (!validDate(settings.first) || !validDate(settings.through)) throw Error("Укажите начало и конец диапазона");
       ({ first, through } = settings);
@@ -333,6 +330,6 @@
     return new Intl.NumberFormat("ru", { maximumFractionDigits: 2 }).format(value) + (units[unit] ? ` ${units[unit]}` : "");
   }
 
-  window.HubDashboardModel = Object.freeze({ range, comparison, dates, shift, validDate, localDate, startOf, units, operations,
+  window.HubDashboardModel = Object.freeze({ activityColors, range, comparison, dates, shift, validDate, localDate, startOf, units, operations,
     measures, sourceNames, registerMetrics, charts, series, aggregate, percentile, parseFormula, format });
 })();

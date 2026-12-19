@@ -54,7 +54,7 @@ try {
   await hub.addInitScript(() => { if (window === window.top) localStorage.setItem("hubdev-keys", "abc-test"); });
   await hub.goto("http://localhost:6359");
   async function unlock() {
-    await hub.locator(".lock-start").waitFor();
+    await hub.locator(".hub-lock").waitFor();
     await hub.keyboard.press("Space");
     await hub.fill(".hub-lock__form input", "abc-test");
     await hub.waitForFunction(() => window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("knowledge"));
