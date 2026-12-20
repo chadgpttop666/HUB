@@ -10,7 +10,8 @@
     const s = String(value ?? "");
     return '"' + (/^[\s]*[=+@-]/.test(s) && typeof value !== "number" ? "'" : "") + s.replaceAll('"', '""') + '"';
   };
-  const doc = ({ rows }) => [[ "Карточка", "Период с", "Период по", "Группа", "Дата", "Значение", "Единицы" ], ...rows];
+  const doc = ({ rows }) => [[ "Карточка", "Период с", "Период по", "Группа", "Дата", "Значение", "Единицы",
+    "Период", "Отбор", "Группировка", "Часовой пояс", "Последний день до", "Числитель", "Знаменатель", "Среднее" ], ...rows];
   const csv = data => new Blob(["\uFEFF" + doc(data).map(row => row.map(cell).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" });
 
   const crcTable = Uint32Array.from({ length: 256 }, (_, n) => {
@@ -72,18 +73,19 @@
 
   const image = (canvas, type) => new Promise((resolve, reject) =>
     canvas.toBlob(blob => blob ? resolve(blob) : reject(Error("Не удалось выгрузить изображение")), type, .92));
-  function renderCanvas(card, result, span) {
+  function renderCanvas({card, result, span, against, reference, filter, cutoff}) {
     const canvas = document.createElement("canvas");
     canvas.width = 820;
     canvas.height = 420;
-    window.HubDashboardChart.draw(canvas, card, result, span, { heading: true });
+    window.HubDashboardChart.draw(canvas, card, result, span, { heading: true, against, reference,
+      subtitle: [filter, card.utc ? "UTC" : "", cutoff ? "до " + cutoff : ""].filter(Boolean).join(" · ") });
     return canvas;
   }
 
   async function pdf(cards) {
     const pages = [];
-    for (const { card, result, span } of cards) {
-      const canvas = renderCanvas(card, result, span);
+    for (const entry of cards) {
+      const canvas = renderCanvas(entry);
       pages.push({ width: canvas.width, height: canvas.height, image: await (await image(canvas, "image/jpeg")).arrayBuffer() });
     }
     const parts = [], offsets = [0];
@@ -114,10 +116,18 @@
   }
 
   async function save(format, cards) {
-    const rows = cards.flatMap(({ card, result, span }) => (result.points.length ? result.points : [{ label: "Итого", value: result.value }])
-      .map(row => [card.title, span.first, span.through, row.label, row.date, row.value, M.units[result.unit]]));
+    const groups = { summary:"Сводка", day:"Дни", week:"Недели", month:"Месяцы", weekday:"Дни недели", category:"Категории",
+      activity:"Дела", genre:"Жанры", seven:"По 7 дней" };
+    const rows = cards.flatMap(({card,result,span,against,reference,filter,cutoff}) => {
+      const selection = filter || [card.metric === "priorityMinutes" && "Приоритет", card.category, card.activity].filter(Boolean).join(" · ");
+      const zone = card.utc ? "UTC" : Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const values = (series,period,name) => (series.points.length ? series.points : [{ label: "Итого", value: series.value }])
+        .map(row => [card.title, period.first, period.through, row.label, row.date, row.value, M.units[row.unit || series.unit],
+          name, selection, groups[card.group], zone, cutoff, row.num, row.den, row.trend]);
+      return [...values(result,span,"Выбранный"), ...(against ? values(against,reference,"Сравнение") : [])];
+    });
     const blob = format === "pdf" ? await pdf(cards) : format === "xlsx" ? xlsx({ rows }) :
-      format === "png" ? await image(renderCanvas(cards[0].card, cards[0].result, cards[0].span), "image/png") : csv({ rows });
+      format === "png" ? await image(renderCanvas(cards[0]), "image/png") : csv({ rows });
     return hub.files.save(`Хаб-статистика-${cards[0].span.through}.${format}`, blob);
   }
 

@@ -16,7 +16,7 @@
     ctx.font = `${weight} ${px}px ${style.getPropertyValue("--font-body").trim() || style.fontFamily || "sans-serif"}`;
   };
   const dateLabel = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short" });
-  const labelOf = value => /^20\d\d-\d\d-\d\d$/.test(value) ? dateLabel.format(new Date(`${value}T12:00`)) : value;
+  const labelOf = value => /^20\d\d-\d\d-\d\d — /.test(value) ? dateLabel.format(new Date(value.slice(0,10)+"T12:00")) : /^20\d\d-\d\d-\d\d$/.test(value) ? dateLabel.format(new Date(`${value}T12:00`)) : value;
 
   function draw(canvas, card, result, span, options = {}) {
     const ctx = canvas.getContext("2d"), style = getComputedStyle(document.body);
@@ -33,7 +33,7 @@
       canvasFont(ctx, style, 23, "600");
       ctx.fillText(short(card.title || "Показатель"), 20, 33);
       canvasFont(ctx, style, 14);
-      ctx.fillText(`${span.first} — ${span.through}`, 20, 57);
+      ctx.fillText(`${span.first} — ${span.through}${options.subtitle?" · "+options.subtitle:""}`, 20, 57, w-40);
     }
     canvasFont(ctx, style, 13);
     const rect = (x, y, width, height, token, tip) => {
@@ -52,12 +52,12 @@
     if (card.chart === "number" || card.chart === "table") {
       ctx.fillStyle = text;
       canvasFont(ctx, style, 40, "600");
-      ctx.fillText(M.format(result.value, result.unit), 24, top + 52);
+      if (result.value != null) ctx.fillText(M.format(result.value, result.unit), 24, top + 52);
       canvasFont(ctx, style, 14);
       if (result.denominator) ctx.fillText(`${M.format(result.numerator, "number")} из ${M.format(result.denominator, "number")}`, 24, top + 79);
       if (card.chart === "table") {
         for (const [i, row] of available.slice(0, Math.max(0, Math.floor((bottom - top - 90) / 21))).entries()) {
-          ctx.fillText(`${short(row.label)} · ${M.format(row.value, result.unit)}`, 24, top + 104 + i * 21);
+          ctx.fillText(`${short(row.label)} · ${M.format(row.value, row.unit || result.unit)}`, 24, top + 104 + i * 21);
         }
       }
       return boxes;
@@ -275,7 +275,9 @@
           bar ? Math.max(1, gap * (pair ? .3 : .7)) : 4, bar ? Math.max(1, Math.abs(pos - y(0))) : 4,
           index ? comparisonColor : accent);
       }
-      const tip = [point, compared].filter(numberOf).map(item => `${item.label} · ${M.format(item.value, unit)}`).join(" / ");
+      const tip = [point, compared].filter(numberOf).map(item => `${item.label} · ${M.format(item.value, unit)}` +
+        (item.den ? ` · ${item.num} из ${item.den}` : "") +
+        (Number.isFinite(item.trend) ? ` · среднее ${M.format(item.trend, unit)} (дней с данными · ${item.observations})` : "")).join(" / ");
       if (tip) boxes.push({ x: x(i) - gap / 2, y: top, width: gap, height: bottom - top, tip });
     }
     if (points.some(point => Number.isFinite(point.trend)) && ["line", "bars"].includes(card.chart)) plot(points, "trend", text, true);

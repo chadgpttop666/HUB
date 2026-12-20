@@ -726,6 +726,80 @@ await test("Мой день: история целей, завершение р�
   } finally { await dayPage.close(); }
 });
 
+await test("Статистика: пересечения, фильтр в CSV, доли и границы сравнения", async () => {
+  const box = await browser.newPage({ timezoneId:"Europe/Moscow", acceptDownloads:true });
+  box.setDefaultTimeout(10000);
+  try {
+    await box.clock.setFixedTime(new Date("2026-12-10T12:00:00+03:00"));
+    await box.addInitScript(() => {
+      if (window === window.top) {
+        localStorage.setItem("hubdev-keys","statistics");
+        localStorage.setItem("hubdev-device-entry","statistics");
+      }
+    });
+    await box.goto(URL0);
+    await box.locator("#screen-today:not([hidden])").waitFor();
+    await box.evaluate(async () => {
+      const {core,openApp}=window.__hubShell;
+      for (const [id,name,start,end] of [["a","Проект","10:00","11:00"],["b","Учусь","10:30","11:30"]]) {
+        await core.set("chronos","records/r-"+id,{id,name,startedAt:Date.parse("2026-12-08T"+start),endedAt:Date.parse("2026-12-08T"+end)});
+      }
+      await core.set("statistics","category-display/blocks",{priority:true});
+      await core.set("statistics","dashboard-cards/overview/identity",{v:1,id:"identity",title:"Формула",
+        metric:"formula",formula:"minutes * 1",chart:"number",period:"inherit"});
+      await core.set("chronos","records/r-previous",{id:"previous",name:"Вчера",
+        startedAt:Date.parse("2026-12-03T11:00"),endedAt:Date.parse("2026-12-03T17:00")});
+      openApp("statistics");
+    });
+    const stats = box.frameLocator('iframe[data-app="statistics"]');
+    const total = stats.locator('[data-analysis="days"] .an-summary strong');
+    eq(await total.innerText(),"1 ч 30 мин");
+    await stats.locator('[data-card="identity"] .dashboard-comparison').waitFor();
+    eq(await stats.locator('[data-card="identity"] dd').allTextContents(),["1 ч 30 мин","1 ч","+30 мин"]);
+    await stats.locator('[data-filter="priority"]').click();
+    eq(await total.innerText(),"30 мин");
+    await stats.locator('[data-filter="share"]').click();
+    assert((await stats.locator("[data-an-group]").first().innerText()).includes("100 %"));
+    await stats.locator(".panel-more summary").click();
+    await stats.locator('[data-dashboard-action="export"]').click();
+    const dialog=stats.locator("dialog[open]");
+    await dialog.locator("select").selectOption("csv");
+    await dialog.locator("input[type=checkbox]").check();
+    const [download]=await Promise.all([box.waitForEvent("download"),dialog.locator("button[type=submit]").click()]);
+    const csv=await readFile(await download.path(),"utf8");
+    assert(csv.includes('"2026-12-08","30","мин","Выбранный","Приоритет"'));
+    const values=await stats.locator("body").evaluate(async () => {
+      const M=window.HubDashboardModel, span=M.range({period:"week"});
+      const dates=M.dates(span);
+      const data={records:await hub.stats.activity(),categories:new Map(),categoryFor:name=>name,
+        priorityCategories:new Set(["Учусь"]),report:{
+          reviews:[{date:dates[5],remembered:1,graded:1},{date:dates[6],remembered:0,graded:9}],
+          goals:dates.slice(-2).map(date=>({date,total:1,done:1})),
+          studyDays:dates.map((date,i)=>({date,minutes:i===0?60:null}))
+        }};
+      const run=(metric,trend)=>M.series({metric,chart:"line",group:"day",trend},data,span);
+      const answer=run("remembered","avg7"),priority=run("priorityMinutes").value;
+      data.priorityCategories.clear();
+      return [answer.value,answer.points.at(-1).trend,run("goalRate","cumulative").points.at(-1).value,
+        run("studyAverage").value,priority,run("priorityMinutes").value,M.format(-30,"time")];
+    });
+    eq(values,[10,10,100,60,30,null,"−30 мин"]);
+    const edge = await stats.locator("body").evaluate(() => {
+      const M = window.HubDashboardModel, now = new Date("2026-12-10T00:30:00+03:00");
+      const cutoff = M.cutoff("2026-12-09",now);
+      const data = { records:[{id:"night",name:"Работа",startedAt:Date.parse("2026-12-08T23:30"),
+        endedAt:Date.parse("2026-12-09T01:00")}],categories:new Map(),categoryFor:()=>"",report:{} };
+      const span = M.range({period:"recent",recent:2,anchor:"2026-12-09"});
+      const run = metric => M.series({metric},data,span,cutoff);
+      return [M.range({period:"day",utc:true},now).first,run("minutes").daily.map(row=>row.value),
+        run("duration").value,M.timeOnly({metric:"formula",formula:"minutes - plannedTime"})];
+    });
+    eq(edge,["2026-12-09",[30,30],null,false]);
+    await stats.locator('[data-screen="overview"]').click();
+    await stats.locator("#stats-total:text-is('1 ч 30 мин')").waitFor();
+  } finally { await box.close(); }
+});
+
 await test("Сегодня и Статистика: актуальный Хронос, сравнение дня, перетаскивание и отчёты", async () => {
   const box = await browser.newPage({ viewport: { width: 1366, height: 860 }, timezoneId: "Europe/Moscow" });
   box.setDefaultTimeout(10_000);

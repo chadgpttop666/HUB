@@ -37,22 +37,25 @@
       ["captured", "number"], ["moved", "number"], ["discarded", "number"], ["inboxDestination", "rank", "activity"],
       ["notesCreated", "number"], ["editedNotes", "bars"], ["built", "bars"], ["completed", "bars"],
       ["captured", "line", "day", null, "Новые мысли по дням"],
+      ["taskDelta","bars"], ["processedDay","number"],
     ] },
     "study-report": { title: "Учёба и дневник", cards: [
       ["diaryDays", "number"], ["graded", "number"], ["remembered", "number"], ["reviewSessions", "number"],
-      ["answers", "bars"], ["study", "line"], ["studyDiary", "bars"], ["studyAverage", "bars", "weekday", "avg", "Среднее время учёбы по дням недели"],
+      ["answers", "bars"], ["study", "line"], ["studyDiary", "bars"], ["studyAverage", "bars", "weekday", "avg", "Учёба по дням недели · среднее за дни с данными"],
       ["diaryMinutes", "rank", "activity", null, "На что ушло время учёбы"], ["diaryMarks", "table", "activity"],
       ["remembered", "line", "day", null, "Как менялась доля «Помню»"], ["studyDiary", "calendar", "day", null, "Регулярность учёбы"],
+      ["diaryCoverage","number"], ["goalRate","bars","seven",null,"Цели за 4 недели · по 7 дней"],
     ] },
   };
   const reportCards = id => (reportPanels[id]?.cards || []).map(([metric, chart, group = "day", op, title], order) => ({
     id: `report-${order}`, metric, chart, group, title: title || M.measures[metric].title,
+    ...(group === "seven" ? {period:"recent",recent:28} : {}),
     size: chart === "number" ? "small" : "wide", ...(op ? { op } : {}),
     // Keep saved card IDs stable when rearranging the built-in reports.
     order: ({
       "time-report":[0,1,2,3,4,9,8,5,6,7],
-      "inbox-report":[0,1,2,5,3,6,7,8,4],
-      "study-report":[0,1,2,3,5,9,6,7,10,11,4,8],
+      "inbox-report":[0,1,2,5,3,6,7,8,4,9,10],
+      "study-report":[0,1,2,3,5,9,6,7,10,11,4,8,12,13],
     })[id][order],
   }));
   const legacyDefaults = [defaults[0], defaults[2],
@@ -144,12 +147,12 @@
     return `<div class="stats-overflow" tabindex="0" role="region" aria-label="Значения графика"><table class="stats-table">
       <thead><tr><th scope="col">Группа</th><th scope="col"><button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" data-sort-card="${esc(card.id)}">Значение</button></th></tr></thead>
       <tbody>${rows.slice(0, 366).map(row => `<tr><th scope="row">${esc(row.label)}</th><td>${
-        result.source ? `<button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" data-dashboard-source="${esc(result.source)}" data-date="${esc(row.date || span.first)}">${esc(M.format(row.value, result.unit))}</button>`
-          : esc(M.format(row.value, result.unit))}</td></tr>`).join("")}</tbody></table></div>`;
+        result.source ? `<button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" data-dashboard-source="${esc(result.source)}" data-date="${esc(row.date || span.first)}">${esc(M.format(row.value, row.unit || result.unit))}</button>`
+          : esc(M.format(row.value, row.unit || result.unit))}</td></tr>`).join("")}</tbody></table></div>`;
   }
 
   async function dataFor(span) {
-    const id = span.first + "/" + span.after;
+    const id = span.first + "/" + span.after + "/" + Math.floor(Date.now()/60000);
     if (!reports.has(id)) {
       if (reports.size >= 24) reports.delete(reports.keys().next().value);
       reports.set(id, hub.stats.report(span.first, span.after).catch(error => { reports.delete(id); throw error; }));
@@ -175,28 +178,38 @@
     return { report, records, categories, categoryColors, priorityCategories, categoryFor: name => categoryFor(activityName(name)) };
   }
 
-  async function runCard(card, config = panel()) {
-    const ownPeriod = card.period !== "inherit";
-    const settings = ownPeriod ? { ...config, ...card, anchor: undefined } : config;
-    const now = new Date();
-    const span = M.range(settings, now);
+  async function runCard(card, config = panel(), now = new Date()) {
+    const settings = { ...config, ...(card.period !== "inherit" ? { ...card, anchor: undefined } : {}), utc: card.utc };
+    if (card.group === "seven" && card.period === "recent" && settings.compare && settings.compare !== "off") {
+      settings.anchor = M.shift(M.localDate(now), -1);
+    }
+    const selected = M.range(settings, now);
+    let span = selected;
+    let against = null, reference = null, cutoff = "", compareError = "", completeOnly = false;
+    const compare = settings.compare && settings.compare !== "off";
+    const aligned = span.partial && M.timeOnly(card);
+    if (compare && span.partial && !aligned) {
+      if (span.first === span.through) compareError = "Сравнение появится после завершения дня.";
+      else {
+        span = { ...span, partial: false, after: span.through, through: M.shift(span.through, -1) };
+        completeOnly = true;
+      }
+    }
     const data = await dataFor(span), result = M.series(card, data, span, +now);
     if (card.metric === "minutes" && card.group !== "activity") result.categoryColors = data.categoryColors;
-    let against = null;
-    let reference = null;
-    let cutoff = "";
-    let compareError = "";
-    if (settings.compare && settings.compare !== "off") {
+    if (compare && !compareError) {
       try {
-        reference = M.comparison(settings, span, now);
-        const clock = new Date(`${reference.through}T00:00`);
-        clock.setHours(now.getHours(), now.getMinutes(), now.getSeconds());
-        const aligned = span.partial && M.measures[card.metric]?.source === "chronos" && !card.utc;
-        if (aligned) cutoff = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" }).format(now);
-        against = M.series(card, await dataFor(reference), reference, aligned ? +clock : +now);
+        reference = M.comparison(settings, selected, now);
+        // Drop the corresponding day too, keeping the same weekdays for weekly comparisons.
+        if (completeOnly) reference = { ...reference, after: reference.through, through: M.shift(reference.through, -1) };
+        const until = aligned ? M.cutoff(reference.through, now, card.utc) : +now;
+        if (aligned) cutoff = new Intl.DateTimeFormat("ru", { hour:"2-digit", minute:"2-digit",
+          timeZone: card.utc ? "UTC" : undefined }).format(now) + (card.utc ? " UTC" : "");
+        against = M.series(card, await dataFor(reference), reference, until);
       } catch (error) { compareError = error.message || String(error); }
     }
-    return { card, result, span, against, reference, cutoff, compareError };
+    return { card, result, span, against, reference, cutoff, compareError, completeOnly,
+      unsetPriority:card.metric === "priorityMinutes" && !data.priorityCategories.size };
   }
 
   function spark(result){
@@ -237,16 +250,22 @@
   function chartResult(box, entry, compact = false) {
     releaseCharts(box.closest("dialog") ? dialogCharts : dashboardCharts, box);
     const { card, result, span, against, reference, cutoff, compareError } = entry;
+    if (entry.unsetPriority) {
+      box.innerHTML = '<p class="hub-muted">Выберите приоритетные категории в «Категориях».</p>';
+      return;
+    }
     const graphic = !["number", "table"].includes(card.chart);
     const delta = Number.isFinite(result.value) && Number.isFinite(against?.value) ? result.value - against.value : null;
     const change = delta == null ? "—" : (delta > 0 ? "+" : delta < 0 ? "−" : "") +
       (result.unit === "percent" ? `${M.format(Math.abs(delta), "number")} п. п.` : M.format(Math.abs(delta), result.unit));
     const comparison = against ? `<dl class="dashboard-comparison">
-      <div><dt><i class="swatch" style="--swatch:${esc(card.color ? `var(${card.color})` : "var(--accent)")}"></i>Выбранный период</dt><dd>${esc(M.format(result.value, result.unit))}</dd><small>${esc(spanDates(span))}${span.partial && !cutoff ? " · сегодня ещё идёт" : ""}</small></div>
+      <div><dt><i class="swatch" style="--swatch:${esc(card.color ? `var(${card.color})` : "var(--accent)")}"></i>${entry.completeOnly ? "Завершённые дни" : "Выбранный период"}</dt><dd>${esc(M.format(result.value, result.unit))}</dd><small>${esc(spanDates(span))}${span.partial && !cutoff ? " · сегодня ещё идёт" : ""}</small></div>
       <div><dt><i class="swatch" style="--swatch:var(--success)"></i>Период сравнения</dt><dd>${esc(M.format(against.value, result.unit))}</dd><small>${esc(spanDates(reference))}</small></div>
       <div><dt>Изменение</dt><dd>${esc(change)}</dd>${cutoff ? `<small>Последний день до ${esc(cutoff)} в обоих периодах</small>` : ""}</div></dl>`
       : compareError ? `<p class="hub-hint">${esc(compareError)}</p>` : "";
-    const caption = result.denominator ? `<p class="hub-muted">${M.format(result.numerator, "number")} из ${M.format(result.denominator, "number")}</p>`
+    const caption = card.group === "seven" ? `<p class="hub-muted">${esc(spanDates(span))} · по 7 дней</p>`
+      : card.metric === "studyAverage" ? `<p class="hub-muted">Дней с данными · ${result.rows.length} из ${result.daily.length}</p>`
+      : result.denominator ? `<p class="hub-muted">${M.format(result.numerator, "number")} из ${M.format(result.denominator, "number")}</p>`
       : card.metric === "bookGenres" ? '<p class="hub-muted">Книга может относиться к нескольким жанрам.</p>'
       : card.chart === "ring" && ["category", "activity"].includes(card.group)
         ? `<p class="hub-muted">Доли от суммы после фильтра · ${esc(M.format(result.value, result.unit))}</p>` : "";
@@ -368,18 +387,18 @@
       if (ownRequest !== request || !shown) return;
       drawn = new Map();
       releaseCharts(dashboardCharts, root);
+      const now = new Date();
       let config = { ...panel(), anchor: anchors.get(panelId) }, range;
-      try { range = M.range(config); }
+      try { range = M.range(config, now); }
       catch {
         showAlert("Проверьте даты в параметрах панели");
         config = { ...config, period: "recent" };
-        range = M.range(config);
+        range = M.range(config, now);
       }
       root.dataset.panel = panelId;
       root.toggleAttribute("data-editing",editing);
       root.innerHTML = markup(config, range);
       if (root.querySelector("[data-analysis]")) {
-        const now = new Date();
         const data = await dataFor(range);
         let reference, previous, until = +now, issue;
         try {
@@ -387,18 +406,18 @@
           if (reference) {
             previous = await dataFor(reference);
             if (range.partial) {
-              const end = new Date(reference.through+"T00:00");
-              until = end.setHours(now.getHours(),now.getMinutes(),now.getSeconds(),now.getMilliseconds());
+              until = M.cutoff(reference.through, now);
             }
           }
         } catch (e) { issue = e.message; }
         if (ownRequest !== request || !shown) return;
-        analysis.draw(data,previous,+now,until,range,reference,issue);
+        analysis.draw(data,previous,+now,until,range,reference,issue,cards,drawn);
       }
       if (!cards.length) await dataFor(range);
       await Promise.all(cards.map(async card => {
         try {
-          const entry = await runCard(card, config);
+          if (analysisCards.some(a=>a.analysis===card.analysis)) return;
+          const entry = await runCard(card, config, now);
           if (ownRequest !== request || !shown) return;
           drawn.set(card.id, entry);
           if(panelId==="main"&&card.id==="time"&&!entry.result.value){
@@ -406,7 +425,7 @@
             guide.hidden=false;
             guide.innerHTML="За выбранные дни нет времени в Хроносе. Запишите занятие или посмотрите, как выглядят графики. "+button("demo","Посмотреть пример","hub-btn--sm");
           }
-          if (!analysisCards.some(a=>a.analysis===card.analysis)) chartResult(root.querySelector(`[data-chart="${card.id}"]`), entry, true);
+          chartResult(root.querySelector(`[data-chart="${card.id}"]`), entry, true);
         } catch (error) {
           if (ownRequest === request) root.querySelector(`[data-chart="${card.id}"]`).textContent = error.message || error;
         }
@@ -543,7 +562,7 @@
     const chartOptions = Object.fromEntries(Object.entries(M.charts).filter(([id]) =>
       !["heat", "histogram", "box", "stacked", "percent", "ring", "rank"].includes(id)
       || time && ["ring", "rank", "heat", "stacked", "percent"].includes(id) || chronos && ["histogram", "box"].includes(id)));
-    const timeCharts = { day: "По дням", week: "По неделям", month: "По месяцам", weekday: "По дням недели" };
+    const timeCharts = { day: "По дням", week: "По неделям", seven: "По 7 дней", month: "По месяцам", weekday: "По дням недели" };
     const labels = chronos && !["activeDays", "activeAverage"].includes(card.metric) ? { category: "По категориям", activity: "По занятиям" }
       : ["inboxDestination", "diaryMinutes", "diaryMarks"].includes(card.metric) ? { activity: "По названию" } : {};
     const automatic = ["heat", "histogram", "box", "stacked", "percent", "calendar"].includes(card.chart);
@@ -633,7 +652,11 @@
       if (!available.chronos) { draft.category = ""; draft.activity = ""; draft.utc = false; }
       if (draft.chart === "ring" && !["category", "activity", "genre"].includes(draft.group)) draft.group = "category";
       if (draft.trend !== "off" && (draft.group !== "day" || !["line", "bars"].includes(draft.chart))) draft.trend = "off";
-      if (available.formula) M.parseFormula(draft.formula);
+      if (draft.trend === "cumulative" && !["sum","count"].includes(draft.op)) throw Error("Накопление доступно для суммы, количества и доли.");
+      if (available.formula) {
+        M.parseFormula(draft.formula);
+        if (draft.trend !== "off") throw Error("Для формулы отключите дополнительную серию.");
+      }
       return draft;
     };
     function configureGroup(metric, chart, from) {

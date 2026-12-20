@@ -25,27 +25,93 @@ window.HubAnalysis = (() => {
     return groups;
   };
   function bind(root, esc) {
-    let by = "category", priority = false, focus, opener;
-    function draw(data, ref, now, until, span, prev, error) {
+    let by = "category", priority = false, share = false, focus, opener;
+    function draw(data, ref, now, until, span, prev, error, cards, drawn) {
       const blocks = root.querySelectorAll("[data-analysis]");
       if (!blocks.length) return;
-      if (priority && !data.priorityCategories.size) priority = false;
-      const all = M.series({ metric:"minutes" },data,span,now).rows;
-      const before = ref ? M.series({metric:"minutes"},ref,prev,until).rows : [];
+      if (priority && (!data.priorityCategories.size || !root.querySelector('[data-analysis="days"]'))) priority = false;
+      const tracked = M.series({ metric:"minutes" },data,span,now);
+      const all = tracked.rows;
+      const priorSeries = ref ? M.series({metric:"minutes"},ref,prev,until) : null;
+      const before = priorSeries?.rows || [];
+      const cached = new Map();
       const dates = M.dates(span);
       const colors = M.activityColors([...all,...before]);
       const color = r => by==="activity" ? colors[r.activity] : data.categoryColors[r.category] || "var(--text-muted)";
       const dot = r => `<i class="swatch" style="--swatch:${esc(color(r))}"></i>`;
       const control = (key, name, on) => `<button type="button" data-filter="${key}" aria-pressed="${on}">${name}</button>`;
       const comparison = prev && ref ? `${date(prev.first)} – ${date(prev.through)}${span.partial ? " до "+stamp(until) : ""}` : "";
+      const rate = M.series({metric:"processedDay"},data,span,now);
       function render() {
         const keep = row => !priority || data.priorityCategories.has(data.categoryFor(row.activity));
         const rows = all.filter(keep), past = before.filter(keep);
         const total = sum(rows), days = group(rows,"date"), groups = group(rows,by), earlier = group(past,by);
+        const previous = sum(past);
+        const ratio = (value, base) => base ? 100 * value / base : null;
+        const percent = value => value == null ? "—" : M.format(value,"percent");
+        const delta = (a,b) => a == null || b == null ? null : a-b;
+        const signedNumber = n => n == null ? "—" : (n>0?"+":"") + M.format(n,"number");
         const ranked = [...new Set([...groups.keys(),...earlier.keys()])].map(key => {
           const values = groups.get(key) || [], old = earlier.get(key) || [];
-          return {key, values, sample:values[0] || old[0], value:sum(values), old:sum(old)};
-        }).sort((a,b)=>b.value-a.value || b.old-a.old);
+          const value = sum(values), prior = sum(old);
+          return {key, values, sample:values[0] || old[0], value, old:prior,
+            current:share ? ratio(value,total) : value, prior:share ? ratio(prior,previous) : prior};
+        }).sort((a,b)=> (ref ? Math.abs(delta(b.current,b.prior))-Math.abs(delta(a.current,a.prior)) : 0)
+          || b.value-a.value || b.old-a.old);
+        const diff = total - previous;
+        const leaders = ranked.filter(r=> (r.value-r.old)*diff>0).sort((a,b)=>Math.abs(b.value-b.old)-Math.abs(a.value-a.old)).slice(0,2);
+        const contribution = leaders.reduce((v,r)=>v+r.value-r.old,0);
+        const movement = data.report.inbox || {};
+        const flow = [["added","Добавлено"],["moved","Перенесено"],["trashed","В мусор"]]
+          .map(([key,label])=>({label,value:(movement.days||[]).reduce((a,b)=>a+b[key],0)}));
+        const metric = priority ? "priorityMinutes" : "minutes";
+        // Keep menu details and downloads in sync with the linked view.
+        for (const spec of cards.filter(c=>c.analysis)) {
+          const kind = spec.analysis;
+          const card = {...spec, metric, group:kind==="groups"?by:"day"};
+          if (kind==="inbox") {
+            const points = [...flow,
+              {label:"Разобрано за 24 часа", value:rate.value, unit:"percent", num:rate.numerator, den:rate.denominator},
+              {label:"В Корзине сейчас", value:movement.open},
+              {label:"Возраст старейшей записи", value:movement.oldestHours == null ? null : movement.oldestHours*60, unit:"time"}];
+            drawn.set(card.id,{card:{...spec,chart:"table",group:"summary"}, span, result:{points,unit:"count",value:null}});
+            continue;
+          }
+          function series(input,period,time,old) {
+            const key = metric + (old ? "-old" : "");
+            if (!cached.has(key)) cached.set(key, priority
+              ? M.series({metric,group:"day",chart:"bars"},input,period,time)
+              : old ? priorSeries : tracked);
+            const base = cached.get(key);
+            const result = {...base, points:base.daily};
+            if (kind==="rhythm") {
+              const full = base.daily.filter(row => !span.partial || row.date !== period.through);
+              const active = full.filter(row=>row.value>0);
+              const values = base.samples;
+              result.points = [
+                {label:"Дней с записями · полные дни", value:full.length ? active.length : null, unit:"count"},
+                {label:"Полных дней", value:full.length, unit:"count"},
+                {label:"Среднее за активный полный день", value:active.length ? sum(active)/active.length : null},
+                {label:"Медиана завершённых занятий", value:M.percentile(values,.5)},
+                {label:"Завершённых занятий", value:values.length, unit:"count"},
+              ];
+              if (span.partial) result.points.push({label:"Последний день",value:base.daily.at(-1)?.value??0});
+            }
+            if (kind==="groups") {
+              result.points=ranked.map(r=>({label:r.key, value:old?r.prior:r.current,
+                ...(share?{num:old?r.old:r.value, den:old?previous:total}:{})}));
+              if (share) {
+                result.unit="percent";
+                result.value=(old?previous:total)?100:null;
+              }
+            }
+            return result;
+          }
+          if (kind==="rhythm") Object.assign(card,{chart:"table",group:"summary"});
+          drawn.set(card.id,{card,span,result:series(data,span,now,false),reference:prev,
+            against:ref?series(ref,prev,until,true):null, cutoff:ref&&span.partial?stamp(until):"",
+            filter:priority?"Приоритет":"Всё"});
+        }
         const cats = [...groups].sort((a,b)=>sum(b[1])-sum(a[1]));
         const max = Math.max(0,...dates.map(d=>sum(days.get(d)||[])));
         const activity = row => !focus || (focus.kind==="day" ? row.date===focus.key : row[by]===focus.key);
@@ -54,7 +120,8 @@ window.HubAnalysis = (() => {
           const legend = cats.map(([name,items])=>`<span>${dot(items[0])}${esc(name)}</span>`).join("");
           return `<div class="an-summary"><strong>${hm(total)}</strong>
             <div class="hub-segmented">${control("all","Всё",!priority)}${control("priority","Приоритет",priority)}</div></div>
-            ${ref?`<p class="an-caption">${signed(total-sum(past))} к периоду ${comparison}</p>`:error?`<p>${esc(error)}</p>`:""}
+            ${ref?`<p class="an-caption">${signed(diff)}${previous ? " ("+signedNumber(ratio(diff,previous))+"%)" : ""} · ранее ${hm(previous)} · ${comparison}</p>`:error?`<p>${esc(error)}</p>`:""}
+            ${tracked.overlap&&!priority?`<p class="an-caption">Пересечения · ${hm(tracked.overlap/60000)}. Общее время учтено один раз.</p>`:""}
             ${priority&&!data.priorityCategories.size?'<p class="hub-muted">В «Категориях» отметьте нужные категории как приоритетные.</p>':""}
             ${!total?noTime:`<div class="an-legend">${legend}</div><div class="an-bars">${dates.map(d=>{
               const entries=days.get(d)||[], value=sum(entries);
@@ -70,23 +137,42 @@ window.HubAnalysis = (() => {
             }).join("")}</div>`}`;
         }
         function table() {
-          return `<div class="hub-segmented">${control("category","Категории",by==="category")}${control("activity","Дела",by==="activity")}</div>
-            ${!ranked.length?noTime:`<div class="an-row an-label"><span>За период</span><span>Доля</span><span>Время</span><span>${ref?"Разница":"Записей"}</span></div>
+          const value = n => share ? percent(n) : hm(n);
+          const fraction = Math.abs(contribution) <= Math.abs(diff) && diff ? " · "+Math.round(100*contribution/diff)+"% изменения" : "";
+          const change = r => {
+            const d=delta(r.current,r.prior);
+            return d==null?"—":share?signedNumber(d)+" п. п.":signed(d);
+          };
+          const scale = Math.max(1,...ranked.map(r=>ref?Math.abs(delta(r.current,r.prior)):r.value));
+          return `<div class="an-summary"><div class="hub-segmented">${control("category","Категории",by==="category")}${control("activity","Дела",by==="activity")}</div>
+            <div class="hub-segmented">${control("time","Время",!share)}${control("share","Доля",share)}</div></div>
+            ${ref&&leaders.length?`<p class="an-caption">Наибольший ${diff>0?"прирост":"спад"} · ${leaders.map(r=>esc(r.key)).join(" и ")} · ${signed(contribution)}${fraction}</p>`:""}
+            ${!ranked.length?noTime:`<div class="an-row an-label"><span>За период</span><span>${ref?"Было":"Записей"}</span><span>${ref?"Стало":"Итого"}</span><span>${ref?"Разница":share?"Время":"Доля"}</span></div>
             <div class="an-scroll">${ranked.map((r,i)=>`<button type="button" data-an-group="${i}" class="an-row" aria-pressed="${focus?.kind==="group"&&focus.key===r.key}">
-              <span>${dot(r.sample)}${esc(r.key)}<i class="an-share" style="background:${esc(color(r.sample))};width:${100*r.value/(ranked[0].value||1)}%"></i></span>
-              <span>${total?Math.round(r.value*100/total)+"%":"—"}</span><b>${hm(r.value)}</b><span>${ref?signed(r.value-r.old):r.values.length}</span></button>`).join("")}</div>`}`;
+              <span>${dot(r.sample)}${esc(r.key)}<i class="an-share" style="background:${esc(color(r.sample))};width:${100*(ref?Math.abs(delta(r.current,r.prior)):r.value)/scale}%"></i></span>
+              <span>${ref?value(r.prior):r.values.length}</span><b>${value(r.current)}</b><span>${ref?change(r):share?hm(r.value):percent(ratio(r.value,total))}</span></button>`).join("")}</div>`}`;
         }
         function rhythm() {
           if (!days.size) return noTime;
           const peak = dates.find(d=>sum(days.get(d)||[])===max);
-          return `<div class="an-inbox"><div>Дней с записями<strong>${days.size} из ${dates.length}</strong></div>
-            <div>В среднем за активный день<strong>${hm(total/days.size)}</strong></div></div>
-            <button type="button" class="an-drill" data-an-day="${peak}">Больше всего времени · ${date(peak)} · ${hm(sum(days.get(peak)))} →</button>`;
+          const full = dates.filter(d=>!span.partial||d!==span.through);
+          const active = full.filter(d=>days.has(d));
+          const average = active.length ? hm(active.reduce((sumTime,d)=>sumTime+sum(days.get(d)),0)/active.length) : "—";
+          const samples = (cached.get(metric)||tracked).samples;
+          const important = rows.filter(r=>data.priorityCategories.has(data.categoryFor(r.activity)));
+          return `<div class="an-inbox"><div>Дней с записями${span.partial?" · по вчерашний день":""}<strong>${full.length?active.length+" из "+full.length:"—"}</strong></div>
+            <div>В среднем за активный день${span.partial?" · без текущего":""}<strong>${average}</strong></div></div>
+            ${span.partial?`<p class="an-caption">Сегодня к ${stamp(now)} · ${hm(sum(days.get(span.through)||[]))}</p>`:""}
+            ${samples.length?`<p class="an-caption">Медиана завершённых занятий · ${hm(M.percentile(samples,.5))} · всего ${samples.length}</p>`:""}
+            ${!priority&&data.priorityCategories.size?`<p class="an-caption">Приоритет · ${hm(sum(important))} · ${percent(ratio(sum(important),total))}</p>`:""}
+            <button type="button" class="an-drill" data-an-day="${peak}">Больше всего времени · ${date(peak)} · ${hm(max)} →</button>`;
         }
         function inbox() {
-          const days=data.report.inbox?.days||[];
-          return `<div class="an-inbox">${[["added","Добавлено"],["moved","Перенесено"],["trashed","В мусор"]].map(([key,title])=>
-            `<div>${title}<strong>${days.reduce((a,b)=>a+b[key],0)}</strong></div>`).join("")}</div>`;
+          const age=movement.oldestHours;
+          return `<div class="an-inbox">${flow.map(({label,value})=>
+            `<div>${label}<strong>${value}</strong></div>`).join("")}</div>
+            <p class="an-caption">Разобрано за 24 часа · ${rate.denominator?percent(rate.value)+" · "+rate.numerator+" из "+rate.denominator:"нет данных"}</p>
+            <p class="an-caption">Сейчас в Корзине · ${movement.open??"—"}${age!=null?" · старейшая запись "+(age===0?"менее часа":age+" ч"):""}</p>`;
         }
         for (const block of blocks) {
           const box = block.querySelector("[data-chart]");
@@ -99,6 +185,7 @@ window.HubAnalysis = (() => {
             opener=btn;
             if (a.filter) {
               if (["category","activity"].includes(a.filter)) by=a.filter;
+              else if (["time","share"].includes(a.filter)) share=a.filter==="share";
               else priority=a.filter==="priority";
               focus=null;
               render();

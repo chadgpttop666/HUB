@@ -73,9 +73,7 @@ function makeDays({ start, after }, plans, reviews) {
   for (const review of reviews) days.get(review.date).answers = review.answers;
   const now = Date.now(), categoryFor = activityCategories(records, categories, key => hub.data.peek(key)), activities = new Map();
   visibleRecords = [];
-  for (const record of records) {
-    const from = Math.max(record.startedAt, +start);
-    const to = Math.min(record.endedAt ?? now, now, +after);
+  for (const { record, start: from, end: to } of window.HubStatisticsModel.intervals(records, +start, +after, now)) {
     if (from >= to) continue;
     const name = activityName(record.name), category = categoryFor(name);
     visibleRecords.push({ ...record, from, to, category });
@@ -266,6 +264,7 @@ function renderDiary(days, diary, columns) {
   }).join("");
   const weekdays = new Map();
   for (const day of history) {
+    if (!day.cells.some((cell, i) => columns[i].type === "blocks" && cell.text !== "—")) continue;
     const weekday = (new Date(day.start).getDay() + 6) % 7;
     if (!weekdays.has(weekday)) weekdays.set(weekday, { name: weekdayName.format(day.start), ms: 0, days: 0 });
     const entry = weekdays.get(weekday);
@@ -278,7 +277,7 @@ function renderDiary(days, diary, columns) {
   $("study-chart").innerHTML = history.some(day => day.study) ? `<div class="stats-charts">
     <div><h3 class="hub-section-title">Учёба ${period === "month" ? "по неделям" : "по дням"}</h3>
       ${barChart(history, [["Учёба", "actual", "study"]], duration, timeStep)}</div>
-    ${history.length > 1 ? `<div><h3 class="hub-section-title">Среднее время учёбы по дням недели</h3>
+    ${history.length > 1 ? `<div><h3 class="hub-section-title">Учёба по дням недели · среднее за дни с данными</h3>
       ${barList(averages, Math.max(...averages.map(day => day.value)))}</div>` : ""}</div>` : "";
   renderDiaryTable([...history].reverse().concat(olderHistory), columns);
 }
@@ -359,8 +358,10 @@ function renderTrend(days,total){
     through.setHours(now.getHours(),now.getMinutes(),now.getSeconds(),now.getMilliseconds());
     stop=Math.min(stop,+through);
   }
-  const baseline=records.reduce((sum,row)=>sum+Math.max(0,
-    Math.min(stop,row.endedAt??+now,+now)-Math.max(+previous,row.startedAt)),0);
+  let baseline = 0;
+  for (const part of window.HubStatisticsModel.intervals(records, +previous, stop, +now)) {
+    baseline += part.end - part.start;
+  }
   const title=$("trend-title"), note=$("trend-note"), chart=$("trend-days");
   const periodName={day:"вчера",week:"неделей ранее",month:"30 днями ранее"}[period];
   const difference=Math.floor(total/minute)-Math.floor(baseline/minute);
@@ -391,7 +392,7 @@ function renderTrend(days,total){
     const bar=document.createElement("i");
     bar.style.setProperty("--level",100*d.actual/peak+"%");
     if(d.actual===peak)button.dataset.peak="";
-    button.append(bar,days.length===7?["Пн","Вт","Ср","Чт","Пт","Сб","Вс"][i]:(i===0||(i+1)%5===0?String(i+1):""));
+    button.append(bar,days.length===7?["Пн","Вт","Ср","Чт","Пт","Сб","Вс"][(new Date(d.start).getDay()+6)%7]:(i===0||(i+1)%5===0?String(i+1):""));
     chart.append(button);
   }
 }
@@ -562,7 +563,7 @@ hub.apps.onOpen(action => {
 const csvFields = {
   source: "Источник", date: "Дата", title: "Название", note: "Заметка", category: "Категория", start: "Начало",
   end: "Конец", minutes: "Минуты", answers: "Ответы", graded: "Оценено", remembered: "Помню", sessions: "Сессии", value: "Отметка",
-  added: "Добавлено", moved: "Перенесено", trashed: "В мусор", destination: "Назначение", count: "Количество", recordedIn: "Где записано",
+  eligible: "Прошло 24 часа", quick: "Разобрано за 24 часа", added: "Добавлено", moved: "Перенесено", trashed: "В мусор", destination: "Назначение", count: "Количество", recordedIn: "Где записано",
 };
 function csvCell(value) {
   if (value === undefined || value === null) return "";

@@ -37,7 +37,24 @@
     };
   }
 
+  // Allocate overlaps before filtering. Keep the original bounds for session
+  // counts and lengths, including sessions hidden entirely by another one.
+  function* intervals(records, begin, finish, now = Date.now()) {
+    let covered = begin;
+    const sorted = records.filter(r => r.startedAt < finish && (r.endedAt ?? now) > begin)
+      .sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
+    for (const record of sorted) {
+      const from = Math.max(begin, record.startedAt);
+      const end = Math.min(finish, record.endedAt ?? now, now);
+      if (end <= from) continue;
+      const start = Math.min(end, Math.max(from, covered));
+      covered = Math.max(covered, end);
+      yield { record, start, end, overlap: start - from };
+    }
+  }
+
   function duration(ms) {
+    if (ms < 0) return "−" + duration(-ms);
     const minutes = Math.floor(ms / minute);
     if (minutes < 1) return ms > 0 ? "< 1 мин" : "0 мин";
     const hours = Math.floor(minutes / 60);
@@ -63,5 +80,5 @@
     });
   }
 
-  window.HubStatisticsModel = Object.freeze({ activityName, activityKey, activityCategories, namedAssignments, legacyAssignments, unassigned, duration, diaryDays });
+  window.HubStatisticsModel = Object.freeze({ intervals, activityName, activityKey, activityCategories, namedAssignments, legacyAssignments, unassigned, duration, diaryDays });
 })();

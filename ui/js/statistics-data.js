@@ -48,7 +48,8 @@ export async function chronosTodayCard(builtIn, now = Date.now()) {
   const { duration } = window.HubStatisticsModel;
   const current = rows.find(row => row.endedAt === null);
   const date = localDate(new Date(now)), start = +new Date(`${date}T00:00`), end = +new Date(`${shiftDay(date, 1)}T00:00`);
-  const tracked = rows.reduce((ms, row) => ms + Math.max(0, Math.min(row.endedAt ?? now, end) - Math.max(row.startedAt, start)), 0);
+  let tracked = 0;
+  for (const part of window.HubStatisticsModel.intervals(rows, start, end, now)) tracked += part.end - part.start;
   const earlier = current?.seriesId ? rows.filter(row => row.endedAt !== null && (row.id === current.seriesId || row.seriesId === current.seriesId))
     .reduce((ms, row) => ms + row.endedAt - row.startedAt, 0) : 0;
   return { main: current?.name || (tracked ? `Сегодня: ${duration(tracked)}` : "Таймер свободен"),
@@ -321,15 +322,15 @@ function buildDiary(dates, plan, statistics, records) {
   });
   const now = Date.now();
   let oldest = diarySince;
-  for (const record of records) {
+  for (const { record, start, end } of window.HubStatisticsModel.intervals(records, 0, now, now)) {
+    if (start >= end) continue;
     const category = categoryFor(activityName(record.name));
     if (!studyColumns.has(category) || record.startedAt >= now) continue;
     const date = localDate(new Date(record.startedAt));
     if (!oldest || date < oldest) oldest = date;
-    const end = Math.min(record.endedAt ?? now, now);
-    if (end <= days[0].start || record.startedAt >= days.at(-1).end) continue;
+    if (end <= days[0].start || start >= days.at(-1).end) continue;
     for (const day of days) {
-      const ms = Math.min(day.end, end) - Math.max(day.start, record.startedAt);
+      const ms = Math.min(day.end, end) - Math.max(day.start, start);
       if (ms > 0) day.tracked.set(category, (day.tracked.get(category) || 0) + ms);
     }
   }
@@ -341,8 +342,14 @@ function localDate(date) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-function inboxReport(dates, { items, trashItems, deliveries, inboxMetrics }, lists, knowledge) {
-  const days = new Map(dates.map(date => [date, { date, added: 0, moved: 0, trashed: 0 }]));
+function inboxReport(dates, state, lists, knowledge) {
+  const { items, trashItems, deliveries, inboxMetrics } = state;
+  const now = Date.now(), handled = new Map();
+  function mark(id, iso) {
+    const time = Date.parse(iso);
+    if (Number.isFinite(time) && time <= now) handled.set(id, Math.min(time, handled.get(id) ?? Infinity));
+  }
+  const days = new Map(dates.map(date => [date, { date, added: 0, moved: 0, trashed: 0, eligible: 0, quick: 0 }]));
   const dayFor = iso => {
     const date = new Date(Date.parse(iso));
     if (!Number.isFinite(+date)) return undefined;
@@ -362,10 +369,13 @@ function inboxReport(dates, { items, trashItems, deliveries, inboxMetrics }, lis
   for (const item of [...items, ...trashItems, ...deliveries.map(delivery => delivery.item)]) {
     if (!item?.id) continue;
     captures.set(item.id, item.created);
+    mark(item.id, item.trashedAt);
     if (item.trashedAt) trash.set(`${item.id}/${item.trashedAt}`, item.trashedAt);
   }
   for (const metric of inboxMetrics.values()) {
     if (typeof metric.itemId !== "string") continue;
+    mark(metric.itemId, metric.trashedAt);
+    mark(metric.itemId, metric.movedAt);
     if (metric.capturedAt) captures.set(metric.itemId, metric.capturedAt);
     if (metric.trashedAt) trash.set(`${metric.itemId}/${metric.trashedAt}`, metric.trashedAt);
     const day = dayFor(metric.movedAt);
@@ -379,15 +389,28 @@ function inboxReport(dates, { items, trashItems, deliveries, inboxMetrics }, lis
     destinationDays.get(dailyKey).count++;
     day.moved++;
   }
-  for (const capturedAt of captures.values()) {
+  for (const [id, capturedAt] of captures) {
     const day = dayFor(capturedAt);
-    if (day) day.added++;
+    if (!day) continue;
+    day.added++;
+    const created = Date.parse(capturedAt);
+    if (created + dayMs > now) continue;
+    day.eligible++;
+    const first = handled.get(id);
+    if (first >= created && first <= created + dayMs) day.quick++;
   }
   for (const trashedAt of trash.values()) {
     const day = dayFor(trashedAt);
     if (day) day.trashed++;
   }
-  return { days: [...days.values()], destinationDays: [...destinationDays.values()],
+  const open = state.openItems();
+  let oldest = now;
+  for (const item of open) {
+    const time = Date.parse(item.created);
+    if (Number.isFinite(time)) oldest = Math.min(oldest, time);
+  }
+  return { open: open.length, oldestHours: open.length ? Math.floor((now - oldest) / 3600000) : null,
+    days: [...days.values()], destinationDays: [...destinationDays.values()],
     destinations: [...destinations.values()].sort((a, b) => b.count - a.count || a.title.localeCompare(b.title, "ru")) };
 }
 

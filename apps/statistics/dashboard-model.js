@@ -25,6 +25,9 @@
     dailyDone: { source: "my-day", title: "Достигнутые цели", unit: "count" },
     reviewsDone: { source: "my-day", title: "Завершённые ревью", unit: "count" },
     built: { source: "lists", title: "Создано задач", unit: "count" },
+    taskDelta: { source: "lists", title: "Создано минус завершено", unit: "count" },
+    diaryCoverage: { source: "my-day", title: "Заполнение дневника", unit: "percent", ratio: true },
+    processedDay: { source: "inbox", title: "Разобрано за 24 часа", unit: "percent", ratio: true },
     completed: { source: "lists", title: "Завершено задач", unit: "count" },
     steps: { source: "lists", title: "Завершено шагов проектов", unit: "count" },
     lead: { source: "lists", title: "Дни до выполнения", unit: "days", default: "median" },
@@ -34,7 +37,7 @@
     remembered: { source: "review", title: "Доля ответов «Помню»", unit: "percent", ratio: true },
     study: { source: "review", title: "Время повторения", unit: "time" },
     studyDiary: { source: "my-day", title: "Время учебных блоков", unit: "time" },
-    studyAverage: { source: "my-day", title: "Среднее время учёбы", unit: "time", default: "avg" },
+    studyAverage: { source: "my-day", title: "Учёба за день с данными", unit: "time", default: "avg" },
     notes: { source: "knowledge", title: "Создано заметок", unit: "count" },
     notesCreated: { source: "knowledge", title: "Создано заметок в Хабе", unit: "count" },
     editedNotes: { source: "knowledge", title: "Последние изменения заметок", unit: "count" },
@@ -76,7 +79,7 @@
   }
 
   function range(settings, now = new Date()) {
-    const today = localDate(now);
+    const today = settings.utc ? now.toISOString().slice(0, 10) : localDate(now);
     const anchor = validDate(settings.anchor) && settings.anchor < today ? settings.anchor : today;
     let first = anchor, through = anchor;
     const lengths = { week:7, month:30, quarter:90, year:365 };
@@ -99,10 +102,23 @@
     if (settings.compare === "custom") {
       if (!validDate(settings.compareFrom)) throw Error("Выберите начало периода сравнения");
       const after = shift(settings.compareFrom, days);
-      if (after > localDate(now)) throw Error("Выберите период сравнения из завершённых дней");
+      if (after > (settings.utc ? now.toISOString().slice(0, 10) : localDate(now))) throw Error("Выберите период сравнения из завершённых дней");
       return { first: settings.compareFrom, after, through: shift(after, -1), partial: false };
     }
     return { first: shift(primary.first, -days), after: primary.first, through: shift(primary.first, -1), partial: false };
+  }
+
+  function timeOnly(card) {
+    const tracked = metric => measures[metric]?.source === "chronos";
+    if (card.metric !== "formula") return tracked(card.metric);
+    const check = node => node.metric ? tracked(node.metric) : !node.op || check(node.left) && check(node.right);
+    return check(parseFormula(card.formula));
+  }
+
+  function cutoff(day, now, utc = false) {
+    const clock = new Date(startOf(day, utc));
+    return utc ? clock.setUTCHours(now.getUTCHours(), now.getUTCMinutes(), now.getUTCSeconds(), now.getUTCMilliseconds())
+      : clock.setHours(now.getHours(), now.getMinutes(), now.getSeconds(), now.getMilliseconds());
   }
 
   function percentile(values, proportion) {
@@ -125,30 +141,27 @@
 
   function tracked(data, card, span, now) {
     const rows = [], clipped = [];
-    const select = data.records.filter(record => !card.activity || record.name === card.activity)
-      .filter(record => !card.category || data.categoryFor(record.name) === card.category)
-      .filter(record => card.metric !== "priorityMinutes" || !data.priorityCategories?.size || data.priorityCategories.has(data.categoryFor(record.name)))
-      .slice().sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
     const begin = startOf(span.first, card.utc), finish = startOf(span.after, card.utc);
     const byDate = card.utc ? ms => new Date(ms).toISOString().slice(0, 10) : ms => localDate(new Date(ms));
     const labels = record => ({ category: data.categories.get(data.categoryFor(record.name)) || "Без категории", activity: record.name });
     const samples = [];
-    let covered = begin;
-    for (const record of select) {
-      const from = Math.max(begin, record.startedAt), end = Math.min(finish, record.endedAt ?? now, now);
-      if (end <= from) continue;
+    let overlap = 0;
+    for (const part of window.HubStatisticsModel.intervals(data.records, begin, finish, now)) {
+      const { record, start, end } = part;
+      if (card.activity && record.name !== card.activity) continue;
+      if (card.category && data.categoryFor(record.name) !== card.category) continue;
+      if (card.metric === "priorityMinutes" && !data.priorityCategories?.has(data.categoryFor(record.name))) continue;
+      overlap += part.overlap;
       const group = labels(record);
       if (record.startedAt >= begin && record.startedAt < finish) {
         if (card.metric === "sessions") rows.push({ date: byDate(record.startedAt), value: 1, ...group });
-        if (Number.isFinite(record.endedAt)) {
+        if (Number.isFinite(record.endedAt) && record.endedAt <= Math.min(now, finish)) {
           const value = (record.endedAt - record.startedAt) / 60000;
           samples.push(value);
           if (card.metric === "duration") rows.push({ date: byDate(record.startedAt), value, ...group });
         }
       }
-      const start = Math.max(from, covered);
       if (end <= start) continue;
-      covered = end;
       clipped.push({ start, end });
       if (!["minutes", "priorityMinutes", "activeDays", "activeAverage"].includes(card.metric)) continue;
       for (let cursor = start; cursor < end;) {
@@ -158,7 +171,7 @@
         cursor = cut;
       }
     }
-    return { rows, clipped, samples };
+    return { rows, clipped, samples, overlap };
   }
 
   function reported(data, metric) {
@@ -178,6 +191,9 @@
       case "dailyDone": return flat("goals", row => row.total || row.skipped ? row.done : null);
       case "reviewsDone": return flat("goals", row => row.closed ? 1 : row.total ? 0 : null);
       case "built": return flat("tasks", row => report.available?.lists ? row.created : null);
+      case "taskDelta": return flat("tasks", row => report.available?.lists ? row.created - row.completed : null);
+      case "diaryCoverage": return ratios("studyDays", row => [Number(row.filled), 1]);
+      case "processedDay": return ratios("inboxDays", row => [row.quick, row.eligible]);
       case "completed": return flat("tasks", row => report.available?.lists ? row.completed : null);
       case "steps": return flat("tasks", row => report.available?.lists ? row.steps : null);
       case "lead": return (report.tasks || []).flatMap(row => row.leadTimes.map(value => ({ date: row.date, value })));
@@ -187,7 +203,7 @@
       case "remembered": return ratios("reviews", row => [row.remembered, row.graded]);
       case "study": return flat("reviews", row => row.seconds ? row.seconds / 60 : null);
       case "studyDiary": return flat("studyDays", row => row.minutes);
-      case "studyAverage": return flat("studyDays", row => row.minutes ?? 0);
+      case "studyAverage": return flat("studyDays", row => row.minutes);
       case "notes": return flat("creations", row => report.available?.knowledge ? row.knowledgeNotes : null);
       case "notesCreated": return flat("creations", row => report.available?.knowledge || report.available?.lists ? row.knowledgeNotes + row.listNotes : null);
       case "editedNotes": return flat("creations", row => report.available?.knowledge ? row.knowledgeEdited : null);
@@ -217,7 +233,7 @@
     if (card.metric === "formula") return evaluateFormula(card, data, span, now);
     const metric = measures[card.metric];
     if (!metric) return { points: [], rows: [], daily: [], samples: [], clipped: [], value: null, unit: "number" };
-    const { rows, clipped, samples } = metric.source === "chronos" ? tracked(data, card, span, now)
+    const { rows, clipped, samples, overlap = 0 } = metric.source === "chronos" ? tracked(data, card, span, now)
       : { rows: reported(data, card.metric), clipped: [], samples: [] };
     let filtered = rows.filter(row => row.date >= span.first && row.date < span.after);
     if (["activeDays", "activeAverage"].includes(card.metric)) {
@@ -235,9 +251,18 @@
     const group = row => {
       if (["category", "activity", "genre"].includes(card.group)) return row[card.group] || "—";
       if (card.group === "month") return row.date.slice(0, 7);
+      if (card.group === "seven") return shift(span.first, 7 * Math.floor(daysBetween(span.first, row.date) / 7));
       if (card.group === "week") return shift(row.date, -((noon(row.date).getDay() + 6) % 7));
       if (card.group === "weekday") return String((noon(row.date).getDay() + 6) % 7);
       return row.date;
+    };
+    const point = (label, items, date = items[0]?.date) => {
+      const result = { label, date, value: reduce(items) };
+      if (metric.ratio) {
+        result.num = items.reduce((sum, item) => sum + item.num, 0);
+        result.den = items.reduce((sum, item) => sum + item.den, 0);
+      }
+      return result;
     };
     const batches = new Map();
     for (const row of filtered) {
@@ -246,8 +271,14 @@
       batches.get(label).push(row);
     }
     const labels = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
-    let points = [...batches].map(([label, items]) => ({ label, date: items[0].date, value: reduce(items) }))
+    let points = [...batches].map(([label, items]) => point(label, items))
       .sort((a, b) => a.label.localeCompare(b.label, "ru"));
+    if (card.group === "seven") {
+      points = dates(span).filter((_,i)=>i%7===0).map(date => {
+        const last = shift(date,6);
+        return point(date + " — " + (last > span.through ? span.through : last), batches.get(date)||[], date);
+      });
+    }
     if (card.group === "weekday") points = points.map(row => ({ ...row, label: labels[Number(row.label)] }));
     if (card.chart === "rank") points = points.sort((a, b) => b.value - a.value);
     const byDay = new Map();
@@ -255,16 +286,28 @@
       if (!byDay.has(row.date)) byDay.set(row.date, []);
       byDay.get(row.date).push(row);
     }
-    const daily = dates(span).map(date => ({ date, label: date, value: reduce(byDay.get(date) || []) }));
+    const daily = dates(span).map(date => point(date, byDay.get(date) || [], date));
     if (card.group === "day" && ["line", "bars", "calendar"].includes(card.chart)) points = daily;
     if (card.trend === "cumulative") {
-      let sum = 0;
-      points = points.map(item => item.value === null ? item : { ...item, value: sum += item.value });
+      let sum = 0, num = 0, den = 0;
+      if (metric.ratio) {
+        points = points.map(item => {
+          num += item.num;
+          den += item.den;
+          return { ...item, num, den, value: den ? (metric.ratioScale ?? 100) * num / den : null };
+        });
+      } else if ((card.op || metric.default || "sum") === "sum" || numbered) {
+        points = points.map(item => item.value === null ? item : { ...item, value: sum += item.value });
+      }
     } else if (card.trend === "avg7" || card.trend === "avg30") {
       const width = card.trend === "avg7" ? 7 : 30;
-      points = points.map((item, index) => ({ ...item, trend: aggregate(points.slice(Math.max(0, index - width + 1), index + 1).map(row => row.value), "avg") }));
+      points = points.map((item, index) => {
+        const window = points.slice(Math.max(0, index - width + 1), index + 1);
+        const trend = metric.ratio ? reduce(window) : aggregate(window.map(row => row.value), "avg");
+        return { ...item, trend, observations: window.filter(row => row.value != null).length };
+      });
     }
-    return { value: reduce(filtered), points, rows: filtered, daily, clipped, samples, unit, source: metric.source === "external" ? null : metric.source,
+    return { value: reduce(filtered), points, rows: filtered, daily, clipped, samples, overlap, unit, source: metric.source === "external" ? null : metric.source,
       numerator: metric.ratio ? filtered.reduce((sum, row) => sum + row.num, 0) : null,
       denominator: metric.ratio ? filtered.reduce((sum, row) => sum + row.den, 0) : null };
   }
@@ -330,6 +373,6 @@
     return new Intl.NumberFormat("ru", { maximumFractionDigits: 2 }).format(value) + (units[unit] ? ` ${units[unit]}` : "");
   }
 
-  window.HubDashboardModel = Object.freeze({ activityColors, range, comparison, dates, shift, validDate, localDate, startOf, units, operations,
+  window.HubDashboardModel = Object.freeze({ cutoff, timeOnly, activityColors, range, comparison, dates, shift, validDate, localDate, startOf, units, operations,
     measures, sourceNames, registerMetrics, charts, series, aggregate, percentile, parseFormula, format });
 })();
