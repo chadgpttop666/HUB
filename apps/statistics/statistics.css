@@ -329,3 +329,52 @@ body { padding: clamp(var(--space-3), 2vw, var(--space-6)); }
 .an-detail .an-line {padding:8px 0}
 .dashboard-card[data-analysis] .dashboard-chart {display:block}
 .dashboard-card[data-analysis] .dashboard-chart > .an-meter {margin-block:8px}
+
+/* Сравнение двух показателей и переход от периода к дню. */
+.pair { display:grid; grid-template-columns:minmax(0,2fr) minmax(16rem,1fr); gap:var(--space-4); margin-bottom:var(--space-3); }
+.pair-main { min-width:0; display:grid; gap:var(--space-3); align-content:center; }
+.pair-chart { display:flex; overflow:auto; gap:var(--space-1); }
+.pair-chart button { flex:1 0 auto; display:grid; justify-items:stretch; gap:var(--space-1); border:none; font:inherit; color:var(--text-muted); padding:var(--space-1); background:none; cursor:pointer; border-radius:var(--radius-md); }
+.pair-chart button > span { display:flex; align-items:end; justify-content:center; gap:2px; height:7rem; border-bottom:1px solid var(--line-soft); background:repeating-linear-gradient(to top,var(--line-soft) 0 1px,transparent 1px 25%); }
+.pair-chart i { width:min(42%,2rem); border-radius:var(--radius-sm) var(--radius-sm) 0 0; }
+.pair-chart button:hover, :is(.pair,.card-filter) [aria-pressed=true] { background:var(--accent-soft); color:var(--text); box-shadow:inset 0 -2px var(--accent); }
+.pair-chart button:focus-visible { outline-offset:-2px; }
+.pair-chart button small { font-size:var(--text-t-caption); white-space:nowrap; }
+.pair aside { background:var(--surface-sunken); padding:var(--space-3); border-radius:var(--radius-md); font-size:var(--font-size-sm); overflow-wrap:anywhere; }
+.pair aside p,.pair-compare,.pair-caption { color:var(--text-muted); margin:0; }
+.pair-compare,.pair aside button { margin-top:var(--space-2); }
+.pair-values { display:flex; gap:var(--space-4); margin-block:var(--space-2); font-variant-numeric:tabular-nums; }
+.pair-values b { display:block; font-size:var(--text-t-heading); }
+.pair-values div::before { content:""; display:inline-block; width:.6rem; height:.6rem; margin-right:var(--space-1); border-radius:50%; }
+.pair-chart i:first-child,.pair-values div:first-child::before { background:var(--info,var(--accent)); }
+.pair-chart i:last-child,.pair-values div:last-child::before { background:var(--success); }
+.card-filter { margin-bottom:var(--space-3); }
+.an-bars small { position:relative; text-align:center; width:100%; }
+.an-key,.an-marker { display:inline-block; width:1rem; border-top:2px dashed var(--text); }
+.an-marker { position:absolute; width:90%; left:5%; pointer-events:none; box-shadow:0 1px var(--surface-strong); }
+.an-bars button b { position:relative; z-index:1; background:var(--surface-strong); border-radius:var(--radius-sm); }
+.ledger .stats-overflow { max-height:16rem; overflow:auto; }
+.ledger .stats-table { font-variant-numeric:tabular-nums; white-space:nowrap; margin:0; }
+.ledger thead { position:sticky; top:0; z-index:1; background:var(--surface-strong); }
+.ledger th:first-child { position:sticky; left:0; background:var(--surface-strong); }
+.ledger :is(th,td):not(:first-child) { text-align:end; }
+.ledger td { padding-inline-end:var(--space-3); }
+.ledger tbody tr:hover { background:var(--accent-soft); }
+@media(max-width:800px) {
+  .pair { grid-template-columns:minmax(0,1fr); gap:var(--space-2); }
+  .pair-chart button > span { height:5rem; }
+}
+.pair-plot { display:flex; position:relative; min-width:0; }
+.pair-chart { flex:1; }
+.pair-axis { display:flex; flex-direction:column; justify-content:space-between; height:7rem; margin:var(--space-1); font-size:var(--text-t-caption); color:var(--text-muted); white-space:nowrap; }
+.pair-empty { position:absolute; inset:0 0 var(--space-6); display:grid; place-content:center; pointer-events:none; color:var(--text-muted); background:var(--surface-strong); }
+.pair-chart .short-day { display:none; }
+.ledger { margin-bottom:var(--space-3); }
+.plan-fact .hub-segmented { flex-wrap:wrap; margin-bottom:var(--space-2); }
+@media(max-width:800px) {
+  .pair-axis { height:5rem; }
+  .pair-chart .short-day { display:inline; }
+  .pair-chart .long-day { display:none; }
+  .pair-chart button { padding-inline:2px; min-width:1.55rem; }
+  .pair-chart { gap:2px; }
+}

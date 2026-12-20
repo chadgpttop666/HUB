@@ -359,6 +359,10 @@
       ${editing ? `<div class="hub-btn-row">${button("panel-settings", "Параметры панели", "hub-btn--sm")}
       ${button("library","Библиотека карточек","hub-btn--sm")}${button("new-card", "Добавить карточку", "hub-btn--sm hub-btn--primary")}</div>` : ""}
     </div>
+    ${!editing && window.HubPanels.supports(panelId) ? `<section class="stats-panel pair" aria-label="Разбор периода"></section>
+    <div class="hub-btn-row card-filter" role="group" aria-label="Показать карточки">
+      ${[["all","Все карточки"],["number","Итоги"],["charts","Графики и таблицы"]].map(([key,title])=>
+        `<button type="button" class="hub-btn hub-btn--sm" data-card-filter="${key}" aria-pressed="${key==="all"}">${title}</button>`).join("")}</div>` : ""}
     <div class="dashboard-guide" hidden></div>
     <p class="hub-hint hub-hint--error" id="dashboard-message" role="status"${message ? "" : " hidden"}>${esc(message)}</p>
     <div class="dashboard-grid">${cards.map((card, index) => `<article class="stats-panel dashboard-card" ${analysisCards.some(a=>a.analysis===card.analysis)?`data-analysis="${card.analysis}"`:""} data-card="${card.id}" data-size="${esc(card.size)}" data-kind="${esc(card.chart)}">
@@ -398,7 +402,8 @@
       root.dataset.panel = panelId;
       root.toggleAttribute("data-editing",editing);
       root.innerHTML = markup(config, range);
-      if (root.querySelector("[data-analysis]")) {
+      const pair = root.querySelector(".pair");
+      if (pair || root.querySelector("[data-analysis]")) {
         const data = await dataFor(range);
         let reference, previous, until = +now, issue;
         try {
@@ -411,6 +416,7 @@
           }
         } catch (e) { issue = e.message; }
         if (ownRequest !== request || !shown) return;
+        if (pair) window.HubPanels.draw(pair,panelId,data,range,now,previous,reference,drawn);
         analysis.draw(data,previous,+now,until,range,reference,issue,cards,drawn);
       }
       if (!cards.length) await dataFor(range);
@@ -840,6 +846,15 @@
     if (period) {
       if (period === "custom") editPanel(panel(), period);
       else { anchors.delete(panelId); void act(() => updatePanel({ period })); }
+      return;
+    }
+    const filter = event.target.closest("[data-card-filter]");
+    if (filter) {
+      const mode = filter.dataset.cardFilter;
+      for (const btn of root.querySelectorAll("[data-card-filter]")) btn.setAttribute("aria-pressed",String(btn===filter));
+      for (const el of root.querySelectorAll(".dashboard-grid [data-kind]")) {
+        el.hidden = mode!=="all" && (el.dataset.kind==="number")!==(mode==="number");
+      }
       return;
     }
     const tab = event.target.closest("[data-dashboard-panel]");

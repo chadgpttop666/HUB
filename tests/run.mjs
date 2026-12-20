@@ -745,6 +745,9 @@ await test("Статистика: пересечения, фильтр в CSV, �
         await core.set("chronos","records/r-"+id,{id,name,startedAt:Date.parse("2026-12-08T"+start),endedAt:Date.parse("2026-12-08T"+end)});
       }
       await core.set("statistics","category-display/blocks",{priority:true});
+      await core.set("calendar","events/planned",{title:"План",date:"2026-12-08",time:"10:00",endTime:"12:00"});
+      const dayIndex=Date.parse("2026-12-08")/86400000;
+      await core.set("repetition","localstorage/tb-log",[[dayIndex,"a",1],[dayIndex,"b",0],[dayIndex,"c",2]]);
       await core.set("statistics","dashboard-cards/overview/identity",{v:1,id:"identity",title:"Формула",
         metric:"formula",formula:"minutes * 1",chart:"number",period:"inherit"});
       await core.set("chronos","records/r-previous",{id:"previous",name:"Вчера",
@@ -795,8 +798,50 @@ await test("Статистика: пересечения, фильтр в CSV, �
         run("duration").value,M.timeOnly({metric:"formula",formula:"minutes - plannedTime"})];
     });
     eq(edge,["2026-12-09",[30,30],null,false]);
+    eq(await stats.locator(".an-marker").count(),7);
+    const panel=async id=>{
+      await stats.locator(`[data-dashboard-panel="${id}"]`).click();
+      await stats.locator(`[data-panel="${id}"] .pair-values`).waitFor();
+    };
+    await panel("main");
+    await stats.locator('[data-topic="focus"]').click();
+    eq(await stats.locator(".pair-values b").allTextContents(),["7 ч 30 мин","30 мин"]);
+    await stats.locator('[data-card-filter="charts"]').click();
+    eq(await stats.locator('.dashboard-card[data-kind="number"]:visible').count(),0);
+    await panel("time-report");
+    await stats.locator('[data-dashboard-period="week"]').click();
+    await stats.locator('.pair-chart button[data-bucket="6"]:last-child').waitFor();
+    eq(await stats.locator(".pair-values b").allTextContents(),["2 ч","1 ч 30 мин"]);
+    assert((await stats.locator(".pair aside strong").innerText()).includes("−30 мин"));
+    await stats.locator('[data-dashboard-period="year"]').click();
+    await stats.locator('.pair-chart button[data-bucket="13"]').waitFor();
+    await stats.locator('.pair-chart button[data-bucket="0"]').click();
+    await stats.locator('[data-topic="reset"]').waitFor();
+    await stats.locator('.pair-chart button[data-bucket="0"]').click();
+    await stats.locator('.pair-chart button[data-bucket="0"]').click();
+    await stats.locator('.pair [data-dashboard-source="calendar"]').waitFor();
+    await panel("inbox-report");
+    await stats.locator('[data-topic="speed"]').click();
+    eq(await stats.locator(".pair-values b").allTextContents(),["0","0"]);
+    await stats.locator('[data-topic="notes"]').click();
+    eq(await stats.locator(".pair-values b").allTextContents(),["0","0"]);
+    await panel("study-report");
+    eq(await stats.locator(".pair-values b").allTextContents(),["2","1"]);
+    assert((await stats.locator(".pair aside strong").innerText()).includes("50 %"));
+    await stats.locator(".panel-more summary").click();
+    await stats.locator('[data-dashboard-action="export"]').click();
+    await dialog.locator("select").selectOption("csv");
+    await dialog.locator("input[type=checkbox]").check();
+    const [file]=await Promise.all([box.waitForEvent("download"),dialog.locator("button[type=submit]").click()]);
+    const paired=await readFile(await file.path(),"utf8");
+    assert(paired.includes('"Повторение · Помню","2026-11-27","2026-12-10","2026-12-08","2026-12-08","1"'));
     await stats.locator('[data-screen="overview"]').click();
     await stats.locator("#stats-total:text-is('1 ч 30 мин')").waitFor();
+    await stats.locator('[data-report-filter="time"]').click();
+    await stats.locator('[data-ledger-sort="2"]').click();
+    eq(await stats.locator("#daily-ledger tbody button").first().getAttribute("data-date"),"2026-12-08");
+    await stats.locator("#daily-ledger tbody button").first().click();
+    await stats.locator('#daily-ledger tbody tr:only-child').waitFor();
   } finally { await box.close(); }
 });
 

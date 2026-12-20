@@ -132,6 +132,7 @@ function timeStep(peak) {
   return minute * (minutes > 240 ? Math.ceil(minutes / 240) * 60 : Math.max(1, Math.ceil(minutes / 60)) * 15);
 }
 
+let showPlan = true;
 function renderTimeChart(days, entries) {
   $("time-heading").textContent = period === "month" ? "Время по неделям" : "Время по дням";
   const series = entries.map(({name,color},i)=>[name,"actual",i,color]);
@@ -141,10 +142,12 @@ function renderTimeChart(days, entries) {
     entries.forEach(({keys},i)=>{ row[i] = keys.reduce((sum,key)=>sum+(tracked.get(key)||0),0); });
     return row;
   });
-  $("time-chart").innerHTML = series.length ? barChart(values, series, duration, timeStep, true)
+  $("time-legend").hidden = !showPlan;
+  $("time-chart").innerHTML = showPlan ? barChart(days,[["Календарь","planned","plan"],["Хронос","actual","actual"]],duration,timeStep)
+    : series.length ? barChart(values, series, duration, timeStep, true)
     : '<p class="hub-muted">За этот период записей нет.</p>';
-  $("time-table").innerHTML = `<table class="stats-table"><thead><tr><th>Дата</th><th>Хронос</th></tr></thead><tbody>${
-    days.map(d => `<tr><th scope="row">${shortDate.format(d.start)}</th><td>${esc(duration(d.actual))}</td></tr>`).join("")
+  $("time-table").innerHTML = `<table class="stats-table"><thead><tr><th>Дата</th><th>Календарь</th><th>Хронос</th></tr></thead><tbody>${
+    days.map(d => `<tr><th scope="row">${shortDate.format(d.start)}</th><td>${duration(d.plan)}</td><td>${esc(duration(d.actual))}</td></tr>`).join("")
   }</tbody></table>`;
 }
 
@@ -397,11 +400,54 @@ function renderTrend(days,total){
   }
 }
 
+let ledgerTopic = "all", orderBy = 0, descending = true;
+function renderLedger() {
+  const box = $("daily-ledger");
+  box.hidden = !report || reportPeriod!==range().key;
+  if (box.hidden) return;
+  const rows = window.HubPanels.daily(report,visibleDays,dateKey(new Date()));
+  const ratio = (a,b) => b ? a/b : null;
+  const tracked = ["Хронос", d=>d.actual, duration];
+  const goals = ["Цели", d=>ratio(d.goals.done,d.goals.total), (_,d)=>d.goals.done+" из "+d.goals.total];
+  const tasks = ["Завершено задач", d=>d.lists ? d.tasks.completed : null];
+  const answers = ["Ответы", d=>d.answers];
+  const added = ["Добавлено", d=>d.inbox.added];
+  const columns = [["Дата",d=>d.start],...{
+    all:[tracked,goals,tasks,added,answers],
+    time:[["Календарь",d=>d.plan,duration],tracked,["Факт − план",d=>d.today ? null : d.actual-d.plan,
+      v=>(v>0?"+":v<0?"−":"")+duration(Math.abs(v))],["Занятия",d=>d.activities.size]],
+    inbox:[added,["Перенесено",d=>d.inbox.moved],["Удалено",d=>d.inbox.trashed],
+      ["За сутки",d=>ratio(d.inbox.quick,d.inbox.eligible),(_,d)=>d.inbox.quick+" из "+d.inbox.eligible],tasks],
+    study:[["Блоки",d=>d.study.minutes,v=>duration(v*minute)],answers,
+      ["Помню",d=>ratio(d.reviews.remembered,d.reviews.graded),(_,d)=>d.reviews.remembered+" из "+d.reviews.graded],goals],
+  }[ledgerTopic]];
+  const value = columns[orderBy][1];
+  rows.sort((a,b)=>{
+    const x=value(a), y=value(b);
+    if (x==null || y==null) return Number(x==null)-Number(y==null);
+    return (descending ? y-x : x-y) || b.start-a.start;
+  });
+  const note = {all:"Пропущенные цели исключены.",time:"Разница только за полные дни.",
+    inbox:"Разбор за сутки по дате добавления. Учтены записи старше суток.",study:"«Помню» среди ответов с оценкой."};
+  box.innerHTML = `<div class="stats-heading"><h2 class="hub-section-title">Сводка по дням</h2>
+    <small class="hub-muted">${note[ledgerTopic]} Прочерк означает отсутствие данных.</small></div>
+    <div tabindex="0" role="region" aria-label="Сводка по дням" class="stats-overflow">
+      <table class="stats-table"><thead><tr>${columns.map(([label],i)=>`<th scope="col" aria-sort="${orderBy!==i?"none":descending?"descending":"ascending"}">
+        <button class="hub-btn hub-btn--sm hub-btn--quiet" type="button" data-ledger-sort="${i}">${label}${orderBy===i ? descending?" ↓":" ↑":""}</button></th>`).join("")}</tr></thead>
+      <tbody>${rows.map(d=>`<tr><th scope="row"><button class="hub-btn hub-btn--sm hub-btn--quiet" type="button" data-date="${d.date}">${shortDate.format(d.start)}${d.today?" · сегодня":""}</button></th>
+        ${columns.slice(1).map(([,get,fmt])=>{
+          const v=get(d);
+          return `<td>${v==null?"—":fmt?fmt(v,d):v}</td>`;
+        }).join("")}</tr>`).join("")}</tbody></table>
+    </div>`;
+}
+
 function renderOverview(days, plans, reviews, diary, diaryColumns, inbox, creations) {
   const total = days.reduce((sum, d) => sum + d.actual, 0);
   const answers = reviews.reduce((sum, day) => sum + day.answers, 0);
   const graded = reviews.reduce((sum, day) => sum + day.graded, 0);
   const remembered = reviews.reduce((sum, day) => sum + day.remembered, 0);
+  renderLedger();
   renderTrend(days,total);
   const available=reportPeriod===range().key&&report;
   $("stats-plan-time").textContent=available?"События со временем · "+duration(days.reduce((n,d)=>n+d.plan,0)):"Загрузка…";
@@ -517,7 +563,16 @@ $("stats-date").onchange=event=>{
   if(!field.value||!field.validity.valid){field.value=selected;return;}
   selected=field.value;changePeriod();
 };
-$("trend-days").onclick=event=>{
+$("daily-ledger").onclick=$("trend-days").onclick=event=>{
+  const sort=event.target.closest("[data-ledger-sort]");
+  if (sort) {
+    const next=Number(sort.dataset.ledgerSort);
+    descending=next===orderBy ? !descending : true;
+    orderBy=next;
+    renderLedger();
+    $("daily-ledger").querySelector(`[data-ledger-sort="${next}"]`).focus({preventScroll:true});
+    return;
+  }
   const date=event.target.closest("[data-date]")?.dataset.date;
   if(!date)return;
   selected=date;
@@ -533,8 +588,17 @@ for (const button of document.querySelectorAll("[data-period]")) button.onclick 
 };
 for (const button of document.querySelectorAll("[data-report-filter]")) button.onclick = () => {
   const selected = button.dataset.reportFilter;
+  ledgerTopic=selected;
+  orderBy=0;
+  descending=true;
+  renderLedger();
   for (const filter of document.querySelectorAll("[data-report-filter]")) filter.setAttribute("aria-pressed", String(filter === button));
   for (const group of document.querySelectorAll("[data-report-group]")) group.hidden = selected !== "all" && group.dataset.reportGroup !== selected;
+};
+for (const button of document.querySelectorAll("[data-time-view]")) button.onclick = () => {
+  showPlan = button.dataset.timeView==="plan";
+  for (const option of document.querySelectorAll("[data-time-view]")) option.setAttribute("aria-pressed",String(option===button));
+  renderDistribution(visibleActivities.reduce((sum,item)=>sum+item.ms,0));
 };
 for (const button of document.querySelectorAll("[data-distribution]")) button.onclick = () => {
   distribution = button.dataset.distribution;
