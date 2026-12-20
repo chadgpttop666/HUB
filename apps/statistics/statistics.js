@@ -235,7 +235,7 @@ function renderRhythm(days, total) {
 
 const inboxSeries = [["Добавлено", "planned", "added"], ["Перенесено", "actual", "moved"], ["В мусор", "discarded", "trashed"]];
 function inboxTile(name, value, note = "") {
-  return `<div><dt>${esc(name)}</dt><dd>${esc(value)}</dd>${note ? `<small>${esc(note)}</small>` : ""}</div>`;
+  return `<div><dt>${esc(name)}</dt><dd>${esc(value)}</dd>${note ? `<dd class="stats-note"><small>${esc(note)}</small></dd>` : ""}</div>`;
 }
 
 function renderInbox(inbox) {
@@ -391,11 +391,12 @@ function renderTrend(days,total){
     const button=document.createElement("button");
     button.type="button";button.dataset.date=d.date;
     const label=dateFormat.format(d.start)+" · "+duration(d.actual);
-    button.title=label;button.setAttribute("aria-label",label);
+    button.title=label;
     const bar=document.createElement("i");
     bar.style.setProperty("--level",100*d.actual/peak+"%");
     if(d.actual===peak)button.dataset.peak="";
     button.append(bar,days.length===7?["Пн","Вт","Ср","Чт","Пт","Сб","Вс"][(new Date(d.start).getDay()+6)%7]:(i===0||(i+1)%5===0?String(i+1):""));
+    button.setAttribute("aria-label",[button.textContent,label].filter(Boolean).join(" · "));
     chart.append(button);
   }
 }

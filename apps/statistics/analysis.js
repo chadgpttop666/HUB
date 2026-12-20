@@ -127,7 +127,7 @@ window.HubAnalysis = (() => {
             ${ref?`<p class="an-caption">${signed(diff)}${previous ? " ("+signedNumber(ratio(diff,previous))+"%)" : ""} · ранее ${hm(previous)} · ${comparison}</p>`:error?`<p>${esc(error)}</p>`:""}
             ${tracked.overlap&&!priority?`<p class="an-caption">Пересечения · ${hm(tracked.overlap/60000)}. Общее время учтено один раз.</p>`:""}
             ${priority&&!data.priorityCategories.size?'<p class="hub-muted">В «Категориях» отметьте нужные категории как приоритетные.</p>':""}
-            ${!total&&!previous?noTime:`<div class="an-legend">${legend}${ref?'<span><i class="an-key"></i>Ранее</span>':""}</div><div class="an-bars">${dates.map((d,i)=>{
+            ${!total&&!previous?noTime:`<div class="an-legend" tabindex="0" role="region" aria-label="Обозначения на графике">${legend}${ref?'<span><i class="an-key"></i>Ранее</span>':""}</div><div class="an-bars">${dates.map((d,i)=>{
               const entries=days.get(d)||[], value=sum(entries);
               const parts = group(entries,by);
               const label = new Date(d+"T12:00").toLocaleDateString("ru",{weekday:"short",day:"numeric"});

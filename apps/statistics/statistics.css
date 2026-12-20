@@ -378,3 +378,4 @@ body { padding: clamp(var(--space-3), 2vw, var(--space-6)); }
   .pair-chart button { padding-inline:2px; min-width:1.55rem; }
   .pair-chart { gap:2px; }
 }
+.stats-summary dd.stats-note { font:inherit; margin:0; }
