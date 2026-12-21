@@ -103,10 +103,23 @@ const repertoire = /\.(zip|json|md|markdown|txt|jpe?g|png|gif|webp|bmp|svg|avif|
 
 export function watchDrops(ctx) {
   if (!inTauri) return;
-  let overlay, paths = [], destination;
+  let overlay, paths = [], destination, noteFrame;
+  const clearNotes = () => {
+    if (noteFrame) ctx.knowledgeEvent(noteFrame,"knowledge.drag",null);
+    noteFrame = null;
+  };
+  const notesAt = (paths,position) => paths.some(p=>/\.zip$/i.test(p)) ? null : ctx.knowledgeAt(position);
   const show = ({ position } = {}) => {
     if (!ctx.unlocked() || !paths.length) return;
     if (openFilePicker()) return;
+    const notes = notesAt(paths,position);
+    if (notes) {
+      overlay?.remove(); overlay=null;
+      noteFrame=notes.frame;
+      ctx.knowledgeEvent(noteFrame,"knowledge.drag",notes.point);
+      return;
+    }
+    clearNotes();
     const area = ctx.captureAt(position) ? "capture"
       : paths.every(path => repertoire.test(path)) && ctx.repetitionAt(position) ? "repetition" : "install";
     if (overlay && destination === area) return;
@@ -123,7 +136,7 @@ export function watchDrops(ctx) {
       <p class="hub-drop__text">${esc(name)}</p></div>`;
     H.icons(overlay);
   };
-  const hide = () => { overlay?.remove(); overlay = null; paths = []; };
+  const hide = () => { clearNotes(); overlay?.remove(); overlay = null; paths = []; };
   core.onDragDrop({
     enter: payload => { paths = payload?.paths || []; show(payload); },
     over: show,
@@ -148,6 +161,22 @@ export function watchDrops(ctx) {
           const files = await readDroppedFiles(dropped, true);
           if (ctx.unlocked()) ctx.attachCapture(capture, files);
         } catch (error) { ctx.toast(error.message, { tone: "danger", icon: "circle-alert" }); }
+        return;
+      }
+      const notes = notesAt(dropped,payload.position);
+      if (notes) {
+        if (!notes.frame.loaded) {
+          ctx.toast("База знаний загружается. Повторите перенос через несколько секунд.",{icon:"info"});
+          return;
+        }
+        const token = crypto.randomUUID();
+        ctx.knowledgeEvent(notes.frame,"knowledge.drop",{...notes.point,token});
+        try {
+          const entries = await core.readDroppedNotes(dropped);
+          ctx.knowledgeEvent(notes.frame,"knowledge.files",{token,entries});
+        } catch (issue) {
+          if (ctx.unlocked()) ctx.toast(String(issue.message || issue),{tone:"warning",icon:"triangle-alert"});
+        }
         return;
       }
       const target = dropped.every(path => repertoire.test(path)) && ctx.repetitionAt(payload.position);

@@ -62,6 +62,7 @@
     "allow-app-document-close",
     "allow-package-inspect",
     "allow-read-dropped-file",
+    "allow-read-dropped-notes",
     "allow-dropped-package",
     "allow-package-install",
     "allow-app-uninstall",

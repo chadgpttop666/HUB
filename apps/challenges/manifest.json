@@ -1,0 +1,12 @@
+{
+  "packageFormat": 1,
+  "minHubApi": 2,
+  "id": "challenges",
+  "name": "Челленджи",
+  "version": "1.0.0",
+  "description": "Срочные испытания, отметки и история попыток",
+  "icon": "timer",
+  "entry": "index.html",
+  "card": true,
+  "permissions": { "network": [], "reminders": true }
+}

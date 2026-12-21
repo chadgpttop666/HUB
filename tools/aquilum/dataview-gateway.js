@@ -1,3 +1,4 @@
+import { iso, time } from "./metadata.js";
 import binary from "./dataview-binary.js";
 import { parseFrontmatter } from "../src/modules/docs/frontmatter";
 import { editorMarkdownSupport } from "../src/components/Editor/extensions/markdownConfig";
@@ -27,7 +28,7 @@ function metadata(note) {
   if (metadataCache.has(note)) return metadataCache.get(note);
   const frontmatter = parseFrontmatter(note.body);
   const value = frontmatter?.data.tags;
-  const tags = new Set(Array.isArray(value) ? value : value ? value.split(/[,\s]+/) : []);
+  const tags = new Set(Array.isArray(value) ? value : typeof value==="string" ? value.split(/[,\s]+/) : []);
   const body = frontmatter ? note.body.slice(frontmatter.raw.length) : note.body;
   const excluded = [];
   editorMarkdownSupport.language.parser.parse(body).iterate({ enter(node) {
@@ -54,7 +55,8 @@ export async function runDataviewQuery(_workspace, _document, query) {
     const { tags, links } = metadata(note);
     return {
       id: note.id, name: note.title.trim() || "Без названия", path: notePath(note), folder: folderPath(note.folderId),
-      body: note.body, createdAt: note.createdAt ?? 0, updatedAt: note.updatedAt ?? 0, tags,
+      body: note.body, createdAt: time(note.createdAt)||0, updatedAt: time(note.updatedAt)||0, tags,
+      created:iso(note.createdAt), modified:iso(note.updatedAt),
       links: links.map(target => resolveNote(target)?.id).filter(Boolean),
     };
   });

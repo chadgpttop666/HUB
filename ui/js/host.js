@@ -657,7 +657,7 @@ export class AppHost {
         case "stats.report": {
           active();
           if (id !== "statistics" || this.apps.get(id)?.source !== "builtin") throw new Error("Отчёт доступен встроенной Статистике");
-          const report = await statisticsReport(p.first, p.after, app => this.apps.get(app)?.source === "builtin", this.state);
+          const report = await statisticsReport(p.first, p.after, app => this.apps.get(app)?.source === "builtin", this.state, p.topics === true);
           report.metrics = await readMetrics(this.list().filter(app => app.manifest.permissions?.metrics === true), p.first, p.after);
           current();
           reply(report);

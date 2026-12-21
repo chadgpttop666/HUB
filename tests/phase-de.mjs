@@ -344,9 +344,12 @@ try {
     await help.getByRole("button", { name: "Закрыть" }).click();
     const [download] = await Promise.all([
       page.waitForEvent("download"), knowledge.getByRole("button", { name: "Выгрузить Markdown", exact: true }).click(),
+      knowledge.getByRole("button",{name:"Выгрузить",exact:true}).click(),
     ]);
     assert.equal(download.suggestedFilename(), "Архив.md");
-    assert.equal(await readFile(await download.path(), "utf8"), "# Материалы\n\n1. Первый\n2. Второй\n");
+    const exported = await readFile(await download.path(), "utf8");
+    assert.match(exported,/^---\nhub_id: [\w-]+\ncreated: null\nmodified: \d{4}-/);
+    assert.equal(exported.split("\n---\n").at(-1), "# Материалы\n\n1. Первый\n2. Второй\n");
     const archive = knowledge.locator("#note-list [data-note]").filter({ hasText: "Архив" });
     const bibliography = knowledge.locator("#note-list [data-note]").filter({ hasText: "Библиография" });
     await bibliography.dragTo(archive, { targetPosition: { x: 30, y: 1 } });

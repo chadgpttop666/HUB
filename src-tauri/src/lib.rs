@@ -20,6 +20,7 @@ mod extension_signing;
 pub mod quick;
 pub mod rclone;
 mod reminders;
+mod note_drop;
 mod alarm;
 pub mod sync;
 pub mod safe_files;
@@ -751,6 +752,21 @@ async fn dropped_package(window: WebviewWindow, store: State<'_, Store>, files: 
 }
 
 #[tauri::command]
+async fn read_dropped_notes(window: WebviewWindow, store: State<'_, Store>, files: State<'_, DroppedFiles>, paths: Vec<PathBuf>) -> Result<Vec<note_drop::Note>, String> {
+    trusted_shell(&window)?;
+    let granted = {
+        let mut grants = files.0.lock().unwrap_or_else(|e| e.into_inner());
+        if grants.get("main") != Some(&paths) { return Err("Перетащите папку ещё раз".into()); }
+        grants.remove("main").unwrap()
+    };
+    let session = store.session();
+    let notes = tauri::async_runtime::spawn_blocking(move || note_drop::read(granted))
+        .await.map_err(|e|e.to_string())??;
+    if !store.is_open() || store.session() != session { return Err("Сеанс завершён".into()); }
+    Ok(notes)
+}
+
+#[tauri::command]
 async fn read_dropped_file(window: WebviewWindow, store: State<'_, Store>, files: State<'_, DroppedFiles>, path: PathBuf) -> Result<Response, String> {
     let label = window.label();
     if label != "mini" && (label != "main" || !store.is_open()) {
@@ -905,6 +921,7 @@ pub fn run() {
             app_document_close,
             package_inspect,
             read_dropped_file,
+            read_dropped_notes,
             dropped_package,
             package_install,
             app_uninstall,

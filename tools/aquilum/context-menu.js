@@ -66,7 +66,7 @@ export function contextRow(element, handler) {
   const cancel = () => { clearTimeout(timer); start = undefined; };
   element.addEventListener("pointerdown", event => {
     held = false;
-    if (event.pointerType !== "touch" || !event.isPrimary) return;
+    if (event.pointerType !== "touch" || !event.isPrimary || event.target.closest(".tree-note-grip")) return;
     start = { clientX: event.clientX, clientY: event.clientY };
     timer = setTimeout(() => {
       if (element.isConnected) element.dispatchEvent(new MouseEvent("contextmenu", { ...start, bubbles: true, cancelable: true }));

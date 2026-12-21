@@ -42,6 +42,8 @@ html[data-active-theme="marble"][data-theme-phase="evening"] .hub-backdrop__phot
 
 /* разбор корзины */
 .shell-triage { margin-top: 3vh; }
+.shell-triage .hub-triage__text { white-space: pre-wrap; }
+.shell-triage [data-tri=edit] { margin-inline-start: auto; }
 .shell-triage .hub-triage__actions { position: relative; }
 .shell-triage .hub-target { -webkit-backdrop-filter: none; backdrop-filter: none; }
 .triage-other-title { margin: var(--space-5) 0 var(--space-3); font-weight: var(--weight-medium); }

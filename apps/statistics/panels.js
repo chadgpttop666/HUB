@@ -7,7 +7,7 @@ window.HubPanels = (() => {
   const panels = {
     main: ["goals", "tasks", "focus"],
     "time-report": ["plan", "focus"],
-    "inbox-report": ["flow", "tasks", "notes", "speed", "goals"],
+    "inbox-report": ["tasks", "flow", "goals", "notes", "speed"],
     "study-report": ["recall", "study", "goals"],
   };
   const time = value => M.format(value, "time");
@@ -102,6 +102,7 @@ window.HubPanels = (() => {
   }
   const choices = new Map();
   function draw(box, id, data, span, now, previous, reference, drawn) {
+    const brief = box.closest("[data-brief]");
     const all = prepare(data,span,now);
     const past = previous && prepare(previous,reference,now);
     let key = choices.get(id) || panels[id][0], zoom = null, selected = null;
@@ -127,7 +128,7 @@ window.HubPanels = (() => {
       const numbers = items => `<div class="an-inbox">${items.map(([name,value])=>`<div>${name}<strong>${value}</strong></div>`).join("")}</div>`;
       const titles = {flow:"Движение записей",speed:"Разбор за сутки",notes:"Новые заметки",tasks:"Движение задач",
         recall:"Ответы по дням",study:"Время учёбы",goals:"Выполнение целей",plan:"План и факт",focus:"Приоритетное время"};
-      const labels = {speed:"24 ч",recall:"Ответы",study:"Блоки",goals:"Цели",plan:"План",focus:"Приоритет"};
+      const labels = {speed:"24 ч",recall:"Ответы",study:"Время",goals:"Цели",plan:"План",focus:"Приоритет"};
       const ratio = ["speed","recall","goals","focus"].includes(key);
       const result = ([a,b],bucket) => {
         if (key==="study") return bucket.filter(d=>d.study.minutes!=null).length;
@@ -167,11 +168,33 @@ window.HubPanels = (() => {
             <span>${format(pair[0])}</span><b>${format(pair[1])}</b><span>${result(pair,bucket)}</span>`}
         </button>`;
       }).join("");
-      const visibleTopics = panels[id].filter(k=>k!==(key==="speed" ? "goals" : "speed"));
+      const visibleTopics = panels[id];
       const tabs=`<div class="hub-segmented" role="group" aria-label="Показатели">${visibleTopics.map(k=>button(k,labels[k]||topics[k].title,k===key)).join("")}</div>`;
       const back=zoom || selected ? '<button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" data-topic="reset">Весь период</button>' : "";
       const open=scope.length===1 && !missing ? `<button type="button" class="an-drill" data-dashboard-source="${source}" data-date="${scope[0].date}">${interval(scope)} · Открыть в «${M.sourceNames[source]}» →</button>` : "";
-      const chart=card("paired",titles[key],`
+      function mainChart() {
+        const stacked = key==="recall";
+        const scale = window.HubBrief.scale(peak,unit==="time");
+        const series = stacked ? ["Помню","Не помню"] : topic.names;
+        const split = ([a,b]) => stacked ? [b,a-b] : [a,b];
+        const totals = split(values);
+        const keys = series.map((name,i)=>`<span><i class="swatch series-${i}"></i>${name} · <b>${format(totals[i])}</b></span>`).join("");
+        const bars = groups.map((bucket,i)=>{
+          const pair = split(pairs[i]);
+          const hint = interval(bucket)+" · "+series.map((n,j)=>n+" "+format(pair[j])).join(" · ");
+          const parts = pair.map((v,j)=>`<i class="series-${j}" style="height:${100*v/scale.max}%">${stacked?"":`<b>${unit==="time"?shortTime(v):format(v)}</b>`}</i>`).join("");
+          return `<button type="button" class="brief-day" data-bucket="${i}" title="${hint}" aria-description="${hint}" aria-pressed="${selected?.[0]===bucket[0]}">
+            ${stacked ? `<b style="bottom:${100*pairs[i][0]/scale.max}%">${pairs[i][0]}</b>`:""}
+            <span>${parts}</span><small>${size===1 ? label(bucket) : stamp(bucket[0].date)}</small></button>`;
+        }).join("");
+        const title = size===1 ? ({tasks:"Задачи по дням",recall:"Повторение по дням"})[key] || titles[key] : topic.title+" · по "+size+" дней";
+        return card("paired",title,`
+          <div class="an-legend pair-values">${keys}${back}</div>
+          ${scale.wrap(`<div class="an-bars pair-chart${stacked?" stacked":""}${unit==="time"?" durations":""}">${bars}</div>`)}
+          ${open || comparison || (!peak ? caption(missing ? note : "Нет записей за этот период") : "")}
+          ${selected || zoom ? caption(headline+" · "+lead) : ""}`,tabs);
+      }
+      const chart=brief ? mainChart() : card("paired",titles[key],`
         <div class="an-summary"><strong>${lead}</strong>${tabs}</div>
         ${caption(headline)}
         <div class="an-legend pair-values">${legend}${size>1 ? "<span>Под столбцами — начало периода</span>" : ""}</div>
@@ -191,8 +214,8 @@ window.HubPanels = (() => {
         study:[["Дни с блоками",scope.filter(d=>d.study.minutes!=null).length+" из "+scope.length],["Медиана",time(M.percentile(scope.map(d=>d.study.minutes).filter(Number.isFinite),.5))]],
       }[key] || [["Дней с записями",active+" из "+scope.length],["Медиана · "+names[0].toLowerCase()+" за активный день",format(median)]];
       const detail=card("summary","Ритм · "+interval(scope),`<div aria-live="polite">${numbers(stats)}
-        ${caption(note)}${open ? comparison : ""}</div>`);
-      const jump = (k,title) => `<button type="button" class="an-drill" data-topic="${k}">${title} →</button>`;
+        ${brief ? caption(headline) : ""}${caption(note)}${open ? comparison : ""}</div>`);
+      const jump = (k,title) => brief ? "" : `<button type="button" class="an-drill" data-topic="${k}">${title} →</button>`;
       // Complement the selected pair with a different measure for the same dates.
       function related() {
         if (id==="study-report") {
@@ -225,6 +248,7 @@ window.HubPanels = (() => {
           ["Завершено",scope[0].lists ? total(d=>d.tasks.completed) : "—"]])+jump("tasks","Задачи по дням"));
       }
       box.innerHTML=chart+table+detail+related();
+      if (brief) window.HubBrief.breakdown(box,id,data.report,span,drawn);
       box.onclick = event => {
         const target = event.target.closest("[data-topic],[data-bucket]");
         if (!target) return;

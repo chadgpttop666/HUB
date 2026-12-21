@@ -129,6 +129,7 @@ const tauriCore = {
     try { return await T.core.invoke("plugin:dialog|open", { options }); } catch (e) { console.warn(e); return null; }
   },
   droppedPackage: path => T.core.invoke("dropped_package", { path }),
+  readDroppedNotes: paths => T.core.invoke("read_dropped_notes", { paths }),
   readDroppedFile: path => T.core.invoke("read_dropped_file", { path }),
   saveAttachment: record => T.core.invoke("save_attachment", { record }),
   async saveExport(name, blob, { openPdf = false } = {}) {

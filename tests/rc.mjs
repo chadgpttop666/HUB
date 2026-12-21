@@ -88,7 +88,7 @@ try {
   // Run inside each sandboxed document, not only the shell.
   for(const theme of themes) {
     await page.evaluate(t=>window.__hubShell.state.setLocal("theme",t),theme);
-    for(const id of ["calendar","repetition","chronos","nine-lists","books","statistics","knowledge"]) {
+    for(const id of ["calendar","repetition","chronos","nine-lists","books","statistics","knowledge","challenges"]) {
       await page.evaluate(id=>window.__hubShell.openApp(id),id);
       const frame=page.frameLocator('iframe[data-app="'+id+'"]');
       const body=frame.locator("body");

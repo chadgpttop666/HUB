@@ -42,6 +42,7 @@ fn main() {
         "app_document_close",
         "package_inspect",
         "read_dropped_file",
+        "read_dropped_notes",
         "dropped_package",
         "package_install",
         "app_uninstall",

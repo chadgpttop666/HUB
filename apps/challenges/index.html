@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Челленджи</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="hub-app-surface">
+  <header><h1 class="hub-page-title">Челленджи</h1>
+    <button class="hub-btn hub-btn--primary" data-act="create"><i data-icon="plus"></i>Создать</button>
+  </header>
+  <nav aria-label="Раздел челленджей">
+    <button class="hub-btn hub-btn--sm" data-act="feed" aria-pressed="true">Лента</button>
+    <button class="hub-btn hub-btn--sm" data-act="history" aria-pressed="false">История</button>
+  </nav>
+  <div id="stream"></div>
+</main>
+<dialog class="hub-dialog" aria-labelledby="heading"></dialog>
+<script type="module" src="app.js"></script>
+</body></html>

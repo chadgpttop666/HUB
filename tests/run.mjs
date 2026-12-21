@@ -749,6 +749,19 @@ await test("Статистика: пересечения, фильтр в CSV, �
       await core.set("calendar","events/planned",{title:"План",date:"2026-12-08",time:"10:00",endTime:"12:00"});
       const dayIndex=Date.parse("2026-12-08")/86400000;
       await core.set("repetition","localstorage/tb-log",[[dayIndex,"a",1],[dayIndex,"b",0],[dayIndex,"c",2]]);
+      await core.set("repetition","localstorage/tb-records",[
+        {id:"old",topics:["Старая тема"],questions:[{id:"a"}]},
+        {id:"deleted",topics:["Удалена"],questions:[{id:"b"}]}]);
+      await core.set("repetition","localstorage/tb-record%2Fr-old",{record:{id:"old",topics:["<История>","Город"],questions:[{id:"a"}]}});
+      await core.set("repetition","localstorage/tb-record%2Fr-deleted",{deleted:true});
+      await core.set("nine-lists","records/a",{id:"a",list:"backlog",created:"2026-12-03T19:00"});
+      await core.set("nine-lists","records/b",{id:"b",list:"waiting",created:"2026-11-09T15:00"});
+      await core.set("nine-lists","records/c",{id:"c",list:"done",created:"2026-12-05",completedAt:"2026-12-08"});
+      await core.set("nine-lists","records/d",{id:"d",list:"backlog",created:"2026-12-05",trashedAt:Date.now()});
+      await core.set("nine-lists","records/e",{id:"e",list:"done",created:"2026-11-26",completedAt:"2026-12-08"});
+      await core.set("nine-lists","organization",{placements:{e:{list:"someday"}}});
+      await core.set("nine-lists","records/f",{id:"f",list:"backlog",created:"2026-10-10",projectStep:{projectId:"g",stepId:"s"}});
+      await core.set("nine-lists","project-steps/g/s",{id:"s",projectId:"g",completed:true,completedAt:"2026-12-09"});
       await core.set("statistics","dashboard-cards/overview/identity",{v:1,id:"identity",title:"Формула",
         metric:"formula",formula:"minutes * 1",chart:"number",period:"inherit"});
       await core.set("chronos","records/r-previous",{id:"previous",name:"Вчера",
@@ -758,8 +771,8 @@ await test("Статистика: пересечения, фильтр в CSV, �
     const stats = box.frameLocator('iframe[data-app="statistics"]');
     const total = stats.locator('[data-analysis="days"] .an-summary strong');
     eq(await total.innerText(),"1 ч 30 мин");
-    await stats.locator('[data-card="identity"] .dashboard-comparison').waitFor();
-    eq(await stats.locator('[data-card="identity"] dd').allTextContents(),["1 ч 30 мин","1 ч","+30 мин"]);
+    const formula = stats.locator('[data-card="identity"] .dashboard-comparison');
+    eq(await formula.evaluate(el=>Array.from(el.querySelectorAll("dd"),dd=>dd.textContent)),["1 ч 30 мин","1 ч","+30 мин"]);
     await stats.locator('[data-filter="priority"]').click();
     eq(await total.innerText(),"30 мин");
     await stats.locator('[data-filter="share"]').click();
@@ -832,16 +845,24 @@ await test("Статистика: пересечения, фильтр в CSV, �
     await stats.locator('.pair-chart button[data-bucket="0"]').click();
     await stats.locator('.pair [data-dashboard-source="calendar"]').waitFor();
     await panel("inbox-report");
+    eq(await stats.locator(".brief-values dd:first-of-type").allTextContents(),["1","2","3","—"]);
+    eq(await stats.locator(".brief-rows b").allTextContents(),["1","1","0","1"]);
+    await stats.locator(".brief-rank").getByText("Список",{exact:true}).click();
+    eq(await stats.locator(".brief-rows b").allTextContents(),["1","0","1","1"]);
     await stats.locator('[data-topic="speed"]').click();
     eq(await stats.locator(".pair-values b").allTextContents(),["0","0"]);
     await stats.locator('[data-topic="notes"]').click();
     eq(await stats.locator(".pair-values b").allTextContents(),["0","0"]);
     await panel("study-report");
+    eq(await stats.locator(".brief-rows .brief-row > span:first-child").allTextContents(),["<История>","Без темы"]);
+    eq(await stats.locator(".brief-values dd:first-of-type").allTextContents(),["30 мин","3","50 %","30 мин"]);
+    eq(await stats.locator(".pair .an-scroll").isVisible(),false);
+    await stats.locator(".brief-story button").click();
     await stats.locator('.pair .an-scroll [data-bucket="4"]').click();
     eq(await stats.locator('.pair-chart [aria-pressed="true"]').getAttribute("data-bucket"),"4");
     await stats.locator('[data-topic="reset"]').click();
-    eq(await stats.locator(".pair-values b").allTextContents(),["2","1"]);
-    assert((await stats.locator(".pair [data-analysis=paired] .an-summary strong").innerText()).includes("50 %"));
+    eq(await stats.locator(".pair-values b").allTextContents(),["1","1"]);
+    eq(await stats.locator(".pair-chart [data-bucket='4'] b").innerText(),"2");
     await stats.locator(".panel-more summary").click();
     await stats.locator('[data-dashboard-action="export"]').click();
     await dialog.locator("select").selectOption("csv");
@@ -1291,7 +1312,11 @@ await test("системное перетаскивание направляет
             if (command === "hub_status") return { setupDone: true, unlocked: true, platform: "pc" };
             if (command === "sync_status") return { state: "off" };
             if (command === "data_dump") return { json: {}, blobs: {} };
-            if (command === "apps_list") return [{ id: "repetition", source: "builtin", manifest: { name: "Повторение" } }];
+            if (command === "apps_list") return [{ id: "repetition", source: "builtin", manifest: { name: "Повторение" } },
+              { id:"knowledge",source:"builtin",manifest:{name:"База знаний"} }];
+            if (command === "data_batch") return [];
+            if (command === "data_dump_keys") return {json:{},blobs:{}};
+            if (command === "read_dropped_notes") return [{parts:["Курс","Первая.md"],body:"Текст из каталога"}];
             if (command === "dropped_package") return args.path.endsWith("theme.zip");
             if (command === "read_dropped_file") return new TextEncoder().encode("# Теория из файла\nКонспект");
             if (command === "package_inspect") return { kind: "theme", name: "Новая тема", errors: [], warnings: [] };
@@ -1330,6 +1355,17 @@ await test("системное перетаскивание направляет
     const text = await native.frameLocator('iframe[data-app="repetition"]').locator("#add-full").inputValue();
     assert(text.includes("Теория из файла"), "файл передан в «Готовые записи»");
     assert(!(await native.evaluate(() => window.__dropTest.invoked.includes("package_inspect"))), "заметка не открыла установщик");
+    await native.evaluate(()=>window.__hubShell.openApp("knowledge"));
+    const kb = native.frameLocator('iframe[data-app="knowledge"]');
+    await kb.locator(".knowledge:not([inert])").waitFor();
+    await native.evaluate(() => {
+      const {events,position} = window.__dropTest;
+      const payload = {paths:["C:/notes/Курс"],position};
+      events["tauri://drag-enter"]({payload});
+      events["tauri://drag-drop"]({payload});
+    });
+    await kb.locator("#note-list").getByText("Первая",{exact:true}).waitFor();
+    assert(!(await native.evaluate(() => window.__dropTest.invoked.includes("package_inspect"))), "папка заметок не открыла установщик");
     await native.evaluate(() => {
       const { events, position } = window.__dropTest;
       events["tauri://drag-drop"]({ payload: { paths: ["C:/Downloads/theme.zip"], position } });
@@ -2638,6 +2674,191 @@ await test("Android: виджет открывает быстрые заняти
     await dialog.getByRole("button", { name: "Пауза" }).click();
     await phone.waitForFunction(() => window.__widgetTest.updates.at(-1) === null);
   } finally { await phone.close(); }
+});
+
+await test("Челленджи: четыре механики, исправление, завершение и повторный запуск",async()=>{
+  const box=await browser.newPage({viewport:{width:1250,height:850}});
+  box.setDefaultTimeout(15000);
+  await box.addInitScript(()=>{ if(window===window.top){ localStorage.setItem("hubdev-keys","vault");localStorage.setItem("hubdev-device-entry","vault");}});
+  await box.goto(URL0); await box.locator("#screen-today:not([hidden])").waitFor();
+  await box.evaluate(()=>window.__hubShell.openApp("challenges"));
+  const f=box.frameLocator('iframe[data-app="challenges"]');
+  try{
+    for(const [type,title,rule] of [['daily','Неделя чтения','Читать хотя бы 20 минут'],['continuous','Три дня без соцсетей','Отключить ленты и уведомления'],['sum','Глубокая работа','Десять часов без отвлечений'],['limit','Время у экрана','До 60 минут в день']]){
+     await f.locator('[data-act=create]').click();
+     await f.locator('[name=title]').fill(title);await f.locator('[name=rule]').fill(rule);
+     await f.locator('[name=trackingType]').selectOption(type);
+     if(type==='sum'||type==='limit'){await f.locator('[name=target]').fill(type==='sum'?'10':'60');await f.locator('[name=unit]').fill(type==='sum'?'ч':'мин.');}
+     if(type==='limit')await f.locator('[name=when]').selectOption("idea");
+     if(type==='continuous'){await f.locator('[name=kind]').selectOption("hours");await f.locator('[name=count]').fill('72');}
+     await f.locator('[type=submit]').click();
+     await f.getByText(title,{exact:true}).waitFor();
+    }
+    await f.getByText("Отметить",{exact:true}).click();
+    await f.locator('[type=submit]').click();
+    await f.getByText('Добавить результат',{exact:true}).click();
+    await f.locator('[name=value]').fill('6.5');await f.locator('[type=submit]').click();
+    await f.getByText('6,5 из 10 ч').waitFor();
+    await box.setViewportSize({width:390,height:844});
+    const row=name=>f.locator('article').filter({hasText:name});
+    const dlg=f.locator("dialog[open]");
+    await f.locator('[data-act=start]').click();
+    await row("Время у экрана").locator('[data-act=mark]').click();
+    await dlg.locator('[name=value]').fill('62');await dlg.locator('[type=submit]').click();
+    await dlg.locator('[data-act=correct]').click();
+    await dlg.locator('[name=value]').fill('0');await dlg.locator('[type=submit]').click();
+    await row("Время у экрана").getByText("1 из 7 дн.").waitFor();
+    await row("Глубокая работа").locator('[data-act=mark]').click();
+    await dlg.locator('[name=value]').fill("3.5");await dlg.locator('[type=submit]').click();
+    await dlg.locator('[data-act=passed]').click();
+    await f.locator('[data-act=history]').click();
+    await row("Глубокая работа").locator('.name').click();
+    await dlg.locator('[data-act=repeat]').click();
+    await row("Глубокая работа").getByText("0 из 10 ч").waitFor();
+    await row("Три дня").locator('.name').click();
+    await dlg.locator('[data-act=mark]').click();await dlg.locator('[type=submit]').click();
+    await dlg.locator('[data-act=failed]').click();
+    await row("Неделя чтения").locator('.name').click();
+    await dlg.locator('[data-act=stop]').click();await dlg.locator('[type=submit]').click();
+    await f.locator('[data-act=history]').click();
+    eq(await f.locator('article').count(),3);
+    await box.reload();await box.locator("#screen-today:not([hidden])").waitFor();
+    await box.evaluate(()=>window.__hubShell.openApp("challenges"));
+    await f.locator('[data-act=history]').click();
+    await row("Неделя чтения").waitFor();
+    eq(await f.locator('article').count(),3);
+  } finally {await box.close()}
+});
+
+await test("База знаний на телефоне: перенос за ручку, раскрытие папки и отмена", async () => {
+  const box = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  box.setDefaultTimeout(9000);
+  try {
+    await box.addInitScript(() => {
+      if (window !== window.top) return;
+      localStorage.setItem("hubdev-keys", "vault");
+      localStorage.setItem("hubdev-device-entry", "vault");
+    });
+    await box.goto(URL0);
+    await box.locator("#screen-today:not([hidden])").waitFor();
+    await box.evaluate(async () => {
+      const { core, openApp } = window.__hubShell;
+      await core.set("knowledge", "folders/course", { id: "course", name: "Курс", parent: null });
+      await core.set("knowledge", "notes/plan", {
+        id: "plan", title: "План", body: "Тезисы", folderId: null, createdAt: Date.now(), updatedAt: Date.now()
+      });
+      await openApp("knowledge", { open: "note", id: "plan" }, "app.open");
+    });
+    const frame = box.frameLocator('iframe[data-app="knowledge"]');
+    await frame.locator("#mobile-files").tap();
+    const grip = frame.locator('#note-list [data-note="plan"] .tree-note-grip');
+    const folder = frame.locator('#note-list [data-folder="course"]');
+    await grip.waitFor();
+    await grip.evaluate(el => Promise.all(el.getAnimations({subtree:true}).map(a => a.finished)));
+    await grip.tap({ trial: true });
+    const src = await grip.boundingBox(), dst = await folder.boundingBox();
+    const session = await box.context().newCDPSession(box);
+    const touch = (type, x, y) => session.send("Input.dispatchTouchEvent", {
+      type, touchPoints: type === "touchEnd" ? [] : [{ x, y }]
+    });
+    const x = src.x + src.width / 2, y = src.y + src.height / 2;
+    await touch("touchStart", x, y);
+    await touch("touchMove", x - 12, y);
+    await touch("touchMove", dst.x + 80, dst.y + dst.height / 2);
+    await frame.locator('[data-folder="course"][aria-expanded="true"]').waitFor();
+    await touch("touchEnd");
+    await frame.locator('[data-note="plan"][data-note-group="course"]').waitFor();
+    await frame.getByText("Отменить", { exact: true }).last().tap();
+    await frame.locator('[data-note="plan"][data-note-group=""]').waitFor();
+  } finally { await box.close(); }
+});
+
+await test("База знаний: Markdown, вложенные папки, перенос в корень и правка Корзины",async()=>{
+  const box=await browser.newPage({viewport:{width:1366,height:850}});
+  box.setDefaultTimeout(9000);
+  try {
+    await box.addInitScript(()=>{ if (window===window.top) {
+      localStorage.setItem("hubdev-keys","vault");
+      localStorage.setItem("hubdev-device-entry","vault");
+    }});
+    await box.goto(URL0);
+    await box.locator("#screen-today:not([hidden])").waitFor();
+    await box.evaluate(async()=>{
+      const {state,go,core}=window.__hubShell;
+      await core.set("knowledge","folders/project",{id:"project",name:"Проекты",parent:null});
+      await core.set("knowledge","folders/archive",{id:"archive",name:"Архив",parent:null});
+      await state.addWithFiles("Заметка #старая",{tags:["работа"]},[new File(["test"],"Текст.txt")]);
+      go("triage");
+    });
+    const item=await box.evaluate(()=>window.__hubShell.state.items[0]);
+    const edit=box.locator("[data-tri=edit]");
+    await edit.click();
+    const text=box.getByLabel("Текст записи",{exact:true});
+    await text.fill("Отмена");
+    await text.press("Escape");
+    await box.locator(".hub-triage__text").getByText("Заметка #старая").waitFor();
+    await edit.click();
+    await text.fill("Глава 2\n#новая");
+    await text.press("Control+Enter");
+    await box.locator(".hub-triage__text").getByText("Глава 2 #новая").waitFor();
+    const saved=await box.evaluate(id=>window.__hubShell.core.get("hub","inbox/"+id),item.id);
+    eq(saved,{...item,text:"Глава 2\n#новая",tags:["работа","новая"]});
+    await box.evaluate(()=>window.__hubShell.openApp("knowledge"));
+    const frame=box.frameLocator('iframe[data-app="knowledge"]');
+    const tree=frame.locator("#note-list");
+    const project=tree.locator('[data-folder="project"]'), archive=tree.locator('[data-folder="archive"]');
+    await project.waitFor();
+    async function drop(target) {
+      await target.evaluate(el=>{
+        const dt=new DataTransfer();
+        dt.items.add(new File(["\uFEFF# Текст\r\n\r\n[[Лекция]]"],"Конспект.MD",{type:"text/markdown"}));
+        const r=el.getBoundingClientRect();
+        el.dispatchEvent(new DragEvent("drop",{dataTransfer:dt,bubbles:true,cancelable:true,clientX:r.left+10,clientY:r.top+10}));
+      });
+    }
+    await drop(project);
+    const note=tree.locator("[data-note]").filter({hasText:"Конспект"}).first();
+    await note.waitFor();
+    const id=await note.getAttribute("data-note");
+    const read=()=>box.evaluate(id=>window.__hubShell.core.get("knowledge","notes/"+id),id);
+    eq((await read()).body,"# Текст\n\n[[Лекция]]");
+    eq((await read()).folderId,"project");
+    await note.dragTo(archive);
+    await tree.locator('[data-note-group="archive"]').waitFor();
+    eq((await read()).folderId,"archive");
+    await note.dragTo(frame.locator("#tree-root"));
+    await tree.locator('[data-note-group=""]').waitFor();
+    eq((await read()).folderId,null);
+    await drop(frame.locator("#tree-root"));
+    await frame.getByRole("button",{name:"Отдельная копия"}).click();
+    await tree.getByText("Конспект (2)",{exact:true}).waitFor();
+    await frame.locator("#tree-root").evaluate(el=>{
+      const file=(name,text)=>({name,isFile:true,file:resolve=>resolve(new File([text],name))});
+      const folder=(name,entries)=>({name,isDirectory:true,createReader(){
+        let i=0;
+        return {readEntries:resolve=>resolve(i<entries.length ? [entries[i++]] : [])};
+      }});
+      const data=folder("Курс",[folder("Чтение",[file("Лекция.md","Тезисы")]),file("План.markdown","План"),file("Фото.jpg",""),folder(".obsidian",[file("настройки.md","")])]);
+      const r=el.getBoundingClientRect();
+      const event=new DragEvent("drop",{cancelable:true,bubbles:true,clientX:r.left+8,clientY:r.top+8});
+      Object.defineProperty(event,"dataTransfer",{value:{types:["Files"],items:[{kind:"file",webkitGetAsEntry:()=>data}]}});
+      el.dispatchEvent(event);
+    });
+    await tree.getByText("Лекция",{exact:true}).waitFor();
+    await tree.getByText("План",{exact:true}).waitFor();
+    eq(await tree.locator("[data-note]").count(),4);
+    const course=tree.locator("[data-folder]").filter({hasText:"Курс"});
+    const reading=tree.locator("[data-folder]").filter({hasText:"Чтение"});
+    await course.dragTo(reading);
+    await course.dragTo(project);
+    await frame.locator("#note-path").getByText(/Проекты.*Курс.*Чтение.*Лекция/).waitFor();
+    await box.reload();
+    await box.locator("#screen-today:not([hidden])").waitFor();
+    await box.evaluate(()=>window.__hubShell.openApp("knowledge"));
+    await tree.getByText("Лекция",{exact:true}).waitFor();
+    eq((await read()).folderId,null);
+    eq(await tree.locator("[data-note]").count(),4);
+  } finally { await box.close(); }
 });
 
 await test("Корзина: перетаскивание, фото и Ctrl+Z до и после попадания в список", async () => {

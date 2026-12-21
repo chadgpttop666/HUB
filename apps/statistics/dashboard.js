@@ -154,11 +154,11 @@
           : esc(M.format(row.value, row.unit || result.unit))}</td></tr>`).join("")}</tbody></table></div>`;
   }
 
-  async function dataFor(span) {
-    const id = span.first + "/" + span.after + "/" + Math.floor(Date.now()/60000);
+  async function dataFor(span, topics = false) {
+    const id = (topics ? "topics/" : "") + span.first + "/" + span.after + "/" + Math.floor(Date.now()/60000);
     if (!reports.has(id)) {
       if (reports.size >= 24) reports.delete(reports.keys().next().value);
-      reports.set(id, hub.stats.report(span.first, span.after).catch(error => { reports.delete(id); throw error; }));
+      reports.set(id, hub.stats.report(span.first, span.after, { topics }).catch(error => { reports.delete(id); throw error; }));
     }
     if (!activities) activities = hub.stats.activity().catch(error => { activities = null; throw error; });
     const [report, records, categoryKeys] = await Promise.all([reports.get(id), activities, hub.data.keys("categories/")]);
@@ -172,9 +172,10 @@
     activityList = new Set(records.map(record => record.name));
     const categoryFor = activityCategories(records, categories, key => hub.data.peek(key));
     const paint = getComputedStyle(document.documentElement);
+    const palette = ["--accent","--success","--warning","--danger","--text-muted","--text"];
     const categoryColors = Object.fromEntries([...categories, ["unassigned","Без категории"]].flatMap(([id, name], index) => {
       const color = hub.data.peek(`category-display/${id}`)?.color;
-      const themed = paint.getPropertyValue(C.colors[index % C.colors.length]).trim();
+      const themed = paint.getPropertyValue(palette[index % palette.length]).trim();
       return [[name, /^#[\da-f]{6}$/i.test(color || "") ? color : themed || paint.color]];
     }));
     const priorityCategories = new Set([...categories.keys()].filter(id => hub.data.peek(`category-display/${id}`)?.priority === true));
@@ -369,6 +370,7 @@
       ${editing ? `<div class="hub-btn-row">${button("panel-settings", "Параметры панели", "hub-btn--sm")}
       ${button("library","Библиотека карточек","hub-btn--sm")}${button("new-card", "Добавить карточку", "hub-btn--sm hub-btn--primary")}</div>` : ""}
     </div>
+    ${root.hasAttribute("data-brief") ? '<dl class="stats-panel brief-values" aria-label="Основные показатели"></dl>' : ""}
     <p class="hub-hint hub-hint--error" id="dashboard-message" role="status"${message ? "" : " hidden"}>${esc(message)}</p>
     ${compact ? `<section class="dashboard-grid pair" aria-label="Разбор периода"></section>
     <details class="extra-cards"${expandedCards.has(panelId) ? " open" : ""}>
@@ -413,6 +415,7 @@
       }
       root.dataset.panel = panelId;
       root.toggleAttribute("data-editing",editing);
+      root.toggleAttribute("data-brief",!editing && primary.includes(panelId));
       root.innerHTML = markup(config, range);
       const extra = root.querySelector(".extra-cards");
       if (extra) extra.ontoggle = () => {
@@ -421,8 +424,8 @@
         else expandedCards.delete(panelId);
       };
       const pair = root.querySelector(".pair");
-      if (pair || root.querySelector("[data-analysis]")) {
-        const data = await dataFor(range);
+      if (pair || root.querySelector("[data-analysis],.brief-values")) {
+        const data = await dataFor(range, !!pair && panelId==="study-report");
         let reference, previous, until = +now, issue;
         try {
           reference = M.comparison(config,range,now);
@@ -434,6 +437,7 @@
           }
         } catch (e) { issue = e.message; }
         if (ownRequest !== request || !shown) return;
+        if (root.hasAttribute("data-brief")) window.HubBrief.summary(root,panelId,data,range,now,previous,reference,until);
         if (pair) window.HubPanels.draw(pair,panelId,data,range,now,previous,reference,drawn);
         analysis.draw(data,previous,+now,until,range,reference,issue,cards,drawn);
       }
@@ -1015,7 +1019,13 @@
       await refresh();
       if(card) expandedCards.add(id);
       if(card && root.querySelector(".extra-cards")) root.querySelector(".extra-cards").open=true;
-      if(card)Array.from(root.querySelectorAll("[data-card]")).find(el=>el.dataset.card===card)?.scrollIntoView({block:"center"});
+      if (card) {
+        const target = Array.from(root.querySelectorAll("[data-card]")).find(el=>el.dataset.card===card);
+        if (target?.matches('[data-analysis="rhythm"],[data-analysis="inbox"]')) {
+          root.querySelector('.brief-story button[aria-expanded="false"]')?.click();
+        }
+        target?.scrollIntoView({block:"center"});
+      }
     }, show(visible) {
     root.hidden = !visible;
     if (shown !== visible) {

@@ -135,7 +135,9 @@ export async function publishBookReview(bookId, active) {
     if (previous.sourceBookId !== bookId || typeof previous.sourceBookBlock !== "string" || !previous.body.includes(previous.sourceBookBlock)) {
       throw Error("В связанном блоке есть ручные правки. Скопируйте их перед обновлением рецензии.");
     }
-    note = { ...previous, body: previous.body.replace(previous.sourceBookBlock, () => block), updatedAt: Date.now(), sourceBookBlock: block };
+    if (block === previous.sourceBookBlock) return id;
+    note = { ...previous, body: previous.body.replace(previous.sourceBookBlock, () => block), updatedAt: Date.now(),
+      dateSources: { ...previous.dateSources, modified: "confirmed" }, sourceBookBlock: block };
   } else {
     const place = await destination(), now = Date.now();
     note = { ...place, id, title: book.title.slice(0, 180), body: block, createdAt: now, updatedAt: now, sourceBookId: bookId, sourceBookBlock: block };
@@ -169,7 +171,7 @@ export async function undoKnowledgeDelivery(delivery, restore, pending) {
   ]);
   const note = json[key];
   if (!note && !pending) return null;
-  if (note && (note.updatedAt !== Date.parse(delivery.movedAt) || json[marker])) throw new Error("Заметка уже изменилась в Базе знаний");
+  if (note && (note.revisedAt || note.updatedAt !== Date.parse(delivery.movedAt) || json[marker])) throw new Error("Заметка уже изменилась в Базе знаний");
   await restore();
   if (note) await core.remove(ns, key, basis?.[key] || {});
   const keys = [...Object.keys(attachments.blobs), ...Object.keys(attachments.json)];

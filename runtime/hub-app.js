@@ -296,7 +296,7 @@ document.addEventListener("contextmenu", event => event.preventDefault());
     stats: {
       initialScreen: boot.statisticsScreen || "",
       activity: function () { return call("stats.activity", {}); },
-      report: function (first, after) { return call("stats.report", { first: first, after: after }); },
+      report: function (first, after, options) { return call("stats.report", { first: first, after: after, topics: !!(options && options.topics) }); },
       diary: function (first, after) { return call("stats.diary", { first: first, after: after }); },
       screen: function (open, date) { return call("stats.screen", { open: open, date: date }); }
     },

@@ -247,6 +247,26 @@ export class HubState extends EventTarget {
     if (captureNeedsReview(item)) throw new Error("Сначала подтвердите происхождение записи");
     return Promise.all((item.attachments || []).map((_, index) => this.readAttachment(item, index)));
   }
+  async editCapture(item, text) {
+    const id = item.id;
+    text = text.trim();
+    if (!text && !item.attachments?.length) throw new Error("Введите текст записи");
+    if (text.length > 4000) throw new Error("В записи может быть до 4000 символов");
+    const previous = new Set(tagsOf(item.text));
+    const tags = [...new Set([...(item.tags || []).filter(tag => !previous.has(tag)), ...tagsOf(text)])];
+    const next = { ...item, text, tags };
+    const check = () => {
+      if (captureNeedsReview(item) || !this.openItems().includes(item) || this.trashChanges.has(id)) {
+        throw new Error("Запись изменилась. Откройте её заново.");
+      }
+    };
+    check();
+    if (text === item.text) return;
+    await this.saveTogether([{key: "inbox/" + id, value:next}], check);
+    this.items = this.items.map(entry => entry === item ? next : entry);
+    this.changed("inbox");
+  }
+
   async confirmCapture(id) {
     const item = this.items.find(entry => entry.id === id);
     if (!captureNeedsReview(item)) return false;

@@ -23,7 +23,10 @@ import { showImagePreview } from "./image-controls.js";
 import { openReader, closeReader } from "./reader.js";
 import { openPdf } from "./pdf-reader.js";
 import { excelBlocks, insertExcelBlock, openExcel } from "./excel-view.js";
-import { createFolder, ensureFolderPath, folderChoices, folderIsHidden, folderPath, folderTrail, initializeFolders, newNoteFolder, openMoveDialog, renderTree, reorderTreeNote, resetFolderSelection, revealFolder } from "./folders.js";
+import { archive, safeName, unpack, prepare } from "./portable.js";
+import { toMarkdown, edited, time } from "./metadata.js";
+import { question, decide, properties, treePreferences } from "./properties.js";
+import { createFolder, planFolders, folderChoices, folderIsHidden, folderPath, folderTrail, initializeFolders, newNoteFolder, openMoveDialog, renderTree, reorderTreeNote, resetFolderSelection, revealFolder } from "./folders.js";
 import { currentVault, initializeVaults, refreshVaults, selectVault, showVaultDialog, vaultAvailable, vaultChoices, vaultName, vaultOf } from "./vaults.js";
 import { closeContextMenu, contextRow, openContextMenu } from "./context-menu.js";
 import { configureDataview, notePath } from "./dataview-gateway.js";
@@ -172,7 +175,7 @@ function bindReading() {
   };
   let edge;
   workspace.addEventListener("touchstart", e => {
-    edge = e.touches.length === 1 && phoneEditor.matches && graphPanel.hidden && !activePdf ? e.touches[0] : null;
+    edge = !e.target.closest(".tree-note-grip") && e.touches.length === 1 && phoneEditor.matches && graphPanel.hidden && !activePdf ? e.touches[0] : null;
   }, {passive:true});
   workspace.addEventListener("touchend", e => {
     if (!edge || !e.changedTouches.length) return;
@@ -216,7 +219,7 @@ function updateControls() {
 }
 
 function sameContent(left, right) {
-  return left?.title === right?.title && left?.body === right?.body && (left?.folderId ?? null) === (right?.folderId ?? null);
+  return left?.createdAt===right?.createdAt && left?.dateSources?.created===right?.dateSources?.created && left?.title === right?.title && left?.body === right?.body && (left?.folderId ?? null) === (right?.folderId ?? null);
 }
 
 function shouldSave(id) {
@@ -256,7 +259,7 @@ function persist(id, explicit = false) {
 async function writeNote(id, job) {
   const draft = drafts.get(id);
   const now = Date.now();
-  const note = { ...draft, createdAt: draft.createdAt ?? now, updatedAt: now };
+  const note = edited(notes.get(id),draft,now);
   job.writing = true;
   job.error = false;
   job.conflict = false;
@@ -265,15 +268,23 @@ async function writeNote(id, job) {
   job.forceCheckpoint = false;
   if (activeId === id) updateControls();
   try {
-    await checkpoint(hub.data, previous, forcedCheckpoint)
-      .catch(error => console.warn("Не удалось запомнить предыдущую версию заметки", error));
-    await hub.data.set(prefix + id, note);
+    if(previous && !previous.dateSources && note.dateSources){
+      // Lazy upgrade. The original and the edit share the storage transaction.
+      await hub.data.batch([
+        {key:"versions/"+id+"/"+now+"-"+crypto.randomUUID(),value:{...previous,time:now}},
+        {key:prefix+id,value:note}
+      ]);
+    }else{
+      await checkpoint(hub.data, previous, forcedCheckpoint)
+        .catch(error => console.warn("Не удалось запомнить предыдущую версию заметки", error));
+      await hub.data.set(prefix + id, note);
+    }
     if (!job.conflict) {
       notes.set(id, note);
       if (!graphPanel.hidden) renderGraph();
       const current = drafts.get(id);
       if (sameContent(current, note)) drafts.delete(id);
-      else if (current && !current.createdAt) drafts.set(id, { ...current, createdAt: note.createdAt });
+      else if (current && current.createdAt === undefined) drafts.set(id, { ...current, createdAt: note.createdAt });
       if (!previous) renderCard(availableNotes());
       refreshQueries();
     }
@@ -305,7 +316,7 @@ async function saveBeforeLock() {
     const draft = drafts.get(id);
     await hub.data.set(prefix + copy, {
       ...draft, id: copy, title: `${noteName(draft)} — черновик`.slice(0, title.maxLength),
-      createdAt: now, updatedAt: now,
+      createdAt: now, updatedAt: now, dateSources:{created:"confirmed",modified:"confirmed"},
     });
   }));
   if (results.some(result => result.status === "rejected")) throw new Error("Не все заметки сохранились");
@@ -379,11 +390,12 @@ function treeFile(file, depth) {
   return row;
 }
 
+let treeSettings={};
 function renderLists() {
   clearTimeout(listTimer);
   const query = element("search").value.trim().toLocaleLowerCase();
   const all = availableNotes();
-  renderTree(all, filesInWorkspace, query);
+  renderTree(all, filesInWorkspace, query, treeSettings);
   renderBacklinks(all);
   renderCard(all);
   renderTabs();
@@ -998,7 +1010,8 @@ function makeNote(titleText = "", body = "", folderId) {
     } else folderId = newNoteFolder();
   }
   const id = crypto.randomUUID();
-  drafts.set(id, { id, title: titleText, body, folderId, vaultId: currentVault(), createdAt: Date.now() });
+  drafts.set(id, { id, title: titleText, body, folderId, vaultId: currentVault(), createdAt: Date.now(),
+    dateSources:{created:"confirmed",modified:"confirmed"} });
   toggleFiles(false);
   toggleTabs(false);
   openNote(id);
@@ -1023,54 +1036,71 @@ function toggleTabs(open) {
   element("mobile-tabs").setAttribute("aria-expanded", String(open));
 }
 
-async function importNotes() {
-  const vaultId = currentVault(), folderId = newNoteFolder();
-  const files = await hub.files.pick({ accept: ".md,.markdown,.txt", multiple: true });
-  const imported = await Promise.all(files.map(async file => ({
-    id: crypto.randomUUID(),
-    title: file.name.replace(/\.(?:md|markdown|txt)$/i, "").slice(0, title.maxLength),
-    body: (await file.text()).replace(/^\uFEFF/, ""),
-    folderId,
-    vaultId,
-    createdAt: Date.now(),
-  })));
-  for (const note of imported) {
-    const saved = { ...note, updatedAt: note.createdAt };
-    await hub.data.set(prefix + saved.id, saved);
-    notes.set(saved.id, saved);
-  }
-  if (imported.length) {
-    renderNoteIndex();
-    if (currentVault() === vaultId) openNote(imported[0].id);
-    HubUI.toast(`Импортировано ${HubUI.plural(imported.length, ["заметка", "заметки", "заметок"])}`, { icon: "check" });
+async function moveToFolder(id, folderId) {
+  const job = saveJob(id);
+  if (job.pending) await job.pending;
+  const note = getNote(id);
+  if (!visibleInVault(note) || job.conflict) throw new Error("Заметка изменилась. Откройте её заново.");
+  if ((note.folderId || null)===folderId) return;
+  queueDraft({ ...note, folderId });
+  await persist(id);
+  if (job.error || job.conflict) {
+    const current = drafts.get(id);
+    if (current?.folderId===folderId) queueDraft({ ...current, folderId:note.folderId });
+    throw new Error("Не удалось переместить заметку");
   }
 }
 
-async function importDirectory(input) {
-  if (importing) return;
-  const vaultId = currentVault();
-  const files = [...input.files].filter(file => /\.(md|markdown|txt)$/i.test(file.name) &&
-    !file.webkitRelativePath.split("/").slice(1).some(part => part.startsWith(".")));
-  input.value = "";
-  if (!files.length) { showError(new Error("В папке нет заметок Markdown")); return; }
+async function importEntries(entries, folderId, vaultId, manifest) {
+  if (importing) throw new Error("Дождитесь окончания импорта");
   importing = true;
-  let count = 0;
+  const controls = [element("import-markdown"),element("import-folder")];
+  for (const control of controls) control.disabled = true;
+  const close = HubUI.toast("Импортирую заметки…", {icon:"folder",timeout:0});
   try {
-    for (const file of files) {
-      const directories = file.webkitRelativePath.split("/").slice(1, -1);
-      const folderId = await ensureFolderPath(directories, vaultId);
-      const id = crypto.randomUUID(), now = Date.now();
-      const note = { id, vaultId, folderId, title: file.name.replace(/\.(md|markdown|txt)$/i, "").slice(0, title.maxLength),
-        body: await file.text(), createdAt: now, updatedAt: now };
-      await hub.data.set(prefix + id, note);
-      notes.set(id, note);
-      count++;
+    const folders = planFolders(vaultId,folderId),warnings=[];
+    const input=typeof entries==="function"?await entries():entries;
+    const {batch,pending,checks}=await prepare(input,manifest,{
+      vaultId,folders,existing:getNote,visible:availableNotes(),decide,warnings
+    });
+    if(warnings.length && !await question("Проверьте свойства",warnings.join("\n"),[["","Отмена"],["ok","Продолжить"]]))return;
+    if(vaultId!==currentVault()||checks.some(n=>getNote(n.id)!==n||!visibleInVault(n)||drafts.has(n.id))||
+      batch.some(({value})=>getNote(value.id)&&!checks.includes(getNote(value.id))))throw Error("Заметки изменились. Повторите импорт");
+    if(!batch.length){
+      HubUI.toast("Новых заметок нет",{icon:"check"});
+      return;
     }
+    await hub.data.batch([...folders.pending,...pending,...batch]);
+    folders.commit();
+    for (const {value} of batch) notes.set(value.id,value);
+    if(pending.length)await refreshTreeFiles();
+    treeSettings={};
+    if (vaultId===currentVault()) {
+      element("search").value = "";
+      const first = batch[0].value;
+      revealFolder(first.folderId);
+      renderNoteIndex();
+      openNote(first.id);
+      element("note-list").querySelector('[aria-current=true]')?.scrollIntoView({block:"nearest"});
+    }
+    HubUI.toast(`Импортировано ${HubUI.plural(batch.length,["заметка","заметки","заметок"])}`,{icon:"check"});
   } finally {
+    close();
+    for (const control of controls) control.disabled = false;
     importing = false;
-    renderNoteIndex();
-    if (count) HubUI.toast(`Импортировано заметок: ${count}`, { icon: "folder" });
   }
+}
+
+async function importNotes() {
+  const vaultId = currentVault(), folderId = newNoteFolder();
+  const files = await hub.files.pick({ accept: ".md,.markdown,.txt", multiple: true });
+  if (files.length) await importEntries(files.map(file=>({file,parts:[file.name]})),folderId,vaultId);
+}
+
+async function importDirectory(input) {
+  const entries = [...input.files].map(file=>({file,parts:file.webkitRelativePath.split("/")}));
+  input.value = "";
+  if (entries.length) await importEntries(entries,newNoteFolder(),currentVault());
 }
 
 async function copyPath(text) {
@@ -1106,7 +1136,7 @@ function noteActions(note) {
     ["Открыть в новой вкладке", "panel-left", () => openNote(note.id)],
     null,
     ["Создать копию", "copy", () => duplicateNote(note)],
-    ["Переместить в папку", "folder", () => openMoveDialog(note, folderId => queueDraft({ ...getNote(note.id), folderId }))],
+    ["Переместить в папку", "folder", () => openMoveDialog(note, folderId => moveToFolder(note.id,folderId))],
     ["Копировать путь", "copy", () => copyPath(notePath(note))],
     ["История версий", "history", () => {
       openNote(note.id);
@@ -1132,12 +1162,7 @@ function noteActions(note) {
       if (isHidden(notes.get(note.id))) throw new Error("Заметка недоступна");
       await hub.apps.open("repetition", { open: "knowledge-question", id: note.id });
     }],
-    ...(frontmatterRange(note.body) ? [["Свойства", "sliders-horizontal", () => {
-      openNote(note.id);
-      if (activeId === note.id && view) {
-        view.dispatch({ effects: setFrontmatterExpanded.of(!isFrontmatterExpanded(view.state)) });
-      }
-    }]] : []),
+    ["Свойства заметки", "sliders-horizontal", () => editProperties(note.id)],
     null,
     ["Переименовать", "pencil", () => { openNote(note.id); setMode(false); title.focus(); title.select(); }],
     ["Удалить", "trash-2", () => trashNote(note.id), true],
@@ -1153,6 +1178,9 @@ function openWorkspaceMenu(event, anchor = element("tree-tools")) {
     null,
     ["Импорт Markdown", "upload", importNotes],
     ["Импорт папки Markdown", "folder", () => element("vault-import").click()],
+    ["Импорт ZIP", "upload", importZip],
+    ["Экспорт хранилища в ZIP", "download", exportVault],
+    ["Порядок и даты", "sliders-horizontal", () => treePreferences(treeSettings,s=>{treeSettings=s;renderLists()})],
     ["Справка по Markdown", "keyboard", () => element("markdown-help").showModal()],
     ["Папки для новых заметок", "folder", openLocations],
     ["Переименовать хранилище", "pencil", () => showVaultDialog("rename")],
@@ -1323,15 +1351,57 @@ async function renderLibrary() {
   if (!books.length) list.textContent = "Прикрепи книгу EPUB, FB2, MOBI или AZW3 к заметке.";
 }
 
+async function editProperties(id){
+  await flushNote(id);
+  const old=notes.get(id);
+  if(!visibleInVault(old))throw Error("Заметка недоступна");
+  properties(old,async next=>{
+    if(getNote(id)!==old||!visibleInVault(old))throw Error("Заметка изменилась. Откройте её снова.");
+    if(sameContent(old,next))return;
+    const note=edited(old,next),now=Date.now();
+    await hub.data.batch([
+      {key:"versions/"+id+"/"+now+"-"+crypto.randomUUID(),value:{...old,time:now}},
+      {key:prefix+id,value:note}
+    ]);
+    notes.set(id,note);
+    if(activeId===id)openNote(id,{external:true});
+    renderNoteIndex();
+  });
+}
+
+async function consent(warnings,zip){
+  return question("Экспорт без шифрования",[
+    zip?"Все заметки и вложения будут доступны любому, кто откроет архив.":"Файл будет доступен без пароля. Для переноса вложений используйте экспорт хранилища в ZIP.",
+    ...warnings
+  ].join("\n"),[["","Отмена"],["ok","Выгрузить"]]);
+}
 async function exportNote(note = activeNote()) {
   if (!note) return;
-  const name = (note.title.trim().replace(/[\\/:*?"<>|]+/g, "–") || "Без названия") + ".md";
-  await hub.files.save(name, new Blob([note.body], { type: "text/markdown;charset=utf-8" }));
+  await flushNote(note.id);
+  note=notes.get(note.id);
+  const warnings=[],text=toMarkdown(note,note.body,warnings);
+  if(await consent(warnings,false))await hub.files.save(safeName(note.title)+".md", new Blob([text], { type: "text/markdown;charset=utf-8" }));
+}
+async function exportVault(){
+  const vault=currentVault(),warnings=[];
+  if(!await consent([],true))return;
+  await Promise.all(availableNotes().map(n=>flushNote(n.id)));
+  if(vault!==currentVault())throw Error("Хранилище изменилось");
+  const files=await archive(availableNotes(),folderChoices(),findNote,warnings);
+  if(warnings.length&&!await question("Исходные свойства",warnings.join("\n"),[["","Отмена"],["ok","Выгрузить"]]))return;
+  await hub.files.save(safeName(vaultName())+".zip",files);
+}
+async function importZip(){
+  const vault=currentVault(),folder=newNoteFolder();
+  const [file]=await hub.files.pick({accept:".zip",multiple:false});
+  if(!file)return;
+  const {entries,manifest}=await unpack(file);
+  await importEntries(entries,folder,vault,manifest);
 }
 
 async function showHistory() {
   const id = activeId;
-  const created = getNote(id)?.createdAt, date = element("history-created");
+  const created = time(getNote(id)?.createdAt), date = element("history-created");
   date.hidden = !Number.isFinite(created);
   date.textContent = date.hidden ? "" : `Создано ${noteDate.format(created)}`;
   const list = element("history-list");
@@ -1381,6 +1451,7 @@ async function start() {
   hub.data.watch(prefix, receiveChanges);
   hub.data.watch(trashPrefix, receiveTrashChanges);
   await initializeFolders({
+    importNotes: importEntries, moveToFolder, getNote,
     changed: renderNoteIndex, treeChanged: renderLists, noteRow: treeNote, fileRow: treeFile,
     isTrashed: id => trash.has(id), context: openContextMenu,
     makeNote: folderId => makeNote("", "", folderId), trashFolder,
@@ -1399,6 +1470,7 @@ async function start() {
     if (view === editor) editor.dispatch({ effects: dataviewDataReady.of(null) });
   });
   element("new-note").addEventListener("click", () => makeNote());
+  element("import-folder").onclick = () => element("vault-import").click();
   element("import-markdown").onclick = () => void importNotes().catch(showError);
   element("export-markdown").onclick = () => void exportNote().catch(showError);
   bindReading();

@@ -30,6 +30,7 @@ window.HubAnalysis = (() => {
       const blocks = root.querySelectorAll("[data-analysis][data-card]");
       if (!blocks.length) return;
       if (priority && (!data.priorityCategories.size || !root.querySelector('[data-analysis="days"]'))) priority = false;
+      const brief = root.hasAttribute("data-brief");
       const tracked = M.series({ metric:"minutes" },data,span,now);
       const all = tracked.rows;
       const calendar = M.series({metric:"plannedTime",chart:"bars",group:"day"},data,span,now);
@@ -58,7 +59,7 @@ window.HubAnalysis = (() => {
           const value = sum(values), prior = sum(old);
           return {key, values, sample:values[0] || old[0], value, old:prior,
             current:share ? ratio(value,total) : value, prior:share ? ratio(prior,previous) : prior};
-        }).sort((a,b)=> (ref ? Math.abs(delta(b.current,b.prior))-Math.abs(delta(a.current,a.prior)) : 0)
+        }).sort((a,b)=> (ref && !brief ? Math.abs(delta(b.current,b.prior))-Math.abs(delta(a.current,a.prior)) : 0)
           || b.value-a.value || b.old-a.old);
         const diff = total - previous;
         const leaders = ranked.filter(r=> (r.value-r.old)*diff>0).sort((a,b)=>Math.abs(b.value-b.old)-Math.abs(a.value-a.old)).slice(0,2);
@@ -122,7 +123,8 @@ window.HubAnalysis = (() => {
         if (plan && root.querySelector('[data-analysis="days"]')) drawn.set("overview-plan",{
           card:{title:"План календаря",chart:"bars",group:"day",metric:"plannedTime"},span,result:calendar});
         const baseline = plan ? schedule : oldDates.map(d=>sum(earlierDays.get(d)||[]));
-        const scaleMax = Math.max(1,max,...baseline);
+        const axis = window.HubBrief.scale(Math.max(max,...baseline),true);
+        const scaleMax = brief ? axis.max : Math.max(1,max,...baseline);
         const activity = row => !focus || (focus.kind==="day" ? row.date===focus.key : row[by]===focus.key);
         const noTime = priority && !data.priorityCategories.size ? "" : `<p class="hub-muted">Нет записей за этот период. Выберите другие даты или добавьте занятие в Хроносе.</p>`;
         function bars() {
@@ -141,12 +143,12 @@ window.HubAnalysis = (() => {
               const label = new Date(d+"T12:00").toLocaleDateString("ru",{weekday:"short",day:"numeric"});
               const hint = date(d)+" · "+hm(value)+(plan ? " · план "+hm(schedule[i]) : ref ? " · "+date(oldDates[i])+" · "+hm(baseline[i])+" · "+signed(value-baseline[i]) : "");
               return `<button type="button" data-an-day="${d}" title="${hint}" aria-description="${hint}" aria-pressed="${focus?.kind==="day"&&focus.key===d}">
-                <b>${duration(value)}</b><span style="height:${value/scaleMax*118}px">${cats.map(([key])=>{
+                <b>${duration(value)}</b><span style="height:calc(var(--plot-height,118px) * ${value/scaleMax})">${cats.map(([key])=>{
                   const section=parts.get(key)||[];
                   if (!section.length) return "";
                   const bright = sum(section.filter(activity)), v=sum(section);
                   return [bright,v-bright].map((n,i)=>n>0?`<i style="background:${esc(color(section[0]))};height:${100*n/value}%;opacity:${i?.22:1}"></i>`:"").join("");
-                }).join("")}</span><small>${esc(label)}${plan||ref?`<i class="an-marker" style="bottom:calc(100% + ${6+baseline[i]/scaleMax*118}px)"></i>`:""}</small></button>`;
+                }).join("")}</span><small>${esc(label)}${plan||ref?`<i class="an-marker" style="bottom:calc(100% + var(--marker-gap,6px) + var(--plot-height,118px) * ${baseline[i]/scaleMax})"></i>`:""}</small></button>`;
             }).join("")}</div>`}`;
         }
         function table() {
@@ -157,6 +159,12 @@ window.HubAnalysis = (() => {
             return d==null?"—":share?signedNumber(d)+" п. п.":signed(d);
           };
           const scale = Math.max(1,...ranked.map(r=>ref?Math.abs(delta(r.current,r.prior)):r.value));
+          if (brief) return `<div class="an-summary"><div class="hub-segmented">${control("category","Категории",by==="category")}${control("activity","Дела",by==="activity")}</div>
+            <div class="hub-segmented">${control("time","Время",!share)}${control("share","Доля",share)}</div></div>
+            ${!ranked.length?noTime:`<div class="brief-row an-caption"><span>${by==="activity"?"Занятие":"Категория"}</span><span>${share?"Доля":"Время"}</span><span>${ref?"Изменение":share?"Время":"Доля"}</span></div>
+            <div class="brief-rows">${ranked.map((r,i)=>`<button type="button" class="brief-row" data-an-group="${i}" aria-pressed="${focus?.kind==="group"&&focus.key===r.key}" title="${ref?"Ранее · "+value(r.prior):r.values.length+" зап."}">
+              <span style="--swatch:${esc(color(r.sample))}">${esc(r.key)}<i style="--pct:${100*r.value/(total||1)}%"></i></span>
+              <b>${value(r.current)}</b><span>${ref?change(r):share?hm(r.value):percent(ratio(r.value,total))}</span></button>`).join("")}</div>`}`;
           return `<div class="an-summary"><div class="hub-segmented">${control("category","Категории",by==="category")}${control("activity","Дела",by==="activity")}</div>
             <div class="hub-segmented">${control("time","Время",!share)}${control("share","Доля",share)}</div></div>
             ${ref&&leaders.length?`<p class="an-caption">Наибольший ${diff>0?"прирост":"спад"} · ${leaders.map(r=>esc(r.key)).join(" и ")} · ${signed(contribution)}${fraction}</p>`:""}
@@ -191,6 +199,10 @@ window.HubAnalysis = (() => {
           const box = block.querySelector("[data-chart]");
           const kind = block.dataset.analysis;
           box.innerHTML = ({days:bars,groups:table,rhythm,inbox})[kind]();
+          if (brief && kind==="days") {
+            const bars = box.querySelector(".an-bars");
+            if (bars) bars.outerHTML=axis.wrap(bars.outerHTML);
+          }
           box.onclick = e=>{
             const btn=e.target.closest("button");
             if (!btn) return;
@@ -214,6 +226,16 @@ window.HubAnalysis = (() => {
           };
         }
         const grid=root.querySelector(".dashboard-grid");
+        if (brief) {
+          const label = priority ? "На приоритетные занятия" : "На занятия";
+          const lead = ref && Math.round(diff) ? `${label} ушло на ${hm(Math.abs(diff))} ${diff>0?"больше":"меньше"}, чем за период сравнения.` :
+            `${label} ушло ${hm(total)}. Дней с занятиями · ${days.size} из ${dates.length}.`;
+          const fraction = Math.abs(contribution)<=Math.abs(diff) && diff ? " ("+Math.round(100*contribution/diff)+" % изменения)" : "";
+          const detail = ref && leaders.length && Math.round(diff) ?
+            `${diff>0?"Наибольший прирост":"Наибольшее снижение"} — ${leaders.map(r=>"«"+r.key+"»").join(" и ")} · ${signed(contribution)}${fraction}.` :
+            ranked[0]?.value ? `Больше всего времени заняло «${ranked[0].key}» · ${hm(ranked[0].value)}.` : "";
+          window.HubBrief.story(grid,dates.length,[lead,detail]);
+        }
         grid.querySelector(".an-detail")?.remove();
         grid.classList.toggle("an-inspecting",!!focus);
         if (!focus) return;

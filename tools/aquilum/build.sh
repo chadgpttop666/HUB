@@ -13,9 +13,9 @@ app="$checkout/aquilum-app"
 git -C "$checkout" submodule update --init --depth 1 aquilum-app/vendor/foliate-js
 stage="$(mktemp -d "$app/.hub-knowledge.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
-cp "$root/tools/aquilum/"{index.html,main.js,app.css,graph-gateway.js,note-history.js,aquilum-events.js,vite.config.mjs,attachments.js,folders.js,vaults.js,context-menu.js,reader.js,dataview-gateway.js,image-controls.js,pdf-reader.js,xlsx.js,excel-view.js,markdown-tools.js,books-reader.js,document-reader.css} "$stage/"
+cp "$root/tools/aquilum/"{index.html,main.js,app.css,graph-gateway.js,note-history.js,aquilum-events.js,vite.config.mjs,attachments.js,note-import.js,metadata.js,portable.js,properties.js,folders.js,vaults.js,context-menu.js,reader.js,dataview-gateway.js,image-controls.js,pdf-reader.js,xlsx.js,excel-view.js,markdown-tools.js,books-reader.js,document-reader.css} "$stage/"
 mkdir "$stage/node_modules"
-for package in pdfjs-dist fflate; do
+for package in pdfjs-dist fflate yaml; do
   if [[ ! -d "$root/node_modules/$package" ]]; then
     printf 'Установите зависимости в корне HUB командой npm ci.\n' >&2
     exit 1
@@ -37,6 +37,7 @@ target="$root/apps/knowledge"
 rm -rf "$target/assets"
 cp -R "$stage/dist/." "$target/"
 cp "$checkout/LICENSE" "$target/LICENSE.md"
+cp "$root/node_modules/yaml/LICENSE" "$target/YAML-LICENSE.txt"
 cp "$app/vendor/foliate-js/LICENSE" "$target/FOLIATE-LICENSE.txt"
 book_reader="$root/apps/books/reader"
 rm -rf "$book_reader"

@@ -27,6 +27,8 @@ struct Note {
     path: String,
     folder: String,
     body: String,
+    created: Option<String>,
+    modified: Option<String>,
     created_at: i64,
     updated_at: i64,
     tags: Vec<String>,
@@ -72,7 +74,16 @@ fn run(request: QueryRequest) -> Result<execute::QueryOutput, String> {
         .map(|note| Row {
             relative: note.path.clone(), source: note.id.clone(), name: note.name.clone(), folder: note.folder.clone(),
             created: note.created_at.saturating_mul(1_000_000), modified: note.updated_at.saturating_mul(1_000_000),
-            size: note.body.len() as i64, fields: search::fields::indexed_fields(&note.body), tasks: search::tasks::note_tasks(&note.body),
+            size: note.body.len() as i64, fields: {
+                let mut fields = search::fields::indexed_fields(&note.body);
+                for (key, value) in [("created", &note.created), ("modified", &note.modified)] {
+                    fields.retain(|field| !field.key.eq_ignore_ascii_case(key));
+                    if let Some(text) = value {
+                        fields.push(search::fields::Field::scalar(key.to_owned(),text.clone()));
+                    }
+                }
+                fields
+            }, tasks: search::tasks::note_tasks(&note.body),
         }).collect();
     search::note_date::take_now_used();
     let mut result = execute::run(&query, rows)?;

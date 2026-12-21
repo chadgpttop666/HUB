@@ -1,3 +1,5 @@
+import {iso,time} from "./metadata.js";
+import { collectDrop } from "./note-import.js";
 import { currentVault, vaultOf } from "./vaults.js";
 import { contextRow } from "./context-menu.js";
 
@@ -110,20 +112,27 @@ async function saveFolder(folder) {
   folders.set(folder.id, folder);
 }
 
-export async function ensureFolderPath(parts, vaultId) {
-  let parent = null;
-  for (const name of parts) {
-    if (!name || name === "." || name === ".." || /[\\/]/.test(name)) throw new Error("Путь содержит недопустимое название папки");
-    let folder = [...folders.values()].find(entry => vaultOf(entry) === vaultId &&
-      (entry.parent || null) === parent && !folderIsHidden(entry.id) && entry.name.toLocaleLowerCase() === name.toLocaleLowerCase());
-    if (!folder) {
-      folder = { id: crypto.randomUUID(), vaultId, name, parent };
-      if (vaultId !== currentVault()) throw new Error("Хранилище изменилось во время импорта");
-      await saveFolder(folder);
+// Stage directories and notes in a single hub.data.batch, so a failed import
+// never leaves behind a half-created hierarchy.
+export function planFolders(vaultId, base) {
+  if (currentVault()!==vaultId || (base && !validFolder(base))) throw new Error("Папка назначения изменилась");
+  const pending = [], index = new Map();
+  const key = (parent,name) => JSON.stringify([parent || null,name.normalize().toLocaleLowerCase()]);
+  for (const folder of folders.values()) if (validFolder(folder.id)) index.set(key(folder.parent,folder.name),folder.id);
+  function resolve(parts) {
+    let parent = base;
+    for (const name of parts) {
+      const path = key(parent,name);
+      if (!index.has(path)) {
+        const id = crypto.randomUUID();
+        pending.push({key:prefix+id, value:{id,vaultId,parent,name}});
+        index.set(path,id);
+      }
+      parent = index.get(path);
     }
-    parent = folder.id;
+    return parent;
   }
-  return parent;
+  return {resolve,pending,commit:()=>pending.forEach(({key,value})=>assign(key,value))};
 }
 
 function editFolder(folder, create) {
@@ -173,6 +182,13 @@ function inlineEditor(folder, depth) {
   return form;
 }
 
+function grip() {
+  const handle = icon("ellipsis-vertical");
+  handle.className = "tree-note-grip";
+  handle.title = "Перетащите в папку или в корень";
+  return handle;
+}
+
 function icon(name) {
   const node = document.createElement("i");
   node.dataset.icon = name;
@@ -200,10 +216,192 @@ const groupOrder = group => {
   const saved = hub.data.peek(groupKey(group));
   return Array.isArray(saved) ? saved : [];
 };
-let dragged = null, marked = null;
+const root = document.getElementById("tree-root");
+const hint = document.createElement("div");
+hint.className = "tree-drag-hint hub-glass";
+hint.hidden = true;
+hint.append(document.createElement("strong"), document.createElement("span"));
+document.body.append(hint);
+let marked, hoverTimer, scrollFrame, pointer, position, nativeTarget;
+const warn = issue => HubUI.toast(issue.message || String(issue), {tone:"warning",icon:"circle-alert"});
+
 function clearMark() {
+  clearTimeout(hoverTimer);
   marked?.removeAttribute("data-note-drop");
   marked = null;
+}
+
+function endDrag() {
+  clearMark();
+  cancelAnimationFrame(scrollFrame);
+  scrollFrame = 0;
+  position = null;
+  pointer = null;
+  tree.querySelector("[data-moving]")?.removeAttribute("data-moving");
+  hint.hidden = true;
+}
+
+function destination(x,y,source) {
+  const hit = document.elementFromPoint(x,y);
+  const row = hit?.closest(".tree-row");
+  if (row?.dataset.folder) {
+    const folder = row.dataset.folder;
+    if (!validFolder(folder) || (source?.folder && folderTrail(folder).some(f=>f.id===source.id))) return null;
+    return {row,folder};
+  }
+  if (row?.dataset.note) {
+    if (source?.id===row.dataset.note || source?.folder) return null;
+    const folder = row.dataset.noteGroup || null;
+    if (source && source.group===folder && !document.getElementById("search").value.trim()) {
+      const rect = row.getBoundingClientRect();
+      return {row,folder,order:y>rect.top+rect.height/2?"after":"before"};
+    }
+    return {row:tree.querySelector(`[data-folder="${CSS.escape(folder || "")}"]`) || root,folder};
+  }
+  if (root.contains(hit) || hit===tree) return {row:root,folder:null};
+  if (!source && hit && !hit.closest("dialog")) {
+    const folder = newNoteFolder();
+    return {row:tree.querySelector(`[data-folder="${CSS.escape(folder || "")}"]`) || root,folder};
+  }
+  return null;
+}
+
+function updateDrag(x,y,source) {
+  position = {x,y,source};
+  const target = destination(x,y,source);
+  const label = source ? source.title : "Импорт Markdown";
+  if (marked!==target?.row) {
+    clearMark();
+    marked = target?.row;
+    if (marked?.getAttribute("aria-expanded")==="false") {
+      hoverTimer = setTimeout(()=>{
+        if (!position || !validFolder(target.folder)) return;
+        revealFolder(target.folder);
+        api.treeChanged();
+        updateDrag(position.x,position.y,position.source);
+      },550);
+    }
+  }
+  if (target) marked.dataset.noteDrop = target.order || "inside";
+  if (source) tree.querySelector(`[data-${source.folder?"folder":"note"}="${CSS.escape(source.id)}"]`)?.setAttribute("data-moving","");
+  hint.firstChild.textContent = label;
+  hint.lastChild.textContent = !target ? "Сюда переместить нельзя" : target.order ?
+    (target.order==="after"?"После":"Перед")+" «"+target.row.querySelector("span").textContent+"»" :
+    (source ? "Переместить" : "Добавить")+(target.folder ? " в «"+folderPath(target.folder)+"»" : " в корень хранилища");
+  hint.hidden = false;
+  hint.style.left = Math.max(0,Math.min(x+14,innerWidth-hint.offsetWidth-6))+"px";
+  hint.style.top = (y+hint.offsetHeight+20<innerHeight ? y+14 : Math.max(0,y-hint.offsetHeight-12))+"px";
+  if (!scrollFrame) scrollFrame=requestAnimationFrame(scrollTree);
+  return target;
+}
+
+function scrollTree() {
+  scrollFrame=0;
+  if (!position) return;
+  const {x,y,source} = position, box = tree.getBoundingClientRect();
+  if (x<box.left || x>box.right || y<box.top || y>box.bottom) return;
+  const old=tree.scrollTop;
+  tree.scrollTop += y<box.top+28 ? -6 : y>box.bottom-28 ? 6 : 0;
+  if (tree.scrollTop!==old) updateDrag(x,y,source);
+}
+
+async function relocate(source,target,undo=false) {
+  if (!target || source.vault!==currentVault()) return;
+  const {folder,row,order} = target;
+  if (folder && !validFolder(folder)) return;
+  if (order) return moveNote(folder || "",source.id,row.dataset.note,order==="after");
+  const previous = source.folder ? folderOf(source.id)?.parent : api.getNote(source.id)?.folderId;
+  if ((previous || null)!==source.group || source.group===folder) return;
+  if (source.folder) {
+    if (!validFolder(source.id)) return;
+    await saveFolder({...folderOf(source.id),parent:folder});
+  } else await api.moveToFolder(source.id,folder);
+  if (source.vault!==currentVault()) return;
+  revealFolder(folder);
+  selected = folder;
+  document.getElementById("search").value="";
+  api.changed();
+  const moved = tree.querySelector(`[data-${source.folder?"folder":"note"}="${CSS.escape(source.id)}"]`);
+  moved?.focus({preventScroll:true});
+  moved?.scrollIntoView({block:"nearest"});
+  moved?.setAttribute("data-arrived","");
+  setTimeout(()=>moved?.removeAttribute("data-arrived"),700);
+  if (undo) HubUI.toast("Перемещение отменено",{icon:"check"});
+  else HubUI.toast(folder ? "Перемещено в «"+folderPath(folder)+"»" : "Перемещено в корень хранилища",{
+    icon:"folder",action:"Отменить",timeout:4500,
+    onAction:()=>void relocate({...source,group:folder},{folder:source.group},true).catch(warn)
+  });
+}
+
+function bindDrops() {
+  root.onclick = ()=>{ selected=null; api.treeChanged(); };
+  // Pointer capture also works when the native WebView owns HTML file drops.
+  tree.addEventListener("pointerdown",event=>{
+    const row=event.target.closest(".tree-note,.tree-folder");
+    if (!row || event.button!==0 || !event.isPrimary || (event.pointerType==="touch" && !event.target.closest(".tree-note-grip"))) return;
+    const folder=!!row.dataset.folder, id=row.dataset.folder || row.dataset.note;
+    pointer={id,folder,title:row.querySelector("span").textContent || "Без названия",vault:currentVault(),
+      group:(folder ? folderOf(id).parent : row.dataset.noteGroup) || null, pid:event.pointerId,x:event.clientX,y:event.clientY};
+  });
+  document.addEventListener("pointermove",event=>{
+    if (!pointer || pointer.pid!==event.pointerId) return;
+    if (!pointer.active) {
+      if (Math.hypot(event.clientX-pointer.x,event.clientY-pointer.y)<5) return;
+      pointer.active=true;
+      tree.setPointerCapture(event.pointerId);
+    }
+    event.preventDefault();
+    updateDrag(event.clientX,event.clientY,pointer);
+  });
+  document.addEventListener("pointerup",event=>{
+    if (!pointer || pointer.pid!==event.pointerId) return;
+    const source=pointer, target=source.active && destination(event.clientX,event.clientY,source);
+    endDrag();
+    if (target) void relocate(source,target).catch(warn);
+  });
+  // Touch transfers implicit capture from the grip. Its loss bubbles through the tree.
+  tree.addEventListener("lostpointercapture",event=>{
+    if (event.target===tree && event.pointerId===pointer?.pid) endDrag();
+  });
+  document.addEventListener("pointercancel",endDrag);
+  window.addEventListener("blur",endDrag);
+  document.addEventListener("keydown",event=>{
+    if (pointer && event.key==="Escape") { event.preventDefault(); event.stopPropagation(); endDrag(); }
+  },true);
+  const files = event=>Array.from(event.dataTransfer?.types || []).includes("Files");
+  document.addEventListener("dragover",event=>{
+    if (!files(event) || document.querySelector("dialog[open]")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect="copy";
+    updateDrag(event.clientX,event.clientY);
+  },true);
+  document.addEventListener("dragleave",event=>{ if (!event.relatedTarget && !pointer) endDrag(); },true);
+  document.addEventListener("drop",event=>{
+    if (!files(event) || document.querySelector("dialog[open]")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const target=destination(event.clientX,event.clientY);
+    endDrag();
+    if (target) void api.importNotes(()=>collectDrop(event.dataTransfer),target.folder,currentVault()).catch(warn);
+  },true);
+  // Only the shell sees the original OS paths. Freeze the destination before disk I/O.
+  hub.on("knowledge.drag",point=>{
+    if (!point) { endDrag(); return; }
+    if (!document.querySelector("dialog[open]")) updateDrag(point.x,point.y);
+  });
+  hub.on("knowledge.drop",({x,y,token})=>{
+    const target=destination(x,y);
+    nativeTarget=target && !document.querySelector("dialog[open]") ? {token,folder:target.folder,vault:currentVault()} : null;
+    endDrag();
+  });
+  hub.on("knowledge.files",({token,entries})=>{
+    if (!nativeTarget || nativeTarget.token!==token) return;
+    const {folder,vault}=nativeTarget;
+    nativeTarget=null;
+    void api.importNotes(entries,folder,vault).catch(warn);
+  });
+  hub.on("app.visibility",visible=>{ if (!visible) { nativeTarget=null; endDrag(); } });
 }
 
 async function moveNote(group, id, target, after) {
@@ -238,7 +436,11 @@ export function reorderTreeNote(note, getNote, label) {
   if (after !== row) after.after(row);
 }
 
-export function renderTree(notes, files, search) {
+export function renderTree(notes, files, search, settings={}) {
+  if(settings.from||settings.to)notes=notes.filter(note=>{
+    const d=iso(note[settings.field])?.slice(0,10);
+    return d&&(!settings.from||d>=settings.from)&&(!settings.to||d<=settings.to);
+  });
   const oldInput = tree.querySelector(".tree-edit input");
   if (editing && oldInput && document.activeElement === oldInput) {
     editing.name = oldInput.value;
@@ -287,6 +489,7 @@ export function renderTree(notes, files, search) {
         const name = document.createElement("span");
         name.textContent = folder.name;
         row.append(icon(opened ? "chevron-down" : "chevron-right"), icon("folder"), name);
+        row.append(grip());
         row.onclick = () => {
           selected = folder.id;
           if (opened) expansion().delete(folder.id); else expansion().add(folder.id);
@@ -304,18 +507,14 @@ export function renderTree(notes, files, search) {
     if (editing?.create && editing.parent === parent) fragment.append(inlineEditor(editing, depth));
     renderFolders(byParent.get(parent) || [], depth);
     const rank = new Map(groupOrder(parent).map((id, index) => [id, index]));
-    const sortedNotes = [...(byFolder.get(parent) || [])].sort((a, b) =>
+    const sortedNotes = [...(byFolder.get(parent) || [])].sort(settings.order ?
+      (a,b)=>(time(b[settings.order])||-Infinity)-(time(a[settings.order])||-Infinity)||treeOrder(a,b) : (a, b) =>
       (rank.get(a.id) ?? rank.size) - (rank.get(b.id) ?? rank.size) || treeOrder(a, b));
     for (const note of sortedNotes) {
       const row = api.noteRow(note, depth);
       row.dataset.noteGroup = parent || "";
-      if (!search && sortedNotes.length > 1) {
-        row.draggable = true;
-        row.title = "Перетащите заметку. Alt+↑ / Alt+↓ — переместить с клавиатуры.";
-        const handle = icon("ellipsis-vertical");
-        handle.className = "tree-note-grip";
-        row.append(handle);
-      }
+      row.title = "Перетащите в папку или в корень. Alt+↑ / Alt+↓ — изменить порядок.";
+      row.append(grip());
       fragment.append(row);
     }
     for (const file of [...(fileRows.get(parent) || [])].sort(treeOrder)) fragment.append(api.fileRow(file, depth));
@@ -340,36 +539,10 @@ export async function initializeFolders(callbacks) {
     api.changed();
   });
   hub.data.watch(orderPrefix, (_, { source }) => { if (source === "external") api.treeChanged(); });
-  tree.addEventListener("dragstart", event => {
-    const row = event.target.closest("[data-note][draggable=true]");
-    if (!row) return;
-    dragged = { id: row.dataset.note, group: row.dataset.noteGroup };
-    event.dataTransfer.setData("application/x-hub-note-order", dragged.id);
-    event.dataTransfer.effectAllowed = "move";
-  });
-  tree.addEventListener("dragover", event => {
-    const row = event.target.closest("[data-note]");
-    if (!dragged || !row || row.dataset.note === dragged.id || row.dataset.noteGroup !== dragged.group) { clearMark(); return; }
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "move";
-    clearMark();
-    const box = row.getBoundingClientRect();
-    row.dataset.noteDrop = event.clientY > box.top + box.height / 2 ? "after" : "before";
-    marked = row;
-  });
-  tree.addEventListener("dragend", () => { clearMark(); dragged = null; });
-  tree.addEventListener("drop", event => {
-    if (!dragged || !marked) return;
-    event.preventDefault();
-    const { id, group } = dragged;
-    void moveNote(group, id, marked.dataset.note, marked.dataset.noteDrop === "after").catch(issue =>
-      HubUI.toast(issue.message, { tone: "warning", icon: "circle-alert" }));
-    clearMark();
-    dragged = null;
-  });
+  bindDrops();
   tree.addEventListener("keydown", event => {
-    const row = event.target.closest("[data-note][draggable=true]");
-    if (!row || !event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
+    const row = event.target.closest("[data-note][data-note-group]");
+    if (!row || document.getElementById("search").value.trim() || !event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
     const down = event.key === "ArrowDown";
     const adjacent = down ? row.nextElementSibling : row.previousElementSibling;
     if (!adjacent?.dataset.note || adjacent.dataset.noteGroup !== row.dataset.noteGroup) return;

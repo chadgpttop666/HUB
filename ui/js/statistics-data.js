@@ -3,15 +3,16 @@ import { inboxMetricPrefix } from "./state.js";
 import { dayModel, dayPrefix, legacyGoals, legacyPlanKey as planKey, shiftDay, timeOnDay } from "./my-day-data.js";
 
 const dayMs = 86400000;
+const recordPrefix = "localstorage/tb-record%2Fr-";
 const repetitionKeys = [planKey, "localstorage/tb-log", "localstorage/tb-meta"];
 
 export function affectsStatistics(app, keys) {
   if (app === "hub") return !keys?.length || keys.some(key => [dayPrefix, "inbox/", "deliveries/", inboxMetricPrefix].some(prefix => key.startsWith(prefix)));
   if (app === "calendar") return !keys?.length || keys.some(key => key.startsWith("events/"));
-  if (app === "nine-lists") return !keys?.length || keys.some(key => key === "organization" || key.startsWith("records/"));
+  if (app === "nine-lists") return !keys?.length || keys.some(key => key === "organization" || key.startsWith("records/") || key.startsWith("project-steps/"));
   if (app === "knowledge") return !keys?.length || keys.some(key => key.startsWith("notes/"));
   if (app === "books") return !keys?.length || keys.some(key => /^(books|evaluation|reading)\//.test(key));
-  return app === "repetition" && (!keys?.length || keys.some(key => repetitionKeys.includes(key)));
+  return app === "repetition" && (!keys?.length || keys.some(key => repetitionKeys.includes(key) || key === "localstorage/tb-records" || key.startsWith(recordPrefix)));
 }
 
 function reportDates(first, after, cap = 366) {
@@ -57,7 +58,7 @@ export async function chronosTodayCard(builtIn, now = Date.now()) {
     timer: current?.id ?? null, action: { label: "Открыть", open: "journal" } };
 }
 
-export async function statisticsReport(first, after, builtIn, state) {
+export async function statisticsReport(first, after, builtIn, state, withTopics = false) {
   const { validDate, occursOn, interval } = window.HubCalendar;
   const dates = reportDates(first, after), start = Date.parse(first);
   const read = (app, keys) => readData(builtIn, app, keys);
@@ -83,6 +84,7 @@ export async function statisticsReport(first, after, builtIn, state) {
 
   const reviews = dates.map(date => ({ date, answers: 0, remembered: 0, graded: 0, sessions: 0, seconds: 0 }));
   const log = repetition["localstorage/tb-log"];
+  const questions = new Map();
   if (Array.isArray(log)) for (const entry of log) {
     if (!Array.isArray(entry) || !Number.isInteger(entry[0])) continue;
     const day = reviews[entry[0] - start / dayMs];
@@ -91,6 +93,11 @@ export async function statisticsReport(first, after, builtIn, state) {
     if (entry[2] === 0 || entry[2] === 1) {
       day.graded++;
       day.remembered += entry[2];
+      if (!withTopics) continue;
+      const count = questions.get(entry[1]) || { graded: 0, remembered: 0 };
+      count.graded++;
+      count.remembered += entry[2];
+      questions.set(entry[1], count);
     }
   }
   const plan = repetition[planKey];
@@ -110,10 +117,51 @@ export async function statisticsReport(first, after, builtIn, state) {
       filled: row.cells.some(cell => cell.text !== "—"),
     })),
     goals: dates.map(date => myDay.summary(date)),
-    tasks: taskReport(dates, lists),
+    ...taskReport(dates, lists),
+    ...(withTopics && { reviewTopics: questions.size ? await reviewTopics(questions) : [] }),
     books: bookReport(dates, books, activity),
     available: { lists: builtIn("nine-lists"), knowledge: builtIn("knowledge") },
     creations: creationReport(inbox.days, lists, knowledge, state.inboxMetrics) };
+}
+
+// Merge the original array with later per-record writes and tombstones, as in
+// Repetition.loadRecords. Only aggregated counts leave the host.
+async function reviewTopics(questions) {
+  const { json } = await core.dump("repetition", "localstorage");
+  const unpack = value => {
+    if (typeof value !== "string") return value;
+    try { return JSON.parse(value); } catch { return null; }
+  };
+  const legacy = unpack(json["localstorage/tb-records"]);
+  const records = new Map();
+  const path = id => recordPrefix + encodeURIComponent(encodeURIComponent(id));
+  if (Array.isArray(legacy)) legacy.forEach((row,i) => {
+    if (row) records.set(path(row.id || "legacy-"+i), row);
+  });
+  for (const [key, value] of Object.entries(json)) {
+    if (!key.startsWith(recordPrefix)) continue;
+    const item = unpack(value);
+    if (item?.deleted) records.delete(key);
+    else if (item?.record?.id && key === path(item.record.id)) records.set(key, item.record);
+  }
+  const totals = new Map();
+  function add(topic, count) {
+    const row = totals.get(topic) || { topic, graded: 0, remembered: 0 };
+    row.graded += count.graded;
+    row.remembered += count.remembered;
+    totals.set(topic,row);
+  }
+  for (const { topics, questions: cards } of records.values()) {
+    if (!Array.isArray(cards)) continue;
+    const topic = Array.isArray(topics) && topics.find(t=>typeof t==="string" && t.trim());
+    for (const card of cards) {
+      if (!card?.id || !questions.has(card.id)) continue;
+      add(topic ? topic.trim() : null, questions.get(card.id));
+      questions.delete(card.id);
+    }
+  }
+  for (const count of questions.values()) add(null,count);
+  return [...totals.values()];
 }
 
 function bookReport(dates, store, activity) {
@@ -167,7 +215,10 @@ function listRecords(lists) {
   return Object.entries(lists).flatMap(([key, record]) => {
     if (!record?.id || key !== `records/${record.id}` || record.trashedAt) return [];
     const placement = placements?.[record.id];
-    return [placement && (placement.recordRevision ?? null) === (record.placementRevision ?? null) ? { ...record, ...placement } : record];
+    if (!placement || (placement.recordRevision ?? null) !== (record.placementRevision ?? null)) return [record];
+    // Moving a completed item back to an active list clears its completion
+    // even if the placement JSON omits the optional completion fields.
+    return [{ ...record, list:placement.list, completedAt:placement.completedAt, completedFrom:placement.completedFrom }];
   });
 }
 
@@ -177,12 +228,27 @@ function taskReport(dates, lists) {
     const d = new Date(value ?? NaN);
     return Number.isFinite(+d) ? days.get(localDate(d)) : null;
   };
+  const today = localDate(new Date());
+  const openTasks = { date: today, count: 0, age: [0,0,0,0,0], lists: { backlog:0, projects:0, waiting:0, someday:0 } };
   for (const record of listRecords(lists)) {
-    const created = lookup(record.created), completed = lookup(record.completedAt);
+    const link = record.projectStep;
+    const step = link && lists[`project-steps/${link.projectId}/${link.stepId}`];
+    const linked = step && !step.deleted && step.id===link.stepId && step.projectId===link.projectId;
+    const done = linked ? step.completed : record.list==="done" || !!record.completedAt;
+    const completedAt = linked ? step.completedAt : record.completedAt;
+    const created = lookup(record.created), completed = done && lookup(completedAt);
+    const list = record.list==="done" ? record.completedFrom?.list || "backlog" : record.list;
+    if (!done && Object.hasOwn(openTasks.lists, list)) {
+      const start = new Date(record.created ?? NaN);
+      const age = Number.isFinite(+start) ? (Date.parse(today)-Date.parse(localDate(start)))/dayMs : NaN;
+      openTasks.count++;
+      openTasks.lists[list]++;
+      openTasks.age[!(age>=0) ? 4 : age<=7 ? 0 : age<=14 ? 1 : age<=30 ? 2 : 3]++;
+    }
     if (created) created.created++;
     if (completed) {
       completed.completed++;
-      const daysToComplete = (new Date(record.completedAt) - new Date(record.created)) / dayMs;
+      const daysToComplete = (new Date(completedAt) - new Date(record.created ?? NaN)) / dayMs;
       if (Number.isFinite(daysToComplete) && daysToComplete >= 0) completed.leadTimes.push(daysToComplete);
     }
   }
@@ -190,7 +256,7 @@ function taskReport(dates, lists) {
     const day = lookup(record?.completedAt);
     if (day) day.steps++;
   }
-  return [...days.values()];
+  return { tasks:[...days.values()], openTasks };
 }
 
 export async function dayReviewSources(date, builtIn) {
@@ -221,7 +287,7 @@ export async function dayReviewSources(date, builtIn) {
     calendar: Object.entries(calendar).filter(([key, event]) => key.startsWith("events/") && event?.date && occursOn(event, next) && event.time)
       .sort(([, a], [, b]) => a.time.localeCompare(b.time)).map(([, event]) => ({ title: event.title, detail: event.time })),
     ms: timeOnDay(records, date),
-    completed: taskReport([date], lists)[0].completed,
+    completed: taskReport([date], lists).tasks[0].completed,
   };
 }
 
@@ -236,7 +302,7 @@ function creationReport(inboxDays, lists, knowledge, metrics) {
   const increment = (value, field) => {
     const created = new Date(value ?? NaN);
     if (!Number.isFinite(+created) || +created < 1) return;
-    const day = days.get(localDate(created));
+    const day = days.get(typeof value==="string" && /^\d{4}-\d\d-\d\d$/.test(value) ? value : localDate(created));
     if (day) day[field]++;
   };
   const placements = lists.organization?.placements;
@@ -251,7 +317,7 @@ function creationReport(inboxDays, lists, knowledge, metrics) {
   for (const [key, note] of Object.entries(knowledge)) {
     if (typeof note?.id === "string" && key === `notes/${note.id}`) {
       increment(note.createdAt, "knowledgeNotes");
-      if (note.updatedAt > note.createdAt) increment(note.updatedAt, "knowledgeEdited");
+      if (note.updatedAt!=null && note.createdAt!=null && new Date(note.updatedAt)>new Date(note.createdAt)) increment(note.updatedAt, "knowledgeEdited");
     }
   }
   return [...days.values()];

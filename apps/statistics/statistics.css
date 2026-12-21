@@ -392,3 +392,155 @@ body { padding: clamp(var(--space-3), 2vw, var(--space-6)); }
   .pair .an-summary .hub-segmented { flex-basis:100%; width:fit-content; flex-grow:0; justify-content:start; }
   .pair .an-summary { display:grid; justify-items:start; }
 }
+
+/* Общая сводка трёх основных панелей */
+[data-brief] {
+  --mint:color-mix(in srgb,var(--success) 63%,var(--warning));
+  --plot-height:clamp(calc(var(--space-16)*2),23vh,calc(var(--space-16)*4));
+  --marker-gap:var(--space-2);
+  --labels:var(--space-8);
+  font-variant-numeric:tabular-nums;
+}
+[data-brief] .hub-segmented { border-radius:var(--radius-md); flex-wrap:wrap }
+[data-brief] .hub-segmented button,#stats-dashboard[data-brief] .panel-tabs button { border-radius:var(--radius-sm) }
+[data-brief] .hub-segmented [aria-pressed=true] { background:var(--accent-soft); box-shadow:inset 0 0 0 1px var(--accent) }
+[data-brief] .brief-values {
+  display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:0;
+  margin:0 0 var(--space-3); padding:var(--space-4) 0;
+}
+.brief-values > div { padding:0 var(--space-6); overflow-wrap:anywhere; }
+.brief-values > div+div { border-left:1px solid var(--line); }
+.brief-values dt,.brief-story h2 { display:flex; align-items:center; gap:var(--space-2); }
+.brief-values dt,.brief-values dd:last-child { color:var(--text-muted) }
+.brief-values dd { margin:0; }
+.brief-values dd:first-of-type { font:var(--text-t-greeting); font-weight:650; margin-block:var(--space-1); }
+.brief-story { grid-column:1/-1; display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:var(--space-2); overflow-wrap:anywhere; }
+.brief-story p { margin:var(--space-1) 0 0 var(--space-8); }
+.brief-story h2,.brief-rank h2,#stats-dashboard[data-brief] [data-analysis] h2 { font:var(--text-t-title); font-weight:600; margin:0; }
+.brief-story svg { color:var(--accent); width:var(--space-6); }
+[data-brief] .dashboard-grid:not([data-expanded]) > :is([data-analysis=rhythm],[data-analysis=inbox],[data-analysis=summary],[data-analysis=daily],[data-analysis=related]) { display:none }
+#stats-dashboard[data-brief] :is(.dashboard-card[data-analysis],.brief-rank,.brief-story) { padding:var(--space-4) var(--space-5); gap:var(--space-2); }
+[data-brief] :is(.brief-rank,[data-analysis=paired]) .dashboard-card-head { flex-wrap:wrap; }
+[data-brief] [data-analysis=paired] h2 { flex:auto }
+[data-brief] [data-analysis=days] .an-summary strong { font:var(--text-t-heading); font-weight:600 }
+[data-brief] .an-legend { margin-block:var(--space-2); }
+[data-brief] .an-legend span { display:inline-flex; align-items:center; gap:var(--space-1); }
+[data-brief] .swatch { width:var(--space-3); height:var(--space-3); }
+[data-brief] .pair :is(.series-0,.brief-row:nth-child(4n+1)) { --swatch:var(--success) }
+[data-brief] .pair :is(.series-1,.brief-row:nth-child(4n+2)) { --swatch:var(--mint) }
+.brief-row:nth-child(4n+3) { --swatch:var(--warning) }
+.brief-row:nth-child(4n+4),[data-brief] .pair [data-analysis=paired]:has(.stacked) .series-1 { --swatch:var(--danger) }
+[data-brief] .pair [data-analysis=paired]:has(.stacked) .series-0 { --swatch:var(--mint) }
+.brief-rows { max-height:calc(var(--plot-height) + var(--space-16) + var(--space-4)); overflow:auto; }
+.brief-row {
+  display:grid; grid-template-columns:minmax(0,1fr) minmax(0,24%) minmax(0,21%); gap:var(--space-3);
+  width:100%; min-width:0; align-items:center; text-align:end; background:none; color:inherit;
+  font:inherit; border:0; border-bottom:1px solid var(--line-soft); overflow-wrap:anywhere; padding:var(--space-2) 0;
+}
+.brief-row.an-caption { color:var(--text-muted); font:var(--text-t-small); margin:0; padding-block:var(--space-2); }
+.brief-row > :first-child { text-align:start; }
+.brief-row:not(.an-caption) > :first-child { position:relative; padding-left:var(--space-6); }
+.brief-row:not(.an-caption) > :first-child::before {
+  content:""; position:absolute; left:0; top:var(--space-1);
+  width:var(--space-3); height:var(--space-3); border-radius:var(--radius-sm); background:var(--swatch);
+}
+.brief-row i { display:block; height:var(--space-2); margin-top:var(--space-2); border-radius:var(--radius-sm);
+  background:linear-gradient(to right,var(--swatch) var(--pct),var(--line-soft) var(--pct)); }
+.brief-rows .brief-row > :last-child { color:var(--mint); }
+button.brief-row:is(:hover,[aria-pressed=true]) { background:var(--accent-soft); cursor:pointer; }
+.brief-plot { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:var(--space-2); }
+.brief-plot > div:first-child {
+  display:flex; flex-direction:column; justify-content:space-between; height:var(--plot-height); margin-top:var(--space-8);
+  font:var(--text-t-caption); color:var(--text-muted); line-height:0; text-align:right;
+}
+.brief-plot .an-bars {
+  position:relative; background:none;
+  padding:var(--space-8) 0 var(--labels); box-sizing:content-box; height:var(--plot-height); overflow:auto;
+}
+.brief-plot .an-bars::before {
+  content:""; position:absolute; inset:var(--space-8) 0 var(--labels); border-bottom:1px solid var(--line);
+  background:linear-gradient(var(--line-soft) 1px,transparent 1px) top / 100% calc(100% / var(--ticks));
+  pointer-events:none;
+}
+.brief-plot .an-bars button { position:relative; padding:0; gap:var(--space-1); height:var(--plot-height); min-width:0; }
+.brief-plot .an-bars button > span { flex-shrink:0; }
+.brief-plot .an-bars small { position:absolute; top:calc(100% + var(--marker-gap)); text-transform:capitalize; }
+.brief-plot .an-bars button > b { flex-shrink:0; }
+.brief-plot .an-bars .brief-day { flex-basis:var(--space-12); }
+.brief-plot .brief-day > span { flex-direction:row; align-items:end; height:100%; width:min(88%,var(--space-16)); overflow:visible; gap:1px; }
+.brief-plot .brief-day i { flex:1; position:relative; font-style:normal; border-radius:var(--radius-sm) var(--radius-sm) 0 0; }
+.brief-plot .brief-day b { position:absolute; bottom:100%; left:50%; transform:translateX(-50%); margin-bottom:var(--space-1); white-space:nowrap; }
+.brief-plot .stacked .brief-day > span { flex-direction:column-reverse; gap:0; align-items:stretch; width:min(70%,var(--space-12)); }
+.brief-plot .stacked .brief-day i { flex:none; border-radius:0 }
+.brief-plot .stacked .brief-day i:last-child { border-radius:var(--radius-sm) var(--radius-sm) 0 0; }
+@media(min-width:861px) {
+  .statistics:has([data-brief]:not([hidden])) { position:relative; }
+  .statistics:has([data-brief]:not([hidden])) .stats-header { padding-right:calc(var(--space-16)*2.5); }
+  .statistics:has([data-brief]:not([hidden])) .stats-header h1 { font:var(--text-t-greeting); }
+  [data-brief] .panel-actions { position:absolute; right:0; top:var(--space-2); }
+  [data-brief] .dashboard-incomplete { order:1; }
+  #stats-dashboard[data-brief] .dashboard-grid > :is(.brief-rank,[data-analysis=groups]) { grid-column:span 5 }
+  #stats-dashboard[data-brief] .dashboard-grid > :is([data-analysis=days],[data-analysis=paired]) { grid-column:span 7 }
+  #stats-dashboard[data-brief] .an-detail { grid-column:1/-1; }
+}
+@media(min-width:1160px) {
+  #stats-dashboard[data-brief] { display:grid; grid-template-columns:max-content minmax(0,1fr); column-gap:var(--space-2); }
+  [data-brief] > :not(.dashboard-header) { grid-column:1/-1; }
+  [data-brief] .dashboard-header:not(.panel-nav) { justify-content:end; }
+  [data-brief] .dashboard-incomplete { position:absolute; top:var(--space-4); left:calc(var(--space-16)*3.4); }
+}
+@media(max-width:1159px) {
+  .brief-values dd:first-of-type { font:var(--text-t-display); font-weight:600; }
+  [data-brief] .brief-row { font:var(--text-t-small); gap:var(--space-1); }
+  [data-brief] .brief-values > div { padding-inline:var(--space-3); }
+}
+@media(max-width:860px) {
+  [data-brief] .brief-values { grid-template-columns:repeat(2,minmax(0,1fr)); row-gap:var(--space-4); }
+  [data-brief] .brief-values > div:nth-child(odd) { border-left:0; }
+  .brief-values dt,.brief-values dd:last-child { font:var(--text-t-small); }
+  [data-brief] .brief-rank { grid-column:1/-1; }
+  #stats-dashboard[data-brief] :is(.dashboard-card[data-analysis],.brief-rank,.brief-story) { padding:var(--space-3); }
+  .brief-plot .an-bars button,.brief-plot .an-bars .brief-day { flex-basis:var(--space-8); }
+  .brief-story p { margin-left:0; }
+  [data-brief] .period-nav span { flex:0 0 auto; }
+}
+[data-brief] .brief-rank { display:block; }
+[data-brief] .brief-rank .dashboard-card-head { margin-bottom:var(--space-2); }
+[data-brief] .brief-row:not(.an-caption) { min-height:calc(var(--space-12) + var(--space-1)); }
+[data-panel=inbox-report] .brief-row:not(.an-caption) { min-height:var(--space-16); }
+[data-panel=overview] .brief-plot { --plot-height:clamp(calc(var(--space-16)*2),19vh,calc(var(--space-16)*4)); }
+[data-brief] .an-bars button b { text-shadow:0 0 var(--space-1) var(--surface-strong); }
+[data-brief] .brief-plot .an-bars button { scroll-margin-inline:var(--space-2); }
+[data-brief] .brief-plot .an-bars button:focus-visible { outline-offset:calc(-1 * var(--space-1)); }
+@media(max-width:480px) {
+  .brief-values dt { min-height:calc(var(--space-8) + var(--space-1)); }
+  [data-brief] .brief-values { row-gap:var(--space-2); }
+  [data-brief] .brief-values dd:first-of-type { margin:0; }
+}
+.brief-plot .an-bars.durations .brief-day { flex-basis:calc(var(--space-16) + var(--space-4)); }
+.brief-plot .durations .brief-day > span { width:calc(var(--space-16) + var(--space-4)); }
+@media(max-width:860px) {
+  #stats-dashboard[data-brief] .dashboard-incomplete { flex:1 0 100%; }
+  #stats-dashboard[data-brief] .period-choose { min-width:calc(var(--space-16) + var(--space-10)); }
+  [data-brief] .brief-rank h2 { flex:auto; }
+}
+@media(min-width:861px) and (max-height:820px) {
+  #stats-dashboard[data-brief] :is(.dashboard-card[data-analysis],.brief-rank,.brief-story,.brief-values) { padding-block:var(--space-3); }
+  [data-brief] .brief-values dd:first-of-type { font:var(--text-t-display); font-weight:650; }
+  [data-brief] .brief-row:not(.an-caption) { min-height:var(--space-12); padding-block:var(--space-1); }
+  [data-brief] .brief-values dd:first-of-type { margin:0; }
+  [data-brief] .dashboard-grid { row-gap:var(--space-2); }
+  #stats-dashboard[data-brief] .dashboard-card[data-analysis] { gap:var(--space-1); }
+  #stats-dashboard[data-brief] .brief-story { padding-block:var(--space-2); }
+  [data-brief] .brief-rows { max-height:calc(var(--space-12)*5); }
+  [data-brief] .an-legend { margin-block:var(--space-1); }
+  [data-brief] .brief-story p { margin-top:0; }
+}
+@media(max-width:410px) {
+  .brief-values dd:first-of-type { font:var(--text-t-title); font-weight:650; }
+  .brief-plot .an-bars:not(.pair-chart) button { flex-basis:calc(var(--space-8) - 1px); }
+}
+@media(max-width:350px) {
+  [data-brief] .brief-values > div { padding-inline:var(--space-2); }
+  [data-brief] .brief-values dd:first-of-type { font:var(--text-t-heading); font-weight:650; }
+}

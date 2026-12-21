@@ -707,7 +707,9 @@ function renderTriage() {
     <article class="hub-glass hub-triage__item" id="triage-item" data-layout-block="item" data-id="${esc(item.id)}">
       <p class="hub-triage__text">${esc(item.text)}</p>
       ${triageAttachments(item)}
-      <div class="hub-triage__meta"><span class="shell-row">${originHTML(item)}</span><time datetime="${esc(item.created)}" title="${esc(Number.isFinite(Date.parse(item.created)) ? fmtCreated.format(new Date(item.created)) : "")}">${esc(whenText(item.created))}</time>${(item.tags || []).map(t => `<span class="hub-tag">#${esc(t)}</span>`).join("")}</div>
+      <div class="hub-triage__meta"><span class="shell-row">${originHTML(item)}</span><time datetime="${esc(item.created)}" title="${esc(Number.isFinite(Date.parse(item.created)) ? fmtCreated.format(new Date(item.created)) : "")}">${esc(whenText(item.created))}</time>${(item.tags || []).map(t => `<span class="hub-tag">#${esc(t)}</span>`).join("")}
+        ${review ? "" : '<button type="button" class="hub-btn hub-btn--sm hub-btn--quiet" data-tri="edit"><i data-icon="pencil"></i>Изменить</button>'}
+      </div>
     </article>
     <div class="hub-triage__actions" data-layout-block="actions">
       ${review ? `<div><p class="hub-muted">Эта запись была добавлена без авторизации. Вы добавляли её?</p>
@@ -786,6 +788,57 @@ async function undoMove(move = lastMove) {
     if (unlocked) toast(`Не удалось отменить перенос. ${error.message || error}`, { tone: "warning", icon: "triangle-alert" });
   } finally { undoingMove = false; }
 }
+function editCurrentCapture() {
+  const item = currentItem();
+  if (!item || captureNeedsReview(item) || tri.busy || undoingMove) return;
+  closeSnoozeMenu();
+  const dialog = document.createElement("dialog");
+  dialog.className = "hub-dialog";
+  dialog.setAttribute("aria-labelledby","edit-capture-heading");
+  dialog.innerHTML = `<form>
+    <h2 class="hub-dialog__title" id="edit-capture-heading">Изменить запись</h2>
+    <label class="hub-field"><span class="hub-label">Текст записи</span>
+      <textarea class="hub-textarea" rows="7" maxlength="4000" autofocus></textarea></label>
+    <p class="hub-muted">${item.attachments?.length ? "Вложения сохранятся. " : ""}Ctrl+Enter — сохранить</p>
+    <p class="hub-hint hub-hint--error" role="alert"></p>
+    <div class="hub-dialog__actions">
+      <button type="button" class="hub-btn hub-btn--quiet">Отмена</button>
+      <button type="submit" class="hub-btn hub-btn--primary">Сохранить</button>
+    </div></form>`;
+  const form = dialog.querySelector("form"), field = form.querySelector("textarea");
+  const save = form.querySelector("[type=submit]"), cancel = form.querySelector("[type=button]");
+  field.value = item.text || "";
+  const validate = () => { save.disabled = !field.value.trim() && !item.attachments?.length; };
+  validate();
+  field.oninput = validate;
+  field.onkeydown = event => {
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.isComposing) {
+      event.preventDefault();
+      if (!save.disabled) form.requestSubmit();
+    }
+  };
+  cancel.onclick = () => dialog.close();
+  dialog.oncancel = event => { if (field.readOnly) event.preventDefault(); };
+  dialog.onclose = () => dialog.remove();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (save.disabled || !unlocked) return;
+    save.disabled = cancel.disabled = field.readOnly = true;
+    try {
+      await state.editCapture(item, field.value);
+      dialog.close();
+      if (unlocked && currentItem()?.id === item.id) document.querySelector('[data-tri="edit"]')?.focus({preventScroll:true});
+    } catch (issue) {
+      form.querySelector("[role=alert]").textContent = issue.message || String(issue);
+      save.disabled = cancel.disabled = field.readOnly = false;
+      field.focus();
+    }
+  };
+  document.body.append(dialog);
+  dialog.showModal();
+  field.setSelectionRange(field.value.length, field.value.length);
+}
+
 async function reviewCapture() {
   const item = currentItem();
   if (!captureNeedsReview(item) || tri.busy) return;
@@ -1418,6 +1471,7 @@ document.addEventListener("click", e => {
     else openApp("chronos", { open: "quick" }, "app.open");
   }
   else if (d.target) moveTo(Number(d.target));
+  else if (d.tri === "edit") editCurrentCapture();
   else if (d.tri === "snooze") { tri.menu ? closeSnoozeMenu() : openSnoozeMenu(); }
   else if (d.tri === "done") moveTo(null, true);
   else if (d.tri === "trash") trashCurrent();
@@ -1511,6 +1565,17 @@ function installCtx() {
     openApp: id => openApp(id),
     captureAt: pos => captureAt(pos && document.elementFromPoint(pos.x / window.devicePixelRatio, pos.y / window.devicePixelRatio)),
     attachCapture,
+    knowledgeAt: pos => {
+      if (!pos || view.app !== "knowledge" || !builtIn("knowledge")) return null;
+      const frame = host.frames.get("knowledge");
+      const x = pos.x / window.devicePixelRatio, y = pos.y / window.devicePixelRatio;
+      if (!frame || document.elementFromPoint(x,y) !== frame.iframe) return null;
+      const box = frame.iframe.getBoundingClientRect();
+      return {frame, point:{x:x-box.left, y:y-box.top}};
+    },
+    knowledgeEvent: (frame,event,payload) => {
+      if (unlocked && frame === host.frames.get("knowledge") && builtIn("knowledge")) host.post("knowledge",event,payload);
+    },
     repetitionAt: pos => {
       if (!pos || view.app !== "repetition" || host.apps.get("repetition")?.source !== "builtin") return false;
       const el = document.elementFromPoint(pos.x / window.devicePixelRatio, pos.y / window.devicePixelRatio);
