@@ -102,7 +102,9 @@ try {
   await page.evaluate(()=>window.__hubShell.openApp("statistics"));
   const stats=page.frameLocator('iframe[data-app="statistics"]');
   await stats.locator('[data-analysis="days"]').waitFor();
+  await stats.locator(".panel-more summary").click();
   await stats.getByRole("button",{name:"Общая",exact:true}).click();
+  await stats.locator(".extra-cards > summary").click();
   await stats.locator('[data-card="rhythm"] .dash-start').waitFor();
   await page.waitForTimeout(3300);
   await shot("empty");
@@ -125,6 +127,7 @@ try {
   await stats.getByRole("button",{name:"Пример обзора",exact:true,pressed:true}).waitFor();
   await stats.locator('[data-card="rhythm"] .dash-start').waitFor();
   assert.equal(await stats.locator(".dashboard-grid [data-card]").count(),11);
+  await stats.locator(".panel-more summary").click();
   await stats.getByRole("button",{name:"Общая",exact:true}).click();
   await stats.getByRole("button",{name:"Общая",exact:true,pressed:true}).waitFor();
   await page.setViewportSize({width:360,height:800});

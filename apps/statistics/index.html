@@ -10,9 +10,9 @@
 <main class="hub-statistics statistics hub-app-surface">
   <header class="stats-header">
     <h1 class="hub-page-title">Статистика</h1>
-    <div class="hub-segmented stats-view" role="group" aria-label="Раздел статистики">
-      <button id="return-to-panels" type="button" data-screen="dashboard" aria-pressed="true">Панели</button>
-      <button type="button" data-screen="overview" aria-pressed="false">Отчёты</button>
+    <div class="hub-btn-row stats-view" role="group" aria-label="Раздел статистики">
+      <button id="return-to-panels" class="hub-btn hub-btn--sm" type="button" data-screen="dashboard" hidden><i data-icon="chevron-left"></i> К панелям</button>
+      <button class="hub-btn hub-btn--sm" type="button" data-screen="overview">Отчёты</button>
     </div>
     <div class="hub-btn-row">
       <button class="hub-btn hub-btn--sm" type="button" data-screen="categories"><i data-icon="tag"></i>Категории</button>
@@ -21,6 +21,12 @@
   </header>
 
   <section id="stats-dashboard" hidden aria-label="Панели статистики"></section>
+    <div class="hub-btn-row stats-report-nav" hidden role="group" aria-label="Темы отчётов">
+      <button class="hub-btn hub-btn--sm" type="button" data-report-filter="all" aria-pressed="true">Все отчёты</button>
+      <button class="hub-btn hub-btn--sm" type="button" data-report-filter="time" aria-pressed="false">Занятия</button>
+      <button class="hub-btn hub-btn--sm" type="button" data-report-filter="inbox" aria-pressed="false">Записи и Корзина</button>
+      <button class="hub-btn hub-btn--sm" type="button" data-report-filter="study" aria-pressed="false">Дневник</button>
+    </div>
   <div class="stats-controls" id="legacy-stats-controls" hidden>
     <div class="hub-segmented" role="group" aria-label="Период статистики">
       <button type="button" data-period="day" aria-pressed="false">День</button>
@@ -42,18 +48,16 @@
   <p id="stats-state" class="hub-muted" role="status">Загружаем данные…</p>
   <button id="stats-retry" type="button" class="hub-btn hub-btn--quiet" hidden>Повторить загрузку</button>
   <div id="stats-overview" hidden>
-    <div class="hub-segmented stats-report-nav" role="group" aria-label="Темы отчётов">
-      <button type="button" data-report-filter="all" aria-pressed="true">Все отчёты</button>
-      <button type="button" data-report-filter="time" aria-pressed="false">Занятия</button>
-      <button type="button" data-report-filter="inbox" aria-pressed="false">Записи и Корзина</button>
-      <button type="button" data-report-filter="study" aria-pressed="false">Дневник</button>
-    </div>
+    <div class="report-grid">
     <section class="stats-panel ledger" id="daily-ledger" hidden></section>
-      <dl data-report-group="all" class="stats-summary stats-lead" aria-label="Итоги периода">
+    <section class="stats-panel report-totals" data-report-group="all">
+      <h2 class="hub-section-title">Итоги периода</h2>
+      <dl class="stats-summary stats-lead" aria-label="Итоги периода">
         <div><dt><i data-icon="calendar"></i> Календарь</dt><dd id="stats-plan">0</dd><dd class="stats-note"><small id="stats-plan-time"></small></dd></div>
         <div><dt><i data-icon="clock"></i> Хронос</dt><dd id="stats-total">0 мин</dd><dd class="stats-note"><small>Записей Хроноса · <span id="stats-count">0</span></small></dd></div>
         <div><dt><i data-icon="layers"></i> Повторение</dt><dd id="stats-reviews">0</dd><dd class="stats-note"><small id="stats-reviews-info"></small></dd></div>
       </dl>
+    </section>
     <section class="stats-panel period-insight" data-report-group="time" aria-label="Динамика времени">
       <div>
         <h2 class="hub-section-title" id="trend-title"></h2>
@@ -61,6 +65,7 @@
       </div>
       <div id="trend-days" role="group" aria-label="Открыть отчёт за день"></div>
     </section>
+    </div>
     <div class="stats-charts" data-report-group="time">
       <section class="stats-panel priority-chart">
         <h2 class="hub-section-title" id="priority-heading">Время по категориям</h2>

@@ -25,13 +25,15 @@ window.HubAnalysis = (() => {
     return groups;
   };
   function bind(root, esc) {
-    let by = "category", priority = false, share = false, focus, opener;
+    let by = "category", priority = false, plan = false, share = false, focus, opener;
     function draw(data, ref, now, until, span, prev, error, cards, drawn) {
-      const blocks = root.querySelectorAll("[data-analysis]");
+      const blocks = root.querySelectorAll("[data-analysis][data-card]");
       if (!blocks.length) return;
       if (priority && (!data.priorityCategories.size || !root.querySelector('[data-analysis="days"]'))) priority = false;
       const tracked = M.series({ metric:"minutes" },data,span,now);
       const all = tracked.rows;
+      const calendar = M.series({metric:"plannedTime",chart:"bars",group:"day"},data,span,now);
+      const schedule = calendar.daily.map(d=>d.value || 0);
       const priorSeries = ref ? M.series({metric:"minutes"},ref,prev,until) : null;
       const before = priorSeries?.rows || [];
       const cached = new Map();
@@ -116,29 +118,35 @@ window.HubAnalysis = (() => {
         const max = Math.max(0,...dates.map(d=>sum(days.get(d)||[])));
         const earlierDays = group(past,"date");
         const oldDates = ref ? M.dates(prev) : [];
-        const baseline = oldDates.map(d=>sum(earlierDays.get(d)||[]));
+        drawn.delete("overview-plan");
+        if (plan && root.querySelector('[data-analysis="days"]')) drawn.set("overview-plan",{
+          card:{title:"План календаря",chart:"bars",group:"day",metric:"plannedTime"},span,result:calendar});
+        const baseline = plan ? schedule : oldDates.map(d=>sum(earlierDays.get(d)||[]));
         const scaleMax = Math.max(1,max,...baseline);
         const activity = row => !focus || (focus.kind==="day" ? row.date===focus.key : row[by]===focus.key);
         const noTime = priority && !data.priorityCategories.size ? "" : `<p class="hub-muted">Нет записей за этот период. Выберите другие даты или добавьте занятие в Хроносе.</p>`;
         function bars() {
           const legend = cats.map(([name,items])=>`<span>${dot(items[0])}${esc(name)}</span>`).join("");
+          const complete = span.partial ? dates.slice(0,-1) : dates;
+          const gap = complete.reduce((n,d,i)=>n+sum(days.get(d)||[])-schedule[i],0);
+          const planCaption = `План · ${hm(calendar.value)}${complete.length ? " · факт минус план за полные дни "+signed(gap) : " · день ещё идёт"}`;
           return `<div class="an-summary"><strong>${hm(total)}</strong>
-            <div class="hub-segmented">${control("all","Всё",!priority)}${control("priority","Приоритет",priority)}</div></div>
-            ${ref?`<p class="an-caption">${signed(diff)}${previous ? " ("+signedNumber(ratio(diff,previous))+"%)" : ""} · ранее ${hm(previous)} · ${comparison}</p>`:error?`<p>${esc(error)}</p>`:""}
+            <div class="hub-segmented">${control("all","Всё",!priority&&!plan)}${control("priority","Приоритет",priority)}${control("plan","План",plan)}</div></div>
+            ${plan?`<p class="an-caption">${planCaption}</p>`:ref?`<p class="an-caption">${signed(diff)}${previous ? " ("+signedNumber(ratio(diff,previous))+"%)" : ""} · ранее ${hm(previous)} · ${comparison}</p>`:error?`<p>${esc(error)}</p>`:""}
             ${tracked.overlap&&!priority?`<p class="an-caption">Пересечения · ${hm(tracked.overlap/60000)}. Общее время учтено один раз.</p>`:""}
             ${priority&&!data.priorityCategories.size?'<p class="hub-muted">В «Категориях» отметьте нужные категории как приоритетные.</p>':""}
-            ${!total&&!previous?noTime:`<div class="an-legend" tabindex="0" role="region" aria-label="Обозначения на графике">${legend}${ref?'<span><i class="an-key"></i>Ранее</span>':""}</div><div class="an-bars">${dates.map((d,i)=>{
+            ${!total&&!(plan?calendar.value:previous)?noTime:`<div class="an-legend" tabindex="0" role="region" aria-label="Обозначения на графике">${legend}${plan?'<span><i class="an-key"></i>План</span>':ref?'<span><i class="an-key"></i>Ранее</span>':""}</div><div class="an-bars">${dates.map((d,i)=>{
               const entries=days.get(d)||[], value=sum(entries);
               const parts = group(entries,by);
               const label = new Date(d+"T12:00").toLocaleDateString("ru",{weekday:"short",day:"numeric"});
-              const hint = date(d)+" · "+hm(value)+(ref ? " · "+date(oldDates[i])+" · "+hm(baseline[i])+" · "+signed(value-baseline[i]) : "");
+              const hint = date(d)+" · "+hm(value)+(plan ? " · план "+hm(schedule[i]) : ref ? " · "+date(oldDates[i])+" · "+hm(baseline[i])+" · "+signed(value-baseline[i]) : "");
               return `<button type="button" data-an-day="${d}" title="${hint}" aria-description="${hint}" aria-pressed="${focus?.kind==="day"&&focus.key===d}">
                 <b>${duration(value)}</b><span style="height:${value/scaleMax*118}px">${cats.map(([key])=>{
                   const section=parts.get(key)||[];
                   if (!section.length) return "";
                   const bright = sum(section.filter(activity)), v=sum(section);
                   return [bright,v-bright].map((n,i)=>n>0?`<i style="background:${esc(color(section[0]))};height:${100*n/value}%;opacity:${i?.22:1}"></i>`:"").join("");
-                }).join("")}</span><small>${esc(label)}${ref?`<i class="an-marker" style="bottom:calc(100% + ${6+baseline[i]/scaleMax*118}px)"></i>`:""}</small></button>`;
+                }).join("")}</span><small>${esc(label)}${plan||ref?`<i class="an-marker" style="bottom:calc(100% + ${6+baseline[i]/scaleMax*118}px)"></i>`:""}</small></button>`;
             }).join("")}</div>`}`;
         }
         function table() {
@@ -191,7 +199,7 @@ window.HubAnalysis = (() => {
             if (a.filter) {
               if (["category","activity"].includes(a.filter)) by=a.filter;
               else if (["time","share"].includes(a.filter)) share=a.filter==="share";
-              else priority=a.filter==="priority";
+              else { priority=a.filter==="priority"; plan=a.filter==="plan"; }
               focus=null;
               render();
               box.querySelector(`[data-filter="${a.filter}"]`)?.focus({preventScroll:true});
@@ -217,6 +225,8 @@ window.HubAnalysis = (() => {
         detail.className="an-detail stats-panel";
         detail.innerHTML=`<div class="an-summary"><h3>${day?date(focus.key):esc(focus.key)}</h3><button type="button" class="an-close hub-btn hub-btn--sm hub-btn--quiet">Закрыть ×</button></div>
           <strong>${hm(sum(selected))}</strong>
+          ${day && plan ? `<p class="an-caption">В календаре · ${hm(schedule[dates.indexOf(focus.key)])}</p>
+          ${data.report.plans.filter(p=>p.date===focus.key && p.minutes).map(p=>`<div class="an-line"><span>${esc(p.time)} · ${esc(p.title)}</span><b>${hm(p.minutes)}</b></div>`).join("")}` : ""}
           ${ref?`<p class="an-caption">Ранее · ${day?date(oldDay):comparison} · ${hm(sum(oldRows))} · изменение ${signed(sum(selected)-sum(oldRows))}</p>`:""}
           ${selected.map(r=>`<div class="an-line"><span>${dot(r)}${esc(r.activity)}<small>${day?esc(r.category):date(r.date)} · ${stamp(r.start)}–${stamp(r.end)}</small></span><b>${hm(r.value)}</b></div>`).join("")}`;
         if (oldRows.length) detail.insertAdjacentHTML("beforeend",`<details><summary>Предыдущие занятия · ${oldRows.length}</summary>

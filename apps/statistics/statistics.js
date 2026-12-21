@@ -473,8 +473,9 @@ function render() {
   const dashboard = screen === "dashboard";
   window.HubDashboard.show(dashboard);
   document.querySelectorAll(".stats-view [data-screen]").forEach(button => {
-    button.setAttribute("aria-pressed", String(button.dataset.screen === screen));
+    button.hidden = button.dataset.screen === screen;
   });
+  document.querySelector(".stats-report-nav").hidden = dashboard;
   $("legacy-stats-controls").hidden = dashboard;
   $("stats-export").hidden = dashboard;
   if (dashboard) {

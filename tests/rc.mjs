@@ -124,6 +124,8 @@ try {
         }
         if (id==="statistics" && width===320) {
           await frame.locator(".panel-choose").selectOption("main");
+          await frame.locator('[data-panel="main"] .extra-cards').waitFor();
+          if (!await frame.locator(".extra-cards[open]").count()) await frame.locator(".extra-cards > summary").click();
           const card=frame.locator('.dashboard-card[data-kind="number"][data-size="small"]').first();
           await card.waitFor();
           assert(await card.evaluate(el=>el.clientWidth>el.parentElement.clientWidth*0.9),"Слишком узкая карточка статистики");

@@ -33,13 +33,13 @@
       ["minutes", "stacked", "day", null, "Чем заняты дни"], ["plannedTime", "bars"], ["priorityMinutes", "line"], ["minutes", "rank", "activity", null, "Рейтинг занятий"],
       ["minutes", "ring", "category", null, "Время по категориям"], ["minutes", "rank", "day", null, "Самые насыщенные дни"],
     ] },
-    "inbox-report": { title: "Корзина и записи", cards: [
+    "inbox-report": { title: "Дела и записи", cards: [
       ["captured", "number"], ["moved", "number"], ["discarded", "number"], ["inboxDestination", "rank", "activity"],
       ["notesCreated", "number"], ["editedNotes", "bars"], ["built", "bars"], ["completed", "bars"],
       ["captured", "line", "day", null, "Новые мысли по дням"],
       ["taskDelta","bars"], ["processedDay","number"],
     ] },
-    "study-report": { title: "Учёба и дневник", cards: [
+    "study-report": { title: "Учёба", cards: [
       ["diaryDays", "number"], ["graded", "number"], ["remembered", "number"], ["reviewSessions", "number"],
       ["answers", "bars"], ["study", "line"], ["studyDiary", "bars"], ["studyAverage", "bars", "weekday", "avg", "Учёба по дням недели · среднее за дни с данными"],
       ["diaryMinutes", "rank", "activity", null, "На что ушло время учёбы"], ["diaryMarks", "table", "activity"],
@@ -84,6 +84,8 @@
   let newDefaults = false, expandedLayout = false;
   const reports = new Map();
   const anchors = new Map();
+  const primary = ["overview","inbox-report","study-report"];
+  const expandedCards = new Set();
   try {
     const saved = localStorage.getItem("dashboard-selected");
     if (validId(saved || "")) panelId = saved;
@@ -103,11 +105,12 @@
     }).filter(Boolean).slice(0, 20);
     if (!panels.some(row => row.id === "main")) panels.unshift(defaultPanel);
     for (const [id, { title }] of Object.entries(reportPanels)) {
-      if (!panels.some(row => row.id === id)) panels.push({ ...defaultPanel, id, title });
+      if (!panels.some(row => row.id === id)) panels.push({ ...defaultPanel, id, title, ...(primary.includes(id) ? {period:"week"} : {}) });
     }
     if (!panels.some(row => row.id === overview.id)) panels.push(overview);
-    panels.sort((a, b) => a.id === overview.id ? -1 : b.id === overview.id ? 1 : a.id === "main" ? -1 : b.id === "main" ? 1 : a.title.localeCompare(b.title, "ru"));
-    if (!panels.some(row => row.id === panelId)) panelId = "main";
+    const position = id => primary.includes(id) ? primary.indexOf(id) : primary.length;
+    panels.sort((a,b)=>position(a.id)-position(b.id) || a.title.localeCompare(b.title,"ru"));
+    if (!panels.some(row => row.id === panelId)) panelId = overview.id;
     const dir = cardPrefix + panelId + "/";
     const data = await hub.data.keys(dir);
     const entries = new Map();
@@ -300,6 +303,7 @@
     const height = compact ? 240 : 280;
     let hits = [];
     const paint = () => {
+      if (!canvas.getClientRects().length) return;
       const width = Math.max(260, Math.round(canvas.getBoundingClientRect().width));
       const scale = Math.min(3, devicePixelRatio || 1);
       canvas.width = width * scale; canvas.height = height * scale;
@@ -329,16 +333,22 @@
 
   function markup(config, range) {
     const choices = { ...periods, recent: config.recent && config.recent !== 14 ? config.recent + " дн." : periods.recent };
+    const compact = !editing && window.HubPanels.supports(panelId);
+    const tabs = panels.filter(row=>primary.includes(row.id) || row.id===panelId);
+    const others = panels.filter(row=>!tabs.includes(row));
+    const label = row => primary.includes(row.id) && panels.some(p=>!primary.includes(p.id) && p.title===row.title)
+      ? row.title+" · встроенная" : row.title;
+    const tab = (row,style) => `<button class="${style}" type="button" data-dashboard-panel="${row.id}" aria-pressed="${row.id===panelId}">${esc(label(row))}</button>`;
     return `<div class="dashboard-header panel-nav">
-      <select class="hub-input panel-choose" aria-label="Выбрать панель">${panels.map(row => option(row.id,row.title,panelId)).join("")}</select>
-      <div class="hub-btn-row panel-tabs" role="group" aria-label="Панели статистики">${panels.map(row =>
-        `<button class="hub-btn hub-btn--sm" type="button" data-dashboard-panel="${row.id}" aria-pressed="${row.id === panelId}">${esc(row.title)}</button>`).join("")}</div>
+      <select class="hub-input panel-choose" aria-label="Выбрать панель">${tabs.map(row=>option(row.id,label(row),panelId)).join("")}<optgroup label="Другие панели">${others.map(row=>option(row.id,row.title,panelId)).join("")}</optgroup></select>
+      <div class="hub-btn-row panel-tabs" role="group" aria-label="Панели статистики">${tabs.map(row=>tab(row,"hub-btn hub-btn--sm")).join("")}</div>
       <div class="hub-btn-row panel-actions">
         ${button("edit-mode", editing ? "Готово" : "Настроить", "hub-btn--sm")}
         <details class="dashboard-menu panel-more"><summary class="hub-btn hub-btn--sm hub-btn--icon" aria-label="Действия панели">${H.icon("ellipsis")}</summary>
           <div class="hub-menu">
             ${button("compare", config.compare==="off" ? "Сравнить с…" : "Настроить сравнение", "hub-menu__item")}
             ${button("new-panel", "+ Панель", "hub-menu__item")}
+            ${others.length ? `<div class="other-panels"><span class="an-caption">Другие панели</span>${others.map(row=>tab(row,"hub-menu__item")).join("")}</div>` : ""}
             ${button("demo","Пример панели","hub-menu__item")}
             ${button("library", "Библиотека карточек", "hub-menu__item")}
             ${button("export", "Выгрузить панель", "hub-menu__item")}
@@ -359,12 +369,14 @@
       ${editing ? `<div class="hub-btn-row">${button("panel-settings", "Параметры панели", "hub-btn--sm")}
       ${button("library","Библиотека карточек","hub-btn--sm")}${button("new-card", "Добавить карточку", "hub-btn--sm hub-btn--primary")}</div>` : ""}
     </div>
-    ${!editing && window.HubPanels.supports(panelId) ? `<section class="stats-panel pair" aria-label="Разбор периода"></section>
-    <div class="hub-btn-row card-filter" role="group" aria-label="Показать карточки">
-      ${[["all","Все карточки"],["number","Итоги"],["charts","Графики и таблицы"]].map(([key,title])=>
-        `<button type="button" class="hub-btn hub-btn--sm" data-card-filter="${key}" aria-pressed="${key==="all"}">${title}</button>`).join("")}</div>` : ""}
-    <div class="dashboard-guide" hidden></div>
     <p class="hub-hint hub-hint--error" id="dashboard-message" role="status"${message ? "" : " hidden"}>${esc(message)}</p>
+    ${compact ? `<section class="dashboard-grid pair" aria-label="Разбор периода"></section>
+    <details class="extra-cards"${expandedCards.has(panelId) ? " open" : ""}>
+      <summary>Дополнительные карточки · ${cards.length}</summary>
+      <div class="hub-segmented card-filter" role="group" aria-label="Показать карточки">
+      ${[["all","Все"],["number","Итоги"],["charts","Графики и таблицы"]].map(([key,title])=>
+        `<button type="button" data-card-filter="${key}" aria-pressed="${key==="all"}">${title}</button>`).join("")}</div>` : ""}
+    <div class="dashboard-guide" hidden></div>
     <div class="dashboard-grid">${cards.map((card, index) => `<article class="stats-panel dashboard-card" ${analysisCards.some(a=>a.analysis===card.analysis)?`data-analysis="${card.analysis}"`:""} data-card="${card.id}" data-size="${esc(card.size)}" data-kind="${esc(card.chart)}">
       <div class="dashboard-card-head">
         <button type="button" class="hub-btn hub-btn--sm hub-btn--icon hub-btn--quiet dashboard-grip" title="Перетащите карточку или нажмите ↑ / ↓" aria-label="Переместить карточку ${esc(card.title)}">${H.icon("ellipsis-vertical")}</button>
@@ -380,7 +392,7 @@
       </div>
       <div class="dashboard-chart" data-chart="${card.id}"><p class="hub-muted">Загружаем данные…</p></div>
       ${editing ? '<button type="button" class="hub-btn hub-btn--sm hub-btn--quiet dashboard-resize" data-dashboard-action="resize" title="Потяните на ПК или нажмите, чтобы изменить размер">Размер</button>' : ""}
-    </article>`).join("")}</div>${cards.length ? "" : '<p class="hub-muted">На панели пока нет карточек.</p>'}`;
+    </article>`).join("")}</div>${cards.length ? "" : '<p class="hub-muted">На панели пока нет карточек.</p>'}${compact?"</details>":""}`;
   }
 
   async function refresh() {
@@ -402,6 +414,12 @@
       root.dataset.panel = panelId;
       root.toggleAttribute("data-editing",editing);
       root.innerHTML = markup(config, range);
+      const extra = root.querySelector(".extra-cards");
+      if (extra) extra.ontoggle = () => {
+        if (!extra.isConnected) return;
+        if (extra.open) expandedCards.add(panelId);
+        else expandedCards.delete(panelId);
+      };
       const pair = root.querySelector(".pair");
       if (pair || root.querySelector("[data-analysis]")) {
         const data = await dataFor(range);
@@ -875,6 +893,7 @@
     }
     if (tab) {
       panelId = tab.dataset.dashboardPanel; editing = false;
+      window.scrollTo(0,0);
       try { localStorage.setItem("dashboard-selected", panelId); } catch { /* локальный выбор необязателен */ }
       void refresh(); return;
     }
@@ -994,6 +1013,8 @@
       if(!validId(id))return;
       panelId=id;
       await refresh();
+      if(card) expandedCards.add(id);
+      if(card && root.querySelector(".extra-cards")) root.querySelector(".extra-cards").open=true;
       if(card)Array.from(root.querySelectorAll("[data-card]")).find(el=>el.dataset.card===card)?.scrollIntoView({block:"center"});
     }, show(visible) {
     root.hidden = !visible;
