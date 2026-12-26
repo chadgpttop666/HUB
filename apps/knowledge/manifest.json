@@ -1,11 +1,11 @@
 {
   "id": "knowledge",
-  "name": "База знаний",
-  "version": "0.1.0",
+  "name": "Заметки",
+  "version": "0.2.0",
   "description": "Заметки HUB с Markdown-редактором Aquilum 0.2.4",
   "icon": "notebook-pen",
   "entry": "index.html",
-  "accepts": [{ "type": "notes", "label": "Новая заметка в Базе знаний", "files": true }],
+  "accepts": [{ "type": "notes", "label": "Новая заметка", "files": true }],
   "actions": [
     "note",
     "book-file"

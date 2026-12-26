@@ -452,5 +452,15 @@ export function createMyDay(ctx) {
     if (dialog) dialog.replaceChildren();
     ctx.returnButton(false);
   }
-  return { card, load, open, reset, flushNote };
+  const goals=()=>model.goals(dayDate());
+  async function toggleGoal(id){
+    const goal=goals().find(item=>item.id===id);
+    if(!goal||goal.type==="choice")return open("goals");
+    const key="day/goal/"+dayDate()+"/"+id;
+    const {title,order,type,target,restRule,once}=goal;
+    await core.set("hub",key,{v:1,title,order,type,target,restRule,once:Boolean(once),
+      status:goal.status==="yes"?"unset":"yes",choice:""},model.basis?.[key]||{});
+    await load();
+  }
+  return { card, load, open, reset, flushNote, goals, toggleGoal };
 }

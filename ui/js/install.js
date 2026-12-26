@@ -166,7 +166,7 @@ export function watchDrops(ctx) {
       const notes = notesAt(dropped,payload.position);
       if (notes) {
         if (!notes.frame.loaded) {
-          ctx.toast("База знаний загружается. Повторите перенос через несколько секунд.",{icon:"info"});
+          ctx.toast("Заметки загружаются. Повторите перенос через несколько секунд.",{icon:"info"});
           return;
         }
         const token = crypto.randomUUID();

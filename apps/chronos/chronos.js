@@ -60,6 +60,7 @@ function normalize(raw, now = Date.now()) {
     throw Error("Время окончания должно быть позже начала и уже наступить");
   }
   return { id, name, startedAt, endedAt,
+    ...(typeof raw.taskId === "string" && idPattern.test(raw.taskId) ? {taskId:raw.taskId} : {}),
     ...(timer === true ? { timer: true } : {}),
     ...(Number.isSafeInteger(openedAt) && openedAt > 0 ? { openedAt } : {}),
     ...(typeof bookId === "string" && idPattern.test(bookId) ? { bookId } : {}),
@@ -181,10 +182,10 @@ function updatePhoneWidget(current, precedingMs) {
 async function finish(record, now = Date.now()) {
   if (record) await save({ ...record, timer: true, endedAt: Math.max(now, record.startedAt + 1) });
 }
-async function begin(name, resume) {
+async function begin(name, resume, taskId) {
   const now = Date.now(), previous = active();
   const bookId = resume?.bookId ?? (bookTarget?.name === name.trim() ? bookTarget.id : undefined);
-  const record = normalize({ id: newId(), name, startedAt: now, openedAt: now, endedAt: null, timer: true, seriesId: resume?.seriesId || resume?.id, color: resume?.color, bookId }, now);
+  const record = normalize({ id: newId(), name, startedAt: now, openedAt: now, endedAt: null, timer: true, taskId, seriesId: resume?.seriesId || resume?.id, color: resume?.color, bookId }, now);
   if (previous?.name === record.name) return;
   await finish(previous, now);
   await save(record);
@@ -493,6 +494,13 @@ hub.apps.onOpen(async action => {
   }
   const record = action.open === "record" && records.get(action.id);
   if (record) { selected = dateKey(new Date(record.startedAt)); render(); edit(record); }
+});
+hub.on("chronos.today-start", async ({name,category,taskId}) => {
+  await ready;
+  await run(async () => {
+    await begin(name, undefined, taskId);
+    if (category) await hub.chronos.setCategory({kind:"assign",name:window.HubStatisticsModel.activityName(name),category});
+  }, "timer-error");
 });
 hub.on("chronos.today-stop", async ({ id }) => {
   await ready;

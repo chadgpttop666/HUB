@@ -60,7 +60,7 @@
     bookGenres: { source: "books", title: "Прочитанные книги по жанрам", unit: "count", default: "sum" },
   };
   const sourceNames = { chronos: "Хронос", "my-day": "Мой день", lists: "9 списков и проекты", review: "Повторение",
-    knowledge: "База знаний", inbox: "Корзина", calendar: "Календарь", books: "Книги", external: "Другие приложения" };
+    knowledge: "Заметки", inbox: "Корзина", calendar: "Календарь", books: "Книги", external: "Другие приложения" };
   const registerMetrics = metrics => {
     for (const [id, item] of Object.entries(metrics || {})) {
       if (/^ext_[a-f0-9]+_[a-z0-9_]+$/.test(id) && ownUnit(item.unit) && typeof item.title === "string") {

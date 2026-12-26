@@ -1,3 +1,4 @@
+import { createMosaic } from "./mosaic.js";
 import { term, grouped, editLabels, tour, explain, interfaceOptions, appLabels } from "./interface.js";
 /* main.js — оболочка хаба: «Сегодня», строка ввода, разбор корзины, панель приложений, настройки, клавиши. */
 import { core, inTauri } from "./core.js";
@@ -240,7 +241,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) refr
 
 /* ───────── экраны ───────── */
 function showScreen(name) {
-  if(name!=="today")stopEditing?.();
+  if(name!=="today"){stopEditing?.();mosaic.reset();}
   if (name !== "shell" && host) host.show(null);
   if (name !== "triage") clearTriagePhotos();
   $("#screen-today").hidden = name !== "today";
@@ -459,15 +460,22 @@ function appCard(a) {
 }
 const cardMarkup = new WeakMap();
 let appsExpanded = localStorage.getItem("hub:today-apps")==="open";
-const baseCard = c => ["inbox","my-day"].includes(c.key);
+const mosaic=createMosaic({state,host:()=>host,builtIn,isPhone,esc,myDay,toast,openApp,changed:recordsChanged,
+  transfer:async item=>{
+    const target=listAction("backlog");
+    if(!item||!target||captureNeedsReview(item)||item.attachments?.length&&!target.files)throw Error("Откройте разбор Корзины");
+    await host.transfer(item,target);
+    toast("Перенесено в бэклог");
+  },
+});
 function renderToday() {
   html.toggleAttribute("data-hide-tips", state.settings.showTips === false);
   renderHello();
   const hidden=new Set(Array.isArray(layout().hiddenCards)?layout().hiddenCards:[]);
   const allCards = arrange([inboxCard(), ...appsInOrder().map(appCard), myDay.card()], layout().todayOrder, card => card.key);
   const compact = grouped(state.settings);
-  const primary = allCards.filter(baseCard);
-  const extra = allCards.filter(c=>!baseCard(c)&&!hidden.has(c.key));
+  if(!compact)mosaic.reset();
+  const [primary,extra]=compact?mosaic.prepare(allCards,layout(),appsExpanded):[[],[]];
   const cards=compact ? primary.concat(extra) : allCards.filter(c=>!hidden.has(c.key));
   if(!cards.length)cards.push(inboxCard());
   const box = $("#today-cards");
@@ -482,7 +490,7 @@ function renderToday() {
       expand.className="hub-btn today-expand";
       box.append(expand);
     }
-    const label="Карточки приложений · "+extra.length;
+    const label=(appsExpanded?"Свернуть виджеты":"Показать виджеты")+" · "+extra.length;
     if(expand.getAttribute("aria-expanded")!==String(appsExpanded) || expand.textContent!==label) {
       expand.setAttribute("aria-expanded",String(appsExpanded));
       expand.innerHTML=iconHTML("layout-grid")+label+iconHTML(appsExpanded?"chevron-up":"chevron-down");
@@ -499,7 +507,9 @@ function renderToday() {
       if(next!==expand) box.insertBefore(expand,next);
       next=expand.nextElementSibling;
     }
-    const markup = cardHTML({...card,name:layoutName("todayOrder",card.key,card.name)},true);
+    const taskWidget=compact&&card.key==="nine-lists"&&builtIn(card.key);
+    const name=taskWidget?"Задачи на день":card.name;
+    const markup = cardHTML({...card,main:taskWidget?"":card.main,name:layoutName("todayOrder",card.key,name)},true);
     const old = existing.get(card.key);
     existing.delete(card.key);
     let el = old;
@@ -511,7 +521,7 @@ function renderToday() {
       if (old === next && old) { old.replaceWith(el); next = el; }
       else old?.remove();
     }
-    el.hidden = !!expand && !baseCard(card) && !appsExpanded;
+    el.hidden = !!expand && extra.includes(card) && !appsExpanded;
     el.toggleAttribute("data-wide",Array.isArray(layout().wideCards)&&layout().wideCards.includes(card.key));
     if (el !== next) box.insertBefore(el, next);
     if (card.key === focusedKey && !focused.isConnected) {
@@ -521,6 +531,7 @@ function renderToday() {
     next = el.nextElementSibling;
   }
   existing.forEach(el => el.remove());
+  if(compact)mosaic.mount();
   const note = $("#today-note");
   const allDone = cards.every(c => c.done);
   note.hidden = !allDone;
@@ -1462,6 +1473,7 @@ document.addEventListener("click", e => {
   else if (d.open) openApp(d.open);
   else if (d.cardAction) {
     if (d.cardAction === "inbox") go("triage");
+    else if (d.cardAction === "hub:projects" && grouped(state.settings)) openApp("nine-lists",{open:"projects"},"app.open");
     else if (d.cardAction === "my-day") myDay.open();
     else { const c = state.cards[d.cardAction]; openApp(d.cardAction, c?.action); }
   }
@@ -1690,6 +1702,7 @@ setInterval(() => {
 
 async function lockNow() {
   if (!unlocked || locking || passwordOptional) return;
+  mosaic.reset();
   locking = true;
   clearSearchIndex();
   for (const close of preferenceFailures.values()) close();
@@ -1792,6 +1805,7 @@ function receiveDataChanged({ namespaces = [], keys = {} } = {}) {
     queue.tail = queue.tail.then(() => refreshHubData(keys.hub, active)).catch(console.error);
   }
   recordsChanged(namespaces, keys);
+  if(view.name==="today"&&grouped(state.settings))mosaic.schedule();
   if (namespaces.includes("chronos")) host.activityChanged(keys.chronos);
   if (namespaces.includes("knowledge")) host.knowledgeChanged(keys.knowledge);
   if (namespaces.includes("nine-lists")) host.migrateNotes(() => unlocked);

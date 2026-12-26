@@ -71,7 +71,7 @@ function drawTransfer(el, st) {
   const attachment = el.querySelector("[data-transfer-attachment]");
   attachment.hidden = !transfer.attachment || st.state !== "running";
   const [namespace, key] = (transfer.attachment || "").split(" / ");
-  const names = { books: "Книги", knowledge: "База знаний", "nine-lists": "9 списков", chronos: "Хронос", hub: "Хаб" };
+  const names = { books: "Книги", knowledge: "Заметки", "nine-lists": "9 списков", chronos: "Хронос", hub: "Хаб" };
   attachment.textContent = namespace ? `${st.phase === "send" ? "Отправляем" : "Скачиваем"} ${key?.startsWith("covers/") ? "обложку" : "вложение"} · ${names[namespace] || namespace}` : "";
   attachment.title = transfer.attachment || "";
 }

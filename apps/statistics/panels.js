@@ -55,7 +55,7 @@ window.HubPanels = (() => {
         `Дней с переносами · ${rows.filter(d=>d.inbox.moved).length} из ${rows.length}. В переносы могут входить записи прошлых дней.`],
     },
     notes: {
-      title: "Заметки", source: "knowledge", names: ["База знаний", "Списки"],
+      title: "Заметки", source: "knowledge", names: ["Заметки", "Списки"],
       values: d => [d.knowledge ? d.created.knowledgeNotes : null,d.lists ? d.created.listNotes : null],
       read: (a,b,rows) => ["Создано · "+((a||0)+(b||0)), `Дней с новыми заметками · ${rows.filter(d=>d.knowledge && d.created.knowledgeNotes || d.lists && d.created.listNotes).length} из ${rows.length}. Прочерк означает, что источник недоступен.`],
     },

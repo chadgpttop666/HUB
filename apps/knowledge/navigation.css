@@ -1,0 +1,30 @@
+.knowledge #note-tabs {overflow-y:hidden;scrollbar-width:none;overscroll-behavior-x:contain}
+.knowledge #note-tabs::-webkit-scrollbar {display:none}
+.knowledge #note-tabs :focus-visible {outline-offset:-2px}
+.knowledge #note-list {overflow-x:hidden;scrollbar-width:thin;scrollbar-color:transparent transparent}
+.knowledge #note-list:is(:hover,:focus-within) {scrollbar-color:color-mix(in srgb,var(--text-muted) 46%,transparent) transparent}
+.knowledge #note-list::-webkit-scrollbar {width:5px}
+.knowledge #note-list::-webkit-scrollbar-track {background:transparent}
+.knowledge #note-list:is(:hover,:focus-within)::-webkit-scrollbar-thumb {background:var(--line);border-radius:8px}
+.knowledge .workspace-strip .tabs-scroll {flex:0 0 26px;min-width:26px;padding:0;color:var(--text-muted)}
+.knowledge .workspace-strip .tabs-scroll[hidden] {display:none}
+.knowledge .tabs-scroll:disabled {opacity:.35}
+.knowledge .tabs-scroll .hub-icon {width:15px;height:15px}
+.knowledge .notes #new-note {display:flex;align-items:center;justify-content:center;gap:6px;margin:6px 12px;min-height:34px;background:var(--accent);color:var(--on-accent);font-weight:600;border-radius:var(--radius-sm)}
+.knowledge .notes #new-note:hover {background:var(--accent-hover)}
+.knowledge #new-note .hub-icon {width:16px;height:16px}
+.knowledge .notes .note-import {padding:5px 8px;gap:0;border-top:1px solid var(--line-soft);flex-shrink:0}
+.knowledge .note-import .hub-btn {font-size:var(--font-size-sm);color:var(--text-muted);padding-inline:6px}
+.knowledge .note-import .hub-btn:hover {color:var(--text)}
+.knowledge .notes .sidebar-heading h2 {font-size:var(--font-size-lg);font-weight:600}
+.knowledge #attach {color:var(--text)}
+.knowledge #export-markdown {color:var(--text-muted)}
+.knowledge #inspector-toggle .hub-icon {transform:scaleX(-1)}
+.knowledge #note-tabs .workspace-tab:not(:hover,:focus-within,:has([aria-selected=true])) .tab-close {opacity:.5}
+@media (pointer:coarse) {
+  .knowledge .notes #new-note,.knowledge .note-import .hub-btn {min-height:44px}
+  .knowledge #note-tabs .workspace-tab .tab-close {min-width:34px;min-height:36px}
+}
+@media (forced-colors:active) {
+  .knowledge #note-list {scrollbar-color:auto}
+}

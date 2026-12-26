@@ -1313,7 +1313,7 @@ await test("системное перетаскивание направляет
             if (command === "sync_status") return { state: "off" };
             if (command === "data_dump") return { json: {}, blobs: {} };
             if (command === "apps_list") return [{ id: "repetition", source: "builtin", manifest: { name: "Повторение" } },
-              { id:"knowledge",source:"builtin",manifest:{name:"База знаний"} }];
+              { id:"knowledge",source:"builtin",manifest:{name:"Заметки"} }];
             if (command === "data_batch") return [];
             if (command === "data_dump_keys") return {json:{},blobs:{}};
             if (command === "read_dropped_notes") return [{parts:["Курс","Первая.md"],body:"Текст из каталога"}];
@@ -1336,7 +1336,7 @@ await test("системное перетаскивание направляет
     assert(!(await native.evaluate(() => window.__dropTest.invoked.includes("package_inspect"))), "вложение не открывает установщик");
     const picked = await native.evaluate(async () => {
       const { pickFiles } = await import("/js/app-api.js");
-      const files = pickFiles("База знаний", { multiple: true, paste: true });
+      const files = pickFiles("Заметки", { multiple: true, paste: true });
       window.__dropTest.events["tauri://drag-drop"]({ payload: { paths: ["C:/notes/для-заметки.txt"] } });
       return (await files).map(file => file.name);
     });
@@ -2730,7 +2730,7 @@ await test("Челленджи: четыре механики, исправле�
   } finally {await box.close()}
 });
 
-await test("База знаний на телефоне: перенос за ручку, раскрытие папки и отмена", async () => {
+await test("Заметки на телефоне: перенос за ручку, раскрытие папки и отмена", async () => {
   const box = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   box.setDefaultTimeout(9000);
   try {
@@ -2773,7 +2773,7 @@ await test("База знаний на телефоне: перенос за р�
   } finally { await box.close(); }
 });
 
-await test("База знаний: Markdown, вложенные папки, перенос в корень и правка Корзины",async()=>{
+await test("Заметки: Markdown, вложенные папки, перенос в корень и правка Корзины",async()=>{
   const box=await browser.newPage({viewport:{width:1366,height:850}});
   box.setDefaultTimeout(9000);
   try {
@@ -2946,7 +2946,7 @@ await test("Корзина: перетаскивание, фото и Ctrl+Z д�
   } finally { await box.close(); }
 });
 
-await test("База знаний загружается по запросу и принимает заметки без открытого окна", async () => {
+await test("Заметки загружаются по запросу и принимают записи без открытого окна", async () => {
   const box = await browser.newPage({ viewport: { width: 1200, height: 850 } });
   try {
     let appRequests = 0;
@@ -2972,7 +2972,7 @@ await test("База знаний загружается по запросу и 
       return host.transfer(await state.add("Заметка из Корзины"), target);
     });
     await card.getByText("Заметок: 3", { exact: true }).waitFor();
-    eq(appRequests, 0, "доставка не открывает Базу знаний");
+    eq(appRequests, 0, "доставка не открывает «Заметки»");
     assert(await box.evaluate(delivery => window.__hubShell.host.undoTransfer(delivery), delivery));
     await card.getByText("Заметок: 2", { exact: true }).waitFor();
 
@@ -3022,7 +3022,7 @@ await test("Частичное обновление оболочки приме�
   } finally { await box.close(); }
 });
 
-await test("База знаний: вставка, перетаскивание, просмотр и удаление картинок", async () => {
+await test("Заметки: вставка, перетаскивание, просмотр и удаление картинок", async () => {
   const box = await browser.newPage({ viewport: { width: 1200, height: 850 } });
   try {
     await box.addInitScript(() => {
@@ -3233,7 +3233,7 @@ await test("9 списков: читаемый текст и восстанов�
   } finally { await Promise.all([origin.close(), restored.close()]); }
 });
 
-await test("База знаний: история из меню, вложения и общий мусор", async () => {
+await test("Заметки: история из меню, вложения и общий мусор", async () => {
   const box = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true });
   try {
     await box.addInitScript(password => { if (window === window.top) localStorage.setItem("hubdev-keys", password); }, PASSWORD);
@@ -3288,7 +3288,7 @@ await test("База знаний: история из меню, вложени�
     await openTrash();
     const lists = box.frameLocator('iframe[data-app="nine-lists"]');
     const row = lists.locator('[data-trash-origin="knowledge"]').filter({ hasText: "Конспект для восстановления" });
-    await row.getByText("База знаний", { exact: true }).waitFor();
+    await row.getByText("Заметки", { exact: true }).waitFor();
     await row.getByRole("button", { name: "Восстановить" }).click();
     await row.waitFor({ state: "hidden" });
     await box.evaluate(() => window.__hubShell.openApp("knowledge"));
@@ -3412,7 +3412,7 @@ await test("Хранилища и папки по умолчанию, перен
       const { core, state, host } = window.__hubShell;
       const raw = "  ## Многострочная заметка с длинным заголовком для списка, который целиком остаётся в тексте\n\nПродолжение с [[ссылкой]].";
       const item = await state.add(raw);
-      const delivery = await state.deliver(item, { appId: "knowledge", type: "notes", name: "База знаний" }, 0);
+      const delivery = await state.deliver(item, { appId: "knowledge", type: "notes", name: "Заметки" }, 0);
       await host.flushDeliveries("knowledge");
       const notes = () => core.dump("knowledge", "notes").then(dump => Object.values(dump.json));
       const note = (await notes()).find(entry => entry.sourceCaptureId === item.id);

@@ -282,7 +282,7 @@ try {
     assert.equal((await readFile(await download.path())).subarray(1,4).toString(), "PNG");
     await shot("book-publication");
     await share.getByRole("button", { name: "Закрыть" }).click();
-    await books.getByRole("button", { name: "Заметка в Базе знаний" }).click();
+    await books.getByRole("button", { name: "Открыть в «Заметках»" }).click();
     await knowledge.locator(".cm-content").getByText(/историю улиц/).first().waitFor();
     const bookId = await page.evaluate(async encoded => {
       const { core, host } = window.__hubShell;

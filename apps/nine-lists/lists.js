@@ -10,7 +10,7 @@ const lists = {
   someday: { title: "Когда-нибудь потом", icon: "archive", description: "То, к чему можно вернуться без срока.", empty: "На потом ничего не отложено" },
   done: { title: "Сделано", icon: "circle-check", description: "Здесь остаются задачи, отмеченные кнопкой «Готово».", empty: "Пока нет завершённых задач" },
 };
-const trashList = { title: "Мусор", description: "Здесь можно восстановить или удалить навсегда записи из списков, Корзины и Базы знаний.", empty: "Мусор пуст" };
+const trashList = { title: "Мусор", description: "Здесь можно восстановить или удалить навсегда записи из списков, Корзины и «Заметок».", empty: "Мусор пуст" };
 const sectionIcons = { folder: "Папка", clock: "Часы", leaf: "Лист", lightbulb: "Идея", "book-open": "Книга", tag: "Метка" };
 const sectionColors = { neutral: "Обычный", accent: "Янтарный", warning: "Жёлтый", info: "Голубой", danger: "Коралловый" };
 const sortOptions = { default: "По умолчанию", manual: "Вручную", recent: "Сначала новые", oldest: "Сначала старые", alphabet: "По алфавиту" };
@@ -228,7 +228,7 @@ function recordHTML(entry, searching) {
   const fromInbox = origin === "inbox";
   const title = titleOf(entry) || "Запись";
   const section = findSection(entry.list, entry.sectionId);
-  const scope = origin === "knowledge" ? "База знаний" : searching && active ? lists[entry.list]?.title || "" : "";
+  const scope = origin === "knowledge" ? "Заметки" : searching && active ? lists[entry.list]?.title || "" : "";
   const sectionLabel = section && (searching || selection() === "all") ? section.name : "";
   const scopeTag = scope ? `<span class="hub-tag lists-source">${scope}</span>` : "";
   const sectionTag = sectionLabel ? `<span class="hub-tag lists-membership" title="${esc(sectionLabel)}">${sectionIcon(section)}<span>${esc(sectionLabel)}</span></span>` : "";
@@ -254,7 +254,7 @@ function recordHTML(entry, searching) {
 function matchesSearch(entry, words, includeSection = false) {
   const values = [titleOf(entry), entry.who, entry.outcome, entry.nextStep, lists[entry.list]?.title,
     entry.decomposition, entry.completionCriteria, entry.discussionNotes,
-    entry.trashOrigin === "knowledge" ? "База знаний" : "",
+    entry.trashOrigin === "knowledge" ? "Заметки" : "",
     includeSection ? findSection(entry.list, entry.sectionId)?.name : "", ...(entry.tags || []), ...(entry.attachments || []).map(file => file.name)];
   return searchMatches(normalizeSearch(values.join(" ")), words);
 }
@@ -956,7 +956,7 @@ function restore(entry, button) {
       delete next.trashedAt;
       await save(next, { changed: true });
     }
-    const restored = entry.trashOrigin === "knowledge" ? (entry.trashKind === "vault" ? "Хранилище восстановлено" : entry.trashKind === "folder" ? "Папка возвращена в Базу знаний" : "Заметка возвращена в Базу знаний")
+    const restored = entry.trashOrigin === "knowledge" ? (entry.trashKind === "vault" ? "Хранилище восстановлено" : entry.trashKind === "folder" ? "Папка возвращена в «Заметки»" : "Заметка возвращена в «Заметки»")
       : entry.trashOrigin === "inbox" ? "Возвращено в Корзину" : "Запись восстановлена";
     H.toast(restored, { icon: "undo-2" });
   }, button);
@@ -965,7 +965,7 @@ function restore(entry, button) {
 function purgeRecord(entry) {
   const snapshot = entry.trashOrigin ? null : capture(entry.id);
   const detail = entry.trashOrigin === "knowledge" ? (entry.trashKind === "vault" ? "Хранилище, его папки, заметки и вложения будут удалены."
-      : entry.trashKind === "folder" ? "Папка, её заметки, вложения и история версий будут удалены." : "Из Базы знаний будут удалены заметка и история её версий.")
+      : entry.trashKind === "folder" ? "Папка, её заметки, вложения и история версий будут удалены." : "Из «Заметок» будут удалены заметка и история её версий.")
     : "Запись и её вложения будут удалены без возможности восстановления.";
   confirmAction("Удалить запись навсегда?", detail, "Удалить навсегда", async () => {
     if (entry.trashOrigin) {

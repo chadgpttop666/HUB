@@ -3,26 +3,24 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>База знаний</title>
+  <title>Заметки</title>
   <style>.knowledge .workspace-start { color: var(--text-muted); }</style>
+  <link rel="stylesheet" href="./navigation.css">
+  <script type="module" src="./navigation.js"></script>
 </head>
 <body>
   <main class="knowledge hub-app-surface" inert>
     <aside class="notes" id="file-panel" aria-label="Файлы">
       <div class="sidebar-heading">
-        <h2>База знаний</h2>
+        <h2>Заметки</h2>
         <div class="sidebar-actions">
-          <button id="new-note" class="icon-action" type="button" aria-label="Новая заметка" title="Новая заметка"><i data-icon="plus"></i></button>
           <button id="new-folder" class="icon-action" type="button" aria-label="Новая папка" title="Новая папка"><i data-icon="folder-plus"></i></button>
-          <button id="mobile-close-files" class="icon-action" type="button" aria-label="Закрыть файлы"><i data-icon="x"></i></button>
           <button id="tree-tools" class="icon-action" type="button" aria-label="Действия с хранилищем" title="Действия с хранилищем"><i data-icon="ellipsis"></i></button>
+          <button id="mobile-close-files" class="icon-action" type="button" aria-label="Закрыть файлы"><i data-icon="x"></i></button>
         </div>
       </div>
+      <button id="new-note" type="button" aria-label="Новая заметка"><i data-icon="plus"></i>Новая заметка</button>
       <div class="note-filters">
-        <div class="note-import">
-          <button id="import-markdown" class="hub-btn hub-btn--sm hub-btn--quiet" type="button" title="Выберите файлы или перетащите их на папку"><i data-icon="upload"></i>Импорт Markdown</button>
-          <button id="import-folder" class="hub-btn hub-btn--sm hub-btn--quiet" type="button" aria-label="Папка · импортировать заметки" title="Импортировать папку с заметками"><i data-icon="folder"></i>Папка</button>
-        </div>
         <label class="note-search">
           <i data-icon="search"></i>
           <input id="search" type="search" aria-label="Поиск заметок" placeholder="Поиск заметок">
@@ -30,6 +28,10 @@
       </div>
       <button type="button" id="tree-root" class="hub-btn hub-btn--sm hub-btn--quiet" title="Создавать заметки в корне хранилища"><i data-icon="archive"></i>Корень хранилища</button>
       <nav id="note-list" aria-label="Файлы хранилища"></nav>
+      <div class="note-import">
+        <button id="import-markdown" class="hub-btn hub-btn--sm hub-btn--quiet" type="button" title="Выберите файлы или перетащите их на папку"><i data-icon="upload"></i>Импорт Markdown</button>
+        <button id="import-folder" class="hub-btn hub-btn--sm hub-btn--quiet" type="button" aria-label="Папка · импортировать заметки" title="Импортировать папку с заметками"><i data-icon="folder"></i>Папка</button>
+      </div>
       <div class="sidebar-bottom">
         <button id="vault-select" type="button" aria-labelledby="vault-label" title="Хранилище" aria-haspopup="dialog">
           <i data-icon="archive"></i><span id="vault-label"></span><i data-icon="chevron-down"></i>
@@ -47,7 +49,9 @@
       </header>
       <header class="workspace-strip" id="workspace-tabs">
         <button type="button" class="icon-action" id="desk-files" aria-label="Показать или скрыть файлы" title="Показать или скрыть файлы" aria-expanded="true"><i data-icon="panel-left"></i></button>
+        <button id="tabs-back" type="button" class="icon-action tabs-scroll" aria-label="Прокрутить вкладки влево" title="Прокрутить вкладки влево" hidden><i data-icon="chevron-left"></i></button>
         <div id="note-tabs" role="group" aria-label="Вкладки заметок"></div>
+        <button id="tabs-next" type="button" class="icon-action tabs-scroll" aria-label="Прокрутить вкладки вправо" title="Прокрутить вкладки вправо" hidden><i data-icon="chevron-right"></i></button>
         <button id="tab-new" class="icon-action" type="button" aria-label="Новая вкладка" title="Новая вкладка"><i data-icon="plus"></i></button>
         <button id="graph-toggle" class="icon-action" type="button" aria-label="Граф знаний" aria-pressed="false" title="Граф знаний"><i data-icon="share-2"></i></button>
         <button id="open-markdown-help" class="icon-action" type="button" aria-label="Справка по Markdown" title="Справка по Markdown"><i data-icon="info"></i></button>
@@ -57,7 +61,7 @@
         <span id="note-path"></span>
         <span id="status" role="status" aria-live="polite"></span>
         <button type="button" id="note-mode" aria-keyshortcuts="Control+E Meta+E"></button>
-        <button id="attach" class="icon-action" type="button" aria-label="Прикрепить файлы" title="Прикрепить файлы"><i data-icon="plus"></i></button>
+        <button id="attach" class="icon-action" type="button" aria-label="Прикрепить файлы" title="Прикрепить файлы"><svg class="hub-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m21 11-9 9a6 6 0 0 1-8.5-8.5l9-9a4 4 0 0 1 5.7 5.7l-9 9a2 2 0 0 1-2.8-2.8l8.4-8.4"/></svg></button>
         <button id="export-markdown" class="icon-action" type="button" aria-label="Выгрузить Markdown" title="Выгрузить Markdown (.md)"><i data-icon="download"></i></button>
         <button id="note-menu" class="icon-action" type="button" aria-label="Действия заметки" title="Действия заметки"><i data-icon="ellipsis"></i></button>
       </div>
@@ -87,7 +91,7 @@
         <button type="button" data-mark="> " aria-label="Цитата">❞</button>
         <button type="button" id="hide-input" aria-label="Скрыть клавиатуру"><i data-icon="chevron-down"></i></button>
       </nav>
-      <nav class="mobile-note-tools" aria-label="Действия Базы знаний">
+      <nav class="mobile-note-tools" aria-label="Действия с заметками">
         <button type="button" class="icon-action" id="note-back" aria-label="Назад" title="Назад" ><i data-icon="chevron-left"></i></button>
         <button type="button" class="icon-action" id="note-forward" aria-label="Вперёд" title="Вперёд" ><i data-icon="chevron-right"></i></button>
         <button id="mobile-search" type="button" class="icon-action" aria-label="Поиск заметок"><i data-icon="search"></i></button>
@@ -140,7 +144,7 @@
   <dialog id="note-locations" class="knowledge-dialog" aria-labelledby="locations-title">
     <div class="history-heading"><h2 id="locations-title">Папки для новых заметок</h2><form method="dialog"><button>Закрыть</button></form></div>
     <form id="locations-form">
-      <fieldset><legend>Созданные в Базе знаний</legend><label>Хранилище <select name="manualVault"></select></label><label>Папка <select name="manualFolder"></select></label></fieldset>
+      <fieldset><legend>Созданные в редакторе</legend><label>Хранилище <select name="manualVault"></select></label><label>Папка <select name="manualFolder"></select></label></fieldset>
       <fieldset><legend>Из Корзины и Списков</legend><label>Хранилище <select name="incomingVault"></select></label><label>Папка <select name="incomingFolder"></select></label></fieldset>
       <button type="submit">Сохранить</button><p id="locations-error" role="status"></p>
     </form>

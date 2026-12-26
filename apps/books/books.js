@@ -184,7 +184,7 @@ function reviewPane(book) {
     ${area("intro", "Короткий тезис", review.intro, 600, 2)}
     ${area("body", "Текст рецензии", review.body, 15000, 8)}
     <div class="hub-btn-row"><button type="submit" class="hub-btn hub-btn--primary">Сохранить рецензию</button>
-    ${button("Заметка в Базе знаний", "knowledge")}</div></form>`;
+    ${button("Открыть в «Заметках»", "knowledge")}</div></form>`;
 }
 const bookFormats = /\.(pdf|epub|fb2|fbz|mobi|azw3)$/i;
 

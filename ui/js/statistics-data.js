@@ -26,7 +26,7 @@ function reportDates(first, after, cap = 366) {
 const readData = (builtIn, app, keys) => builtIn(app)
   ? (keys ? core.dumpKeys(app, keys) : core.dump(app)) : { json: {} };
 
-export async function readChronosActivity(builtIn) {
+export async function readChronosActivity(builtIn, includeTask = false) {
   const { json } = await readData(builtIn, "chronos");
   const entries = [];
   for (const [key, record] of Object.entries(json)) {
@@ -39,7 +39,7 @@ export async function readChronosActivity(builtIn) {
     const color = window.HubActivityColors.get(name, key => json[key]) ||
       (window.HubCalendar.validColor(record.color) ? record.color : undefined);
     entries.push({ id, name, startedAt, endedAt, color, timer: record.timer === true, openedAt: record.openedAt,
-      seriesId: record.seriesId, bookId: record.bookId });
+      seriesId: record.seriesId, bookId: record.bookId, ...(includeTask ? {taskId: record.taskId} : {}) });
   }
   return window.HubChronosTime.timeline(entries);
 }
@@ -351,9 +351,9 @@ function diaryEntries(dates, plan) {
   return { diary, diaryColumns, blocks, diarySince };
 }
 
-export async function chronosCategories(builtIn, first, after) {
+export async function chronosCategories(builtIn, first, after, includeTask = false) {
   const [{ json }, { json: repetition }, records] = await Promise.all([
-    readData(builtIn, "statistics"), readData(builtIn, "repetition", [planKey]), readChronosActivity(builtIn),
+    readData(builtIn, "statistics"), readData(builtIn, "repetition", [planKey]), readChronosActivity(builtIn, includeTask),
   ]);
   const { blocks, diary } = diaryEntries(first && after ? reportDates(first, after, 31) : [], repetition[planKey]);
   const manual = Object.create(null);

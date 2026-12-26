@@ -1,6 +1,6 @@
 // Индекс принадлежит только текущему сеансу. На диск не записывается.
 import {core} from "./core.js";
-export const labels={books:"Книги",knowledge:"База знаний",repetition:"Повторение",calendar:"Календарь",chronos:"Хронос","nine-lists":"9 списков",statistics:"Статистика",day:"Мой день"};
+export const labels={books:"Книги",knowledge:"Заметки",repetition:"Повторение",calendar:"Календарь",chronos:"Хронос","nine-lists":"9 списков",statistics:"Статистика",day:"Мой день"};
 labels.inbox="Записи · Корзина";
 const actions={books:"book",knowledge:"note",repetition:"record",calendar:"event",chronos:"record","nine-lists":"record",statistics:"dashboard"};
 const norm=s=>String(s).toLowerCase().replace(/ё/g,"е");

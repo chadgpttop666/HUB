@@ -611,3 +611,70 @@ html[data-hide-tips] #screen-today :is([data-act="tour"], .card-help, .hub-captu
   .settings-content .hub-section-title { margin-bottom:10px; }
   #settings-alarm p { margin-block:10px; }
 }
+
+/* Мозаика применяется только к раскладке с раскрытием. */
+html:not([data-phone-layout]) #today-cards[data-grouped] {
+  grid-template-columns:repeat(12,minmax(0,1fr)); grid-auto-flow:row; gap:var(--space-3);
+}
+html:not([data-phone-layout]) #today-cards[data-grouped]>article[data-size] {grid-column:span 4; min-height:0}
+html:not([data-phone-layout]) #today-cards[data-grouped]>article:is([data-size="21"],[data-size="22"]) {grid-column:span 8}
+html:not([data-phone-layout]) #today-cards[data-grouped]>article:is([data-size="12"],[data-size="22"]) {grid-row:span 2}
+html:not([data-phone-layout]) #today-cards[data-grouped]>article[data-size=full] {grid-column:1/-1}
+html:not([data-phone-layout]) #today-cards[data-grouped][data-pair]>article[data-pinned] {grid-column:span 6}
+html[data-phone-layout] #today-cards[data-grouped]>article[data-size]:not([data-size="11"]) {grid-column:1/-1}
+@media(max-width:540px){html[data-phone-layout] #today-cards[data-grouped]>article[data-size] {grid-column:1/-1}}
+#today-cards[data-grouped] .mw-tools {grid-column:1/-1;text-align:center}
+#today-cards[data-grouped] .mw-tools button {background:var(--surface);color:var(--text)}
+#today-cards[data-grouped] [data-card=chronos] :is(.today-timer-action,.hub-card__note),
+#today-cards[data-grouped] [data-card=nine-lists] :is(.hub-card__main,.hub-card__note,.hub-card__list,.hub-card__more),
+#today-cards[data-grouped] [data-card=calendar] :is(.hub-card__main,.hub-card__note,.hub-card__list,.hub-card__more) {display:none}
+#today-cards[data-grouped] .hub-card__action:has([data-card-action]:not([data-card-action=my-day],[data-card-action=inbox],[data-card-action=repetition])) {height:0;padding:0;overflow:hidden}
+#today-cards[data-grouped] .hub-card__action:has([data-card-action]:not([data-card-action=my-day],[data-card-action=inbox],[data-card-action=repetition])) button {position:absolute;inset:0;opacity:0;width:100%;height:100%}
+.mw-body,.mw-dialog form,.mw-dialog label,.mw-list,.mw-choices {display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2)}
+.mw-body {margin-top:var(--space-2);font-size:var(--font-size-sm);overflow-wrap:anywhere;max-height:28rem;overflow:auto}
+.mw-body:empty {display:none}
+.mw-body small,.mw-dialog small {display:block;color:var(--text-muted);font-size:var(--font-size-sm)}
+.mw-body :is(button,input,summary),.mw-tools button {position:relative;z-index:2}
+.mw-body .hub-btn,.mw-dialog .hub-btn {white-space:normal;height:auto;min-width:0;max-width:100%;padding:var(--space-2);color:var(--accent);line-height:1.35}
+.mw-body .hub-btn:hover,.mw-week button[aria-pressed=true] {background:var(--accent-soft)}
+.mw-row {display:flex;align-items:center;gap:var(--space-1);flex-wrap:wrap}
+.mw-row>span,.mw-row>label {flex:1 1 7rem;min-width:0}
+.mw-row input,.mw-dialog select {min-width:0;max-width:100%;font:inherit;background:var(--surface-strong);color:var(--text);border:1px solid var(--line);border-radius:var(--radius-sm);padding:var(--space-1)}
+.mw-clock {font:var(--font-size-2xl) var(--font-heading);font-variant-numeric:tabular-nums}
+.mw-week {display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}
+.mw-week button {font:inherit;color:var(--text);background:none;border:0;border-radius:var(--radius-sm);padding:var(--space-1) 0;cursor:pointer}
+.mw-dialog {width:min(94vw,42rem);max-height:90dvh;overflow:auto}
+.mw-dialog form {gap:var(--space-3)}
+.mw-dialog .mw-row label,.mw-choices label {display:flex;align-items:center;flex-wrap:wrap}
+.mw-dialog [role=alert] {margin:0;color:var(--danger)}
+.mw-dialog .hub-dialog__actions {position:sticky;bottom:0;background:var(--surface-strong);padding:var(--space-2)}
+.mw-catalog>div {padding-block:var(--space-2);border-bottom:1px solid var(--line-soft);cursor:grab}
+.mw-preview {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-flow:dense;gap:var(--space-1);font-size:var(--font-size-sm)}
+.mw-preview span {background:var(--accent-soft);padding:var(--space-2);border-radius:var(--radius-sm);overflow-wrap:anywhere}
+.mw-preview [data-size^="2"] {grid-column:span 2}
+.mw-preview [data-size$="2"] {grid-row:span 2}
+.mw-preview :is(b,[data-size=full]) {grid-column:1/-1}
+html[data-phone-layout] :is(.mw-body,.mw-dialog) :is(button,input:not([type=checkbox]),select) {min-height:44px}
+
+html:not([data-phone-layout]) #today-cards[data-grouped][data-pair] {grid-auto-flow:row dense}
+#today-cards[data-grouped] .mw-row .hub-btn {font-family:inherit}
+#today-cards[data-grouped] article:focus-within {outline:2px solid var(--focus);outline-offset:2px}
+#today-cards[data-grouped] :is([data-card=calendar],[data-card=challenges]):has(.mw-body:not(:empty)) .shell-card-skeleton {display:none}
+#today-cards[data-grouped] .mw-list {max-height:17rem;overflow:auto;position:relative;z-index:1}
+#today-cards[data-grouped] .mw-body summary {cursor:pointer}
+.mw-dialog .hub-btn--primary {color:var(--on-accent,var(--bg))}
+.mw-preview {grid-template-columns:repeat(6,minmax(0,1fr));grid-auto-flow:row}
+.mw-preview span {grid-column:span 2}
+.mw-preview [data-size^="2"] {grid-column:span 4}
+.mw-preview[data-pair] [data-pin=true] {grid-column:span 3}
+.mw-preview [data-size=full] {grid-column:1/-1}
+html[data-phone-layout] .mw-preview {grid-template-columns:repeat(2,minmax(0,1fr))}
+html[data-phone-layout] .mw-preview span[data-size] {grid-column:1/-1;grid-row:auto}
+#today-cards[data-grouped] .mw-body button:has(svg) {min-width:32px}
+#today-cards[data-grouped] .mw-body [data-widget=start] {background:var(--accent-soft)}
+#today-cards[data-grouped] .mw-body [data-widget=lists] {margin-inline-start:auto}
+.mw-actions {display:flex;align-items:center;margin-inline-start:auto}
+.mw-check {display:block;width:16px;height:16px;border:1px solid currentColor;border-radius:50%}
+html[data-phone-layout] #today-cards[data-grouped] .mw-list .mw-actions {justify-content:flex-end;flex:1 0 100%;border-bottom:1px solid var(--line-soft)}
+html[data-phone-layout] #today-cards[data-grouped] .mw-list .mw-row button {min-width:44px}
+html[data-phone-layout] #today-cards[data-grouped] .mw-list {max-height:22rem}

@@ -83,7 +83,7 @@ export function interfaceOptions(state,esc) {
     <div><h3 class="interface-heading">Раскладка «Сегодня»</h3>
       <div class="hub-segmented" role="group" aria-label="Раскладка Сегодня">
       ${["С раскрытием","Как в 1.2.1"].map((text,i)=>`<button type="button" data-act="home-layout" data-choice="${i?"classic":"grouped"}" aria-pressed="${grouped(settings)===!i}">${text}</button>`).join("")}</div></div>
-    <p class="hub-muted">${grouped(settings)?`«${esc(term(settings,"inbox"))}» и «Мой день» остаются на виду. Карточки приложений можно свернуть.`:"Все выбранные карточки видны сразу. Порядок и размеры сохранены."}</p>
+    <p class="hub-muted">${grouped(settings)?`Выберите, какие виджеты оставить на виду, в меню «Настроить главную».`:"Все выбранные карточки видны сразу. Порядок и размеры сохранены."}</p>
     <div class="hub-btn-row"><button type="button" class="hub-btn" data-go="today">Посмотреть «Сегодня»</button>
     <button class="hub-btn" type="button" data-act="labels">Названия · ${Object.hasOwn(modes,settings.labelMode)?modes[settings.labelMode]:modes.classic}</button>
     <button class="hub-btn hub-btn--quiet" type="button" data-act="tour">Как пользоваться Хабом</button></div></div>`;

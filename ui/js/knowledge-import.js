@@ -5,9 +5,9 @@ const ns = "knowledge", lists = "nine-lists";
 const chunkSize = 4 * 1024 * 1024;
 const activeVaultKey = "localstorage/active-vault";
 
-export async function knowledgeCard() {
+export async function visibleNotes(full=false) {
   const [notes, { json: vaults }, { json: folders }, { json: trash }, saved] = await Promise.all([
-    core.knowledgeNoteMetadata(), core.dump(ns, "vaults"), core.dump(ns, "folders"),
+    full ? core.dump(ns,"notes").then(d=>d.json) : core.knowledgeNoteMetadata(), core.dump(ns, "vaults"), core.dump(ns, "folders"),
     core.dump(ns, "trash"), core.get(ns, activeVaultKey),
   ]);
   const trashed = id => typeof trash[`trash/${id}`]?.trashedAt === "string" && trash[`trash/${id}`].id === id;
@@ -33,8 +33,11 @@ export async function knowledgeCard() {
     for (const folder of seen) hidden.set(folder, result);
     return result;
   };
-  const count = Object.entries(notes).filter(([key, note]) => note?.id && key === `notes/${note.id}`
-    && (note.vaultId || "default") === vault && !trashed(note.id) && !hiddenFolder(note.folderId)).length;
+  return Object.entries(notes).filter(([key, note]) => note?.id && key === `notes/${note.id}`
+    && (note.vaultId || "default") === vault && !trashed(note.id) && !hiddenFolder(note.folderId));
+}
+export async function knowledgeCard() {
+  const count = (await visibleNotes()).length;
   return { main: count ? `Заметок: ${count}` : "Заметок пока нет", action: { label: "Открыть", open: "note-list" } };
 }
 
@@ -55,7 +58,7 @@ async function destination() {
   const available = id => typeof id === "string" && id && !trash[`trash/${id}`] &&
     (id === "default" ? !vaults["vaults/default"]?.purged : vaults[`vaults/${id}`]?.id === id);
   const vaultId = [choice?.vaultId, "default", ...Object.values(vaults).map(value => value.id)].find(available);
-  if (!vaultId) throw new Error("Сначала создайте хранилище в Базе знаний");
+  if (!vaultId) throw new Error("Сначала создайте хранилище в «Заметках»");
   const folderId = choice?.vaultId === vaultId ? choice.folderId : null;
   const seen = new Set();
   for (let id = folderId; id;) {
@@ -67,7 +70,7 @@ async function destination() {
   return { vaultId, folderId: folderId || null };
 }
 
-async function importNote(id, item, files, { createdAt, capturedAt, trashedAt, active = () => {} } = {}) {
+export async function importNote(id, item, files, { createdAt, capturedAt, trashedAt, active = () => {} } = {}) {
   const key = `notes/${id}`, markerKey = `trash/${id}`, changed = [];
   if (await core.get(ns, key)) return [key];
   const place = await destination();
@@ -155,7 +158,7 @@ export async function publishBookFile(bookId, itemId, index, active) {
   const name = material?.files?.[index];
   if (book?.id !== bookId || material?.id !== itemId || typeof name !== "string" || !/\.(pdf|epub)$/i.test(name)) throw Error("Выберите PDF или EPUB из материалов книги");
   const id = await importId("book-reader", bookId, itemId, index);
-  if (await core.get(ns, `trash/${id}`)) throw Error("Восстановите файл книги из мусора Базы знаний");
+  if (await core.get(ns, `trash/${id}`)) throw Error("Восстановите файл книги из мусора «Заметок»");
   const file = await core.get("books", `material-files/${bookId}/${itemId}/${index}`);
   if (!(file instanceof Blob) || file.size > 32 * 1024 * 1024) throw Error("Файл ожидает синхронизации или превышает 32 МиБ");
   active();
@@ -171,7 +174,7 @@ export async function undoKnowledgeDelivery(delivery, restore, pending) {
   ]);
   const note = json[key];
   if (!note && !pending) return null;
-  if (note && (note.revisedAt || note.updatedAt !== Date.parse(delivery.movedAt) || json[marker])) throw new Error("Заметка уже изменилась в Базе знаний");
+  if (note && (note.revisedAt || note.updatedAt !== Date.parse(delivery.movedAt) || json[marker])) throw new Error("Заметка уже изменилась в «Заметках»");
   await restore();
   if (note) await core.remove(ns, key, basis?.[key] || {});
   const keys = [...Object.keys(attachments.blobs), ...Object.keys(attachments.json)];

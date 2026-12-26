@@ -140,15 +140,15 @@ try {
     console.log("Tauri вход, медиана и p95, мс", Math.round((times[9]+times[10])/2),Math.round(times[18]));
   });
 
-  await test("ПК: карточка Базы знаний готова до открытия нативного iframe", async () => {
+  await test("ПК: карточка «Заметок» готова до открытия нативного iframe", async () => {
     await pc.until(async () => window.__hubShell.state.cards.knowledge?.main === "Заметок пока нет",
-      10000, "карточка Базы знаний из хранилища");
+      10000, "карточка «Заметок» из хранилища");
     assert(await pc.js(async () => !window.__hubShell.host.frames.has("knowledge")), "iframe ещё не создан");
     await pc.js(async () => { window.__hubShell.openApp("knowledge"); return true; });
     await pc.until(async () => {
       const frame = window.__hubShell.host.frames.get("knowledge");
       return frame?.ticket && frame.watching;
-    }, 10000, "База знаний открылась через нативный протокол");
+    }, 10000, "Заметки открылись через нативный протокол");
     await pc.js(async () => { window.__hubShell.go("today"); return true; });
   });
 

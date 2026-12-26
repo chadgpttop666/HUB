@@ -55,7 +55,7 @@ try {
   assert.equal(await page.locator("#cmd-list [data-links]").count(),3);
   assert.doesNotMatch(await page.innerText("#cmd-list"),/скрытый|старый/);
   await page.locator("[data-links]").first().click();
-  await page.getByText("База знаний · Лекции").waitFor();
+  await page.getByText("Заметки · Лекции").waitFor();
   await page.fill(".discovery-form [name=tags]","философия");
   await page.fill("[name=lookup]","новый");
   await page.getByText("+ Повторение · Кант новый").click();

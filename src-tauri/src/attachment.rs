@@ -1,4 +1,4 @@
-//! Последовательная выгрузка вложений Базы знаний без сборки файла в WebView.
+//! Последовательная выгрузка вложений «Заметок» без сборки файла в WebView.
 use crate::store::{Store, LOCKED};
 use serde_json::Value;
 use std::io::{self, Read};
@@ -12,12 +12,12 @@ pub(crate) fn layout(base: &str, value: &Value) -> Result<(String, u64), String>
         .filter(|size| {
             value["base"] == base && value["count"].as_u64() == Some(size.div_ceil(CHUNK))
         })
-        .ok_or_else(|| format!("Некорректное описание вложения Базы знаний: {base}"))?;
+        .ok_or_else(|| format!("Некорректное описание вложения «Заметок»: {base}"))?;
     let directory = if let Some(revision) = value.get("chunkRevision") {
         let revision = revision
             .as_str()
             .filter(|id| id.len() == 36 && id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-'))
-            .ok_or_else(|| format!("Некорректная версия вложения Базы знаний: {base}"))?;
+            .ok_or_else(|| format!("Некорректная версия вложения «Заметок»: {base}"))?;
         format!("{base}/revisions/{revision}")
     } else {
         format!("{base}/chunks")

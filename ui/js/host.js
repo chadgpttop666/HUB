@@ -197,7 +197,7 @@ export class AppHost {
         if (this.knowledgeCardRequest === request && !this.frames.has("knowledge") &&
             this.state.cards.knowledge?.main !== card.main) this.state.setCard("knowledge", card);
       } catch (error) {
-        if (this.knowledgeCardRequest === request) console.warn("Карточка Базы знаний не обновилась", error);
+        if (this.knowledgeCardRequest === request) console.warn("Карточка «Заметок» не обновилась", error);
       }
     }, 75);
   }
@@ -597,7 +597,7 @@ export class AppHost {
             active();
             reply([...this.state.trashItems.map(entry => ({ ...entry, trashOrigin: "inbox" })), ...knowledge]);
           } else if (p.origin === "knowledge" && (m.method === "inbox.trash.restore" || m.method === "inbox.trash.purge")) {
-            if (this.apps.get("knowledge")?.source !== "builtin") throw new Error("База знаний недоступна");
+            if (this.apps.get("knowledge")?.source !== "builtin") throw new Error("Заметки недоступны");
             const keys = new Set();
             try {
               reply(await this.enqueue(f, () => changeKnowledgeTrash({
@@ -798,7 +798,7 @@ export class AppHost {
         case "files.saveAttachment": {
           permission("files"); active();
           if (id !== "knowledge" || this.apps.get(id)?.source !== "builtin" || !core.saveAttachment) {
-            throw Error("Доступно встроенной Базе знаний");
+            throw Error("Доступно приложению «Заметки»");
           }
           reply(await core.saveAttachment(p.record));
           break;
