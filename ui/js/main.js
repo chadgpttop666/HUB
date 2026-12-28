@@ -479,7 +479,7 @@ function renderToday() {
   const hidden=new Set(Array.isArray(layout().hiddenCards)?layout().hiddenCards:[]);
   const allCards = arrange([inboxCard(), ...appsInOrder().map(appCard), myDay.card()], layout().todayOrder, card => card.key);
   const compact = grouped(state.settings);
-  if(!compact)mosaic.reset();
+  if (!compact) mosaic.classic(allCards.filter(c=>!hidden.has(c.key)));
   const [primary,extra]=compact?mosaic.prepare(allCards,layout(),appsExpanded):[[],[]];
   const cards=compact ? primary.concat(extra) : allCards.filter(c=>!hidden.has(c.key));
   if(!cards.length)cards.push(inboxCard());
@@ -538,7 +538,7 @@ function renderToday() {
     next = el.nextElementSibling;
   }
   existing.forEach(el => el.remove());
-  if(compact)mosaic.mount();
+  mosaic.mount();
   const note = $("#today-note");
   const allDone = cards.every(c => c.done);
   note.hidden = !allDone;

@@ -236,7 +236,7 @@ const devCore = {
   async knowledgeNoteMetadata() {
     const { json } = await this.dump("knowledge", "notes");
     return Object.fromEntries(Object.entries(json).map(([key, note]) => [key, {
-      id: note?.id, vaultId: note?.vaultId, folderId: note?.folderId,
+      id: note?.id, vaultId: note?.vaultId, folderId: note?.folderId, title:note?.title, updatedAt:note?.updatedAt, deleted:note?.deleted, trashedAt:note?.trashedAt,
     }]));
   },
   async get(ns, key) {

@@ -50,7 +50,7 @@ export class AppHost {
   startBackgroundApps() {
     clearTimeout(this.backgroundTimer);
     const apps = this.list().filter(app => app.manifest.card &&
-      !(app.source === "builtin" && ["knowledge", "chronos"].includes(app.id)));
+      app.source !== "builtin");
     const next = () => {
       const app = apps.shift();
       if (!app) return;

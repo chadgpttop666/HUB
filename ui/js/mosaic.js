@@ -1,3 +1,4 @@
+import { header, repetitionCard } from "./home-cards.js";
 import { measure } from "./performance.js";
 import { importNote, visibleNotes } from "./knowledge-import.js";
 import { core } from "./core.js";
@@ -35,6 +36,7 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
     config,
     active = false,
     mounted = false,
+    simple = false,
     expanded = false,
     epoch = 0,
     timer,
@@ -141,7 +143,15 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
       }))
       .sort((a, b) => (order.indexOf(a.id) + 1 || 100) - (order.indexOf(b.id) + 1 || 100));
   }
+  function classic(cards) {
+    if (!simple) reset();
+    simple = true;
+    expanded = true;
+    config = cards.map(({key:id}) => ({id}));
+  }
   function prepare(cards, legacy, open) {
+    if (simple) reset();
+    simple = false;
     catalog = [...cards];
     if (builtIn(lists))
       catalog.push({ key: "hub:projects", name: "Проекты", icon: "folder", main: "Ближайшие действия" });
@@ -160,6 +170,7 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
     return [ordered.filter((_, i) => visible[i].pinned), ordered.filter((_, i) => !visible[i].pinned)];
   }
   function sources(id) {
+    if (simple && !["calendar","challenges","books","repetition"].includes(id)) return [];
     if (id === "hub:projects") return [lists];
     if (!builtIn(id)) return [];
     if (id === "chronos" || id === "statistics") return builtIn(lists) ? ["clock", lists] : ["clock"];
@@ -176,8 +187,8 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
         (ns === "statistics" && matches(/^(categories|category-display|activity-categories|assignments)\//)) ||
         (ns === "repetition" && matches(/^localstorage\/tb-plan$/))) mark("clock");
     if (ns === "knowledge" && matches(/^(notes|folders|vaults|trash)\/|^localstorage\/active-vault$/)) mark(ns);
-    if (ns === "repetition" && matches(/^localstorage\/tb-log$/)) mark(ns);
-    if (ns === "calendar" && matches(/^events\//) || ns === "books" && matches(/^books\//) ||
+    if (ns === "repetition" && matches(/^localstorage\/tb-(log|meta|record)/)) mark(ns);
+    if (ns === "calendar" && matches(/^(events|occasions)\//) || ns === "books" && matches(/^books\//) ||
         ns === lists || ns === "challenges") mark(ns, keys);
     if (dirty.size) schedule();
   }
@@ -188,8 +199,12 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
   }
   async function read(id, patch) {
     if (id === "clock") return chronosCategories(builtIn, undefined, undefined, true);
-    if (id === "knowledge") return { json: Object.fromEntries(await visibleNotes(true)) };
-    if (id === "repetition") return core.dumpKeys(id, ["localstorage/tb-log"]);
+    if (id === "knowledge") return { json: Object.fromEntries(await visibleNotes()) };
+    if (id === "repetition") {
+      const [cards, stats] = await Promise.all([core.dump(id,"localstorage",true), core.dumpKeys(id,["localstorage/tb-log","localstorage/tb-meta"])]);
+      const json = {...cards.json,...stats?.json};
+      return {card:repetitionCard(json),json:{"localstorage/tb-log":json["localstorage/tb-log"]}};
+    }
     const prev = data[id];
     if (prev?.json && patch && patch.size <= 256) {
       const delta = await core.dumpKeys(id, [...patch]);
@@ -199,7 +214,19 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
       for (const k of patch) { delete json[k]; delete basis[k]; }
       return { json: Object.assign(json, delta.json), basis: Object.assign(basis, delta.basis) };
     }
-    return core.dump(id, { books: "books", calendar: "events" }[id]);
+    if (id === "calendar") {
+      const [events, occasions] = await Promise.all([core.dump(id,"events"),core.dump(id,"occasions")]);
+      return {json:{...events.json,...occasions.json}, basis:events.basis};
+    }
+    return core.dump(id, id === "books" ? "books" : undefined);
+  }
+  function updateHeader(id) {
+    const snapshot = data[id];
+    if (!snapshot || snapshot.failed || host().frames.has(id)) return;
+    try {
+      const card = snapshot.card || header(id, snapshot.json);
+      if (card) state.setCard(id, card);
+    } catch { snapshot.failed = true; }
   }
   async function load(id) {
     if (pending.has(id)) return pending.get(id);
@@ -217,7 +244,7 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
       }
       data[id] = result;
       repaint.add(id);
-      if (active) paint(false);
+      if (active) { updateHeader(id); paint(false); }
       measure("widget." + id, start);
     });
     pending.set(id, job);
@@ -682,7 +709,13 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
         .map((n) => String(n).padStart(2, "0"))
         .join(":");
     }
-    if (periodic && new Date().getSeconds() === 0) { repaint.add("clock"); repaint.add("calendar"); repaint.add("challenges"); paint(); }
+    if (periodic && new Date().getSeconds() === 0) {
+      updateHeader("calendar");
+      updateHeader("challenges");
+      if (new Date().getHours() === 4 && new Date().getMinutes() === 0) invalidate("repetition");
+      for (const id of ["clock","calendar","challenges"]) repaint.add(id);
+      paint(false);
+    }
   }
   function start(name, category, taskId) {
     if (!builtIn("chronos")) throw Error("Хронос недоступен");
@@ -845,7 +878,7 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
     return "";
   }
   function paint(force = true) {
-    if (!active) return;
+    if (!active || simple) return;
     for (const card of box.querySelectorAll("article[data-card]")) {
       const id = card.dataset.card,
         c = config.find((x) => x.id === id);
@@ -888,9 +921,11 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
   function mount() {
     mounted = true;
     resume();
-    if (!box.querySelector(".mw-tools"))
+    for (const id of repaint) updateHeader(id);
+    if (!simple && !box.querySelector(".mw-tools"))
       box.insertAdjacentHTML("beforeend", '<div class="mw-tools">' + btn("edit", "Настроить главную") + "</div>");
     paint(false);
+    repaint.clear();
     refresh();
   }
   async function act(action, id) {
@@ -1086,12 +1121,21 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
     const list = e.target.parentNode.querySelector(".mw-list"),
       q = e.target.value.trim().toLowerCase();
     if (e.target.closest('[data-card="knowledge"]')) {
-      list.innerHTML = values(data.knowledge.json, "notes")
-        .filter((n) => (n.title + " " + n.body).toLowerCase().includes(q))
-        .slice(0, 30)
-        .map((n) => row(btn("knowledge", n.title || "Без названия", n.id)))
-        .join("");
+      clearTimeout(searchTimer);
+      const version = epoch;
+      searchTimer = setTimeout(async () => {
+        try {
+          const notes = q ? await visibleNotes(true) : Object.entries(data.knowledge.json);
+          if (!active || epoch !== version || !list.isConnected || q !== e.target.value.trim().toLowerCase()) return;
+          const matches = [];
+          for (const [,n] of notes) {
+            if ((n.title + " " + n.body).toLowerCase().includes(q)) matches.push(row(btn("knowledge", n.title || "Без названия", n.id)));
+            if (matches.length === 30) break;
+          }
+          list.innerHTML = matches.join("");
+        } catch { if (active && epoch === version) list.textContent = "Не удалось загрузить заметки"; }
+      }, 120);
     } else for (const item of list.children) item.hidden = !item.textContent.toLowerCase().includes(q);
   });
-  return { prepare, mount, pause, resume, invalidate, reset };
+  return { prepare, classic, mount, pause, resume, invalidate, reset };
 }

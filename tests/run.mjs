@@ -229,8 +229,11 @@ await test("«Сегодня» открывается, курсор в стро�
   eq((await text('[data-card="inbox"] .hub-card__main')).trim(), "Пусто", "карточка корзины");
 });
 
-await test("«Повторение» само присылает карточку на «Сегодня»", async () => {
+await test("«Повторение» показывает карточку без открытия приложения", async () => {
+  await page.locator('[data-act="expand-apps"]').click();
   await waitFor(async () => (await text('[data-card="repetition"] .hub-card__main')).trim() === "База пуста", 8000, "карточка повторения");
+  eq(await page.locator('iframe[data-app="repetition"]').count(), 0);
+  await page.locator('[data-act="expand-apps"]').click();
 });
 
 await test("мысль в корзину: Enter, метка, Ctrl+Z отменяет", async () => {
@@ -1694,8 +1697,11 @@ await test("большая база Повторения: повторный в�
     await native.locator('[data-act="expand-apps"]').click();
     const card = native.locator('[data-card="repetition"]');
     await card.getByRole("button", { name: "Начать — Повторение" }).waitFor();
+    eq(await native.locator('iframe[data-app="repetition"]').count(), 0);
+    await card.getByRole("button", { name: "Начать — Повторение" }).click();
     const frame = await (await native.locator('iframe[data-app="repetition"]').elementHandle()).contentFrame();
     await frame.locator("#section-rep [data-mode=topics]").waitFor({ state: "attached" });
+    await native.evaluate(() => window.__hubShell.go("today"));
     await frame.evaluate(() => { window.__sameRepeatNode = document.querySelector("#section-rep").firstElementChild; });
     await card.getByRole("button", { name: "Начать — Повторение" }).click();
     await waitFor(() => frame.evaluate(() => hub.visible), 5000, "приложение показано");

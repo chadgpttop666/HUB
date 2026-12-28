@@ -81,7 +81,7 @@ async fn knowledge_note_metadata(window: WebviewWindow) -> Result<serde_json::Ma
     trusted_shell(&window)?;
     let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<Store>().json_fields("knowledge", "notes", &["id", "vaultId", "folderId"])
+        app.state::<Store>().json_fields("knowledge", "notes", &["id", "vaultId", "folderId", "title", "updatedAt", "deleted", "trashedAt"])
     }).await.map_err(|error| error.to_string())?
 }
 
