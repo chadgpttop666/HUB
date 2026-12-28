@@ -885,8 +885,11 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
       if (!c) continue;
       card.dataset.size = c.size;
       card.toggleAttribute("data-pinned", !!c.pinned);
-      if (card.hidden) continue;
       let body = card.querySelector(".mw-body");
+      if (card.hidden) {
+        if (body && sources(id).some(source => repaint.has(source))) delete body._size;
+        continue;
+      }
       if (!body) {
         body = document.createElement("div");
         body.className = "mw-body";

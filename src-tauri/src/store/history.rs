@@ -137,7 +137,9 @@ impl Store {
                 None
             } else {
                 let mut index = Index::default();
-                for (key, row) in self.search_dump(NS, "records")?.json { index.insert(key, row); }
+                for (key, row) in self.json_fields(NS, "records", &[
+                    "id","name","startedAt","endedAt","openedAt","seriesId","taskId","timer","bookId","color"
+                ])? { index.insert(key, row); }
                 Some(index)
             };
             let _files = self.readable_files()?;

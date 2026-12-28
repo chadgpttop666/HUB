@@ -22,17 +22,30 @@ const today = () => dateKey(new Date());
 const newId = () => crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
 const key = id => prefix + "r-" + id;
 const startOfDay = date => new Date(date + "T00:00");
-const projected = () => timeline(records.values());
-const recent = () => projected().sort((a, b) => b.startedAt - a.startedAt || a.id.localeCompare(b.id));
-function active() {
-  return projected().find(record => record.endedAt === null);
-}
-function lastActivity() {
-  let latest;
-  for (const record of records.values()) {
-    if (canResume(record) && (!latest || record.endedAt > latest.endedAt || record.endedAt === latest.endedAt && record.id < latest.id)) latest = record;
+// A tick needs only timestamps. Invalidate the ordering on edits or when
+// a record from a device with a faster clock becomes visible.
+let projection;
+function historyIndex() {
+  const now = Date.now();
+  if (projection && now >= projection.at && now < projection.until) return projection;
+  const ordered = timeline(records.values(), now).sort((a,b) => b.startedAt-a.startedAt || a.id.localeCompare(b.id));
+  const names = new Set(), series = new Map(), days = new Map();
+  let latest, until = Infinity;
+  for (const row of records.values()) {
+    for (const time of [row.startedAt,row.endedAt,row.openedAt]) if (time > now) until = Math.min(until,time);
+    if (row.endedAt === null) continue;
+    if (canResume(row, now) && (!latest || row.endedAt > latest.endedAt || row.endedAt === latest.endedAt && row.id < latest.id)) latest = row;
+    for (const id of new Set([row.id,row.seriesId])) if (id) series.set(id,(series.get(id)||0)+row.endedAt-row.startedAt);
   }
-  return latest;
+  for (const row of ordered) if (row.endedAt !== null && names.size < 6) names.add(row.name);
+  projection = {at:now, until, ordered, latest, names:[...names], series, days, current:ordered.find(r=>r.endedAt===null)};
+  return projection;
+}
+const recent = () => historyIndex().ordered;
+const active = () => historyIndex().current;
+function lastActivity() {
+  const latest = historyIndex().latest;
+  return canResume(latest) ? latest : undefined;
 }
 let selected = today(), pinned = [];
 let weekly = false;
@@ -71,6 +84,7 @@ function normalize(raw, now = Date.now()) {
 async function save(record) {
   await hub.data.set(key(record.id), record);
   records.set(record.id, record);
+  projection = null;
 }
 async function run(action, errorId) {
   if (busy || !loaded) return;
@@ -96,13 +110,7 @@ function inRange(record, start, end, now) {
 
 function earlierTime(record) {
   if (!record?.seriesId) return 0;
-  let ms = 0;
-  for (const part of records.values()) {
-    if (part.id !== record.id && part.endedAt !== null && (part.id === record.seriesId || part.seriesId === record.seriesId)) {
-      ms += part.endedAt - part.startedAt;
-    }
-  }
-  return ms;
+  return (historyIndex().series.get(record.seriesId) || 0) - (record.endedAt === null ? 0 : record.endedAt-record.startedAt);
 }
 
 function tick() {
@@ -123,20 +131,24 @@ function renderTimer(current, latest) {
   $("stop").hidden = !current;
   $("continue-row").hidden = !!current || !latest;
   $("continue-name").textContent = latest?.name || "";
-  const names = [...new Set(recent().filter(r => r.endedAt !== null && r.name !== current?.name).map(r => r.name))].slice(0, 5);
+  const names = historyIndex().names.filter(name => name !== current?.name).slice(0, 5);
   $("recents").innerHTML = names.map(name => `<button class="hub-btn hub-btn--sm hub-btn--quiet" type="button" data-recent="${esc(name)}" title="${esc(name)}">${esc(name)}</button>`).join("");
   $("recents").hidden = !names.length;
 }
 function renderJournal() {
   const first = weekly ? shiftDay(selected, -((startOfDay(selected).getDay() + 6) % 7)) : selected;
   const dates = Array.from({ length: weekly ? 7 : 1 }, (_, index) => shiftDay(first, index));
-  const now = Date.now(), recordsInOrder = recent();
+  const now = Date.now(), {ordered:recordsInOrder, days} = historyIndex();
   $("journal-date").value = selected;
   $("selected-title").textContent = weekly ? `${dateFormat.format(startOfDay(first))} — ${dateFormat.format(startOfDay(dates.at(-1)))}`
     : selected === today() ? "Сегодня" : dateFormat.format(startOfDay(selected));
   const content = dates.map(date => {
     const start = +startOfDay(date), end = +startOfDay(shiftDay(date, 1));
-    const items = recordsInOrder.filter(r => inRange(r, start, end, now) > 0 || r.endedAt === null && r.startedAt >= start && r.startedAt < end);
+    if (!days.has(start)) {
+      if (days.size >= 62) days.clear();
+      days.set(start, recordsInOrder.filter(r => r.startedAt < end && (r.endedAt ?? Infinity) > start));
+    }
+    const items = days.get(start).filter(r => inRange(r, start, end, now) > 0 || r.endedAt === null && r.startedAt >= start && r.startedAt < end);
     if (!items.length) return "";
     const heading = weekly ? `<li class="hub-muted">${dateFormat.format(start)}</li>` : "";
     return heading + items.map(r => {
@@ -358,6 +370,7 @@ $("delete").onclick = () => void run(async () => {
   if (!editing || !confirm(`Удалить «${editing.name}»?`)) return;
   await hub.data.remove(key(editing.id));
   records.delete(editing.id);
+  projection = null;
   $("record-dialog").close();
 }, "record-error");
 $("correct").onclick = () => { const current = active(); if (current) edit(current, "finish"); };
@@ -460,6 +473,7 @@ const ready = (async () => {
 hub.data.watch(prefix, async (changes, { source }) => {
   if (source !== "external") return;
   await ready;
+  projection = null;
   for (const change of changes) {
     if (change.deleted) records.delete(change.key.slice((prefix + "r-").length));
     else applyRecord(change.key, change.value);

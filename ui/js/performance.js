@@ -11,14 +11,15 @@ export function measure(stage, start, bytes) {
 
 export function instrument(core) {
   if (!enabled) return;
-  for (const name of ["dump","dumpKeys","startup","knowledgeNoteMetadata","get","unlock","set","batch","remove"]) {
+  for (const name of ["dump","dumpKeys","startup","homeHistory","knowledgeNoteMetadata","get","unlock","set","batch","remove"]) {
     const call = core[name];
+    if (!call) continue;
     core[name] = async function(...args) {
       const t = performance.now();
       const value = await call.apply(this,args);
       const end = performance.now();
       measure(name,t);
-      if (value && ["dump","dumpKeys","startup","knowledgeNoteMetadata","get"].includes(name)) {
+      if (value && ["dump","dumpKeys","startup","homeHistory","knowledgeNoteMetadata","get"].includes(name)) {
         const bytes = value instanceof Blob ? value.size : new TextEncoder().encode(JSON.stringify(value)).length;
         measure("payloadEstimate",end,bytes);
       }

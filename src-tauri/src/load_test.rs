@@ -55,6 +55,19 @@ fn generated_profile() {
     let n = inventory.modules["knowledge"].records;
     assert!(matches!(n, 100 | 10000));
     assert_eq!(inventory.modules["chronos"].records, n * 5);
+    // Historical records in the fixture all end before 2026.
+    let start = Instant::now();
+    let recent = reopened.history_since(1_767_225_600_000).unwrap();
+    let cold = start.elapsed();
+    assert_eq!(recent.json.len(), 5);
+    let mut warm = Vec::new();
+    for _ in 0..30 {
+        let start = Instant::now();
+        assert_eq!(reopened.history_since(1_767_225_600_000).unwrap().json, recent.json);
+        warm.push(start.elapsed());
+    }
+    warm.sort();
+    eprintln!("Хронос: построение {cold:?}, медиана {:?}, p95 {:?}, IPC {} байт", (warm[14]+warm[15])/2, warm[28], serde_json::to_vec(&recent).unwrap().len());
     assert_eq!(inventory.modules["calendar"].records, n);
     assert_eq!(inventory.modules["nine-lists"].records, n / 2);
     assert_eq!(

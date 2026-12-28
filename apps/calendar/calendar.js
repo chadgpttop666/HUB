@@ -6,7 +6,23 @@ const activityColors = window.HubActivityColors;
 document.documentElement.dataset.calendarPlatform = hub.platform;
 const escape = text => String(text ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const uid = () => globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2);
-const events = new Map();
+const events = new Map(), dates = new Map(), repeating = new Set();
+function updateEvent(id, event) {
+  const old = events.get(id);
+  if (old) {
+    repeating.delete(old);
+    const group = dates.get(old.date);
+    group?.delete(old);
+    if (group && !group.size) dates.delete(old.date);
+  }
+  if (!event) { events.delete(id); return; }
+  events.set(id,event);
+  if (event.repeat) repeating.add(event);
+  else {
+    if (!dates.has(event.date)) dates.set(event.date, new Set());
+    dates.get(event.date).add(event);
+  }
+}
 const weekdays = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 const fullDate = new Intl.DateTimeFormat("ru", { weekday: "long", day: "numeric", month: "long" });
 const shortDate = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short" });
@@ -18,14 +34,14 @@ let lastImport = null, preview = [], importing = false, permission = null, impor
 
 async function save(event) {
   await hub.data.set(`events/${event.id}`, event);
-  events.set(event.id, event);
+  updateEvent(event.id, event);
 }
 async function remove(event) {
   await hub.data.remove(`events/${event.id}`);
-  events.delete(event.id);
+  updateEvent(event.id);
 }
 
-const byDay = date => [...events.values()].filter(e => occursOn(e, date))
+const byDay = date => [...(dates.get(date) || []), ...repeating].filter(e => occursOn(e, date))
   .map(e => e.repeat ? { ...e, date, occurrence: date } : e)
   .sort((a, b) => (a.time || "99").localeCompare(b.time || "99"));
 function visibleOn(date, now) {
@@ -129,7 +145,7 @@ function render() {
     const head = $("week-view").querySelector(".week-days");
     head.insertAdjacentHTML("afterend", `<div class="occasion-badges occasion-week">${window.HubOccasions.badges(selected)}</div>`);
   }
-  const undated = layer === "fact" ? [] : [...events.values()].filter(e => !e.date);
+  const undated = layer === "fact" ? [] : [undefined,null,""].flatMap(key=>[...(dates.get(key) || [])]);
   $("undated").innerHTML = undated.map(e => row(e)).join("");
   $("undated-box").hidden = !undated.length;
   H.icons(document.body);
@@ -474,7 +490,7 @@ $("import-apply").onclick = async () => {
       ...batch.map(({event}) => ({key:"events/" + event.id, value:event})),
       {key:"device/calendar-import", value:undo},
     ]);
-    for (const {event} of batch) events.set(event.id, event);
+    for (const {event} of batch) updateEvent(event.id, event);
     changes.push(...undo);
   } catch (err) {
     problem = String(err.message || err);
@@ -512,7 +528,7 @@ $("import-undo").onclick = async () => {
       {key:"device/calendar-import", value:[]},
     ]);
     for (const {id,before} of revert) {
-      if (before) events.set(id, before); else events.delete(id);
+      updateEvent(id,before);
     }
     restored = revert.length;
     remaining.length = 0;
@@ -529,8 +545,8 @@ $("import-undo").onclick = async () => {
 const ready = (async () => {
   const keys = await hub.data.keys("events/");
   for (const key of keys) {
-    const e = await hub.data.get(key);
-    if (e?.id && typeof e.title === "string") events.set(e.id, e);
+    const e = hub.data.peek(key) ?? await hub.data.get(key);
+    if (e?.id && typeof e.title === "string") updateEvent(e.id, e);
   }
   lastImport = await hub.data.get("device/calendar-import");
   render();
@@ -539,8 +555,8 @@ hub.data.watch?.("events/", async (changes, { source }) => {
   if (source === "local") return;
   await ready;
   for (const change of changes) {
-    if (change.deleted) events.delete(change.key.slice(7));
-    else if (change.value?.id) events.set(change.value.id, change.value);
+    if (change.deleted) updateEvent(change.key.slice(7));
+    else if (change.value?.id) updateEvent(change.value.id, change.value);
   }
   render();
 });

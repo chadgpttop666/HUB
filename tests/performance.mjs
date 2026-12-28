@@ -5,7 +5,9 @@ import assert from "node:assert/strict";
 import { cards, fixture } from "../scripts/load-profile.mjs";
 
 const baseline = process.env.HUB_BENCH_ROOT;
-const full = process.argv.includes("--full");
+const mixed = process.argv.includes("--mixed");
+const navigationOnly = mixed || process.argv.includes("--nav-only");
+const full = mixed || process.argv.includes("--full");
 const n = full ? 10000 : 100;
 const port = 6500 + process.pid % 1000;
 const server = spawn(process.execPath, ["scripts/dev-server.mjs"], {
@@ -37,17 +39,36 @@ try {
   await page.click('.shell-setup [type="submit"]');
   await page.click('[data-step="skip"]');
   await page.waitForSelector(home);
-  // Для Chromium сохраняем малый профиль, увеличивая только массив карточек.
-  const data = [...fixture()];
-  const records = data.find(([ns,key]) => ns === "repetition" && key === "localstorage/tb-records");
-  assert(records, "В профиле отсутствует база Повторения");
-  records[2] = cards(n);
-  await page.evaluate(async rows => {
-    for (const row of rows) await window.__hubShell.core.set(...row);
-  },data);
-  for(let i=0;i<(process.argv.includes("--nav-only") ? 1 : 20);i++) {
+  const data = [...fixture(mixed)];
+  if (!mixed) {
+    const records = data.find(([ns,key]) => ns === "repetition" && key === "localstorage/tb-records");
+    assert(records, "В профиле отсутствует база Повторения");
+    records[2] = cards(n);
+    await page.evaluate(async rows => {
+      for (const row of rows) await window.__hubShell.core.set(...row);
+    },data);
+  }
+  for(let i=0;i<(navigationOnly ? 1 : 20);i++) {
     await page.reload();
     await page.locator(".hub-lock").waitFor();
+    if (mixed) {
+      // Only test data lives in this Map: 76k records exceed localStorage quota.
+      // Keep the original browser API for credentials and actual writes.
+      await page.evaluate(() => {
+        const base = window.localStorage, records = new Map();
+        let keys;
+        window.seed = batch => { for (const [ns,k,v] of batch) records.set("hubdev:"+ns+":"+k,JSON.stringify(v)); };
+        Object.defineProperty(window,"localStorage",{value:{
+          get length(){return base.length + records.size;},
+          getItem(k){return records.get(k) ?? base.getItem(k);},
+          setItem(k,v){if(records.has(k)) records.set(k,String(v)); else base.setItem(k,v);},
+          removeItem(k){if(records.delete(k)) keys = null; else base.removeItem(k);},
+          key(i){if(i<base.length)return base.key(i); keys ??= [...records.keys()]; return keys[i-base.length] ?? null;}
+        }});
+      });
+      for(let j=0;j<data.length;j+=5000) await page.evaluate(batch=>window.seed(batch),data.slice(j,j+5000));
+      page.setDefaultTimeout(60000);
+    }
     await page.keyboard.press("Space");
     await page.locator(".hub-lock__form input").waitFor();
     const t = performance.now();
@@ -55,7 +76,11 @@ try {
     await page.waitForSelector(home);
     sample("unlock",performance.now()-t);
   }
-  if (process.argv.includes("--nav-only")) {
+  if (navigationOnly) {
+    if (mixed) await page.evaluate(async () => {
+      const file = new Blob([new Uint8Array(8*1024*1024)]);
+      for (let i=0;i<16;i++) await window.__hubShell.core.set("books","material-files/s0/"+i+"/0", file.slice());
+    });
     Object.assign(results,await navigation(page,baseline));
   }
   else {
@@ -173,7 +198,7 @@ try {
   await browser?.close();
   server.kill();
 }
-if (!baseline && !process.argv.includes("--nav-only")) {
+if (!baseline && !navigationOnly) {
   // Миллисекунды, p95. Запас на общий CPU раннера и ожидание кадров.
   const limits = { unlock:2500, grid:250, input:250, search:250, command:100, warmSearch:750, stats:450 };
   for (const [name, budget] of Object.entries(limits)) {

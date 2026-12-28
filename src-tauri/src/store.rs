@@ -156,8 +156,7 @@ fn search_key(ns: &str, key: &str) -> bool {
 }
 
 fn search_fields(ns: &str, key: &str, value: &mut Value) {
-    if ns == "repetition" { return; }
-    if ns == "chronos" && key.starts_with("records/r-") { return; } // Старый массив, строка JSON или отдельная карточка.
+    if ns == "repetition" { return; } // Старый массив, строка JSON или отдельная карточка.
     if ns == "knowledge" && key.starts_with("trash/") {
         *value = Value::Bool(!value.is_null() && value != false);
         return;
@@ -841,15 +840,31 @@ impl Store {
     }
 
     fn dump_dir(&self, ns: &str, prefix: Option<&str>, projection: Projection<'_>) -> Result<Dump, String> {
-        let _mutation = self.mutation_guard();
-        let key = self.data_key()?;
-        let (dir, mut parts) = match prefix {
+        let session = self.session();
+        let (dir, parts) = match prefix {
             Some(prefix) => (self.key_base(ns, prefix)?, prefix.split('/').map(str::to_owned).collect()),
             None => (self.ns_dir(ns)?, Vec::new()),
         };
-        let mut out = Dump::default();
-        let _g = self.readable_files()?;
-        if dir.exists() { walk(&dir, ns, &mut parts, &mut out, &key, projection)?; }
+        // Files are published by rename. Scan without holding the writer queue,
+        // then validate both publication counters before attaching revision clocks.
+        // On contention discard the entire scan, including any transient error.
+        let stamp = || (self.file_epoch.load(Ordering::Acquire), self.batch_epoch.load(Ordering::Acquire));
+        let (key, before) = {
+            let _files = self.readable_files()?;
+            (self.data_key()?, stamp())
+        };
+        let scan = || {
+            let mut out = Dump::default();
+            if dir.try_exists().map_err(|e| e.to_string())? {
+                walk(&dir, ns, &mut parts.clone(), &mut out, &key, projection)?;
+            }
+            Ok::<Dump, String>(out)
+        };
+        let optimistic = scan();
+        let _mutation = self.mutation_guard();
+        let _files = self.readable_files()?;
+        if self.session() != session { return Err(LOCKED.into()); }
+        let mut out = if before == stamp() { optimistic? } else { scan()? };
         if matches!(projection, Projection::Full | Projection::Startup) {
             if let Some(revisions) = self.revisions.lock().unwrap_or_else(|e| e.into_inner()).namespaces.get(ns) {
                 let with_clock = |(key, rev): (&String, &Revision)| (key.clone(), rev.clock());
@@ -863,6 +878,7 @@ impl Store {
             }
         }
         projection.check_session()?;
+        if self.session() != session { return Err(LOCKED.into()); }
         Ok(out)
     }
 

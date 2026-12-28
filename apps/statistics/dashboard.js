@@ -398,7 +398,7 @@
   }
 
   async function refresh() {
-    if (!shown) return;
+    if (!shown || !hub.visible) return;
     const ownRequest = ++request;
     try {
       await loadOptions();

@@ -149,9 +149,10 @@ const receivedDuringStartup = new Map();
 let hubDataQueue = { tail: Promise.resolve() };
 const customPhotos = new Map();   // id своей темы → blob: URL её фото
 async function loadCustomPhotos() {
+  const session = hubDataQueue;
   for (const t of state.themes || []) {
     if (customPhotos.has(t.id) || !t.photo) continue;
-    try { const b = await core.get("hub", `themes/${t.id}/photo`); if (b instanceof Blob) customPhotos.set(t.id, URL.createObjectURL(b)); }
+    try { const b = await core.get("hub", `themes/${t.id}/photo`); if (session === hubDataQueue && unlocked && b instanceof Blob) customPhotos.set(t.id, URL.createObjectURL(b)); }
     catch (e) { console.warn("фото темы не открылось", t.id, e); }
   }
 }
@@ -1732,6 +1733,9 @@ async function lockNow() {
   clearTimeout(timer);
   unlocked = false;
   hubReady = false;
+  clearTimeout(refreshTimer);
+  refreshTimer = null;
+  receivedDuringStartup.clear();
   myDay.reset();
   hubDataQueue = { tail: Promise.resolve() };
   lastMove?.close?.();
@@ -1742,6 +1746,13 @@ async function lockNow() {
     capture.reset();
     capture.querySelector(".hub-capture__input").dispatchEvent(new Event("input"));
   }
+  for (const photo of customPhotos.values()) URL.revokeObjectURL(photo);
+  customPhotos.clear();
+  state.inboxMetrics.clear();
+  state.revisions.clear();
+  state.resolved.clear();
+  state.folders = [];
+  state.themes = [];
   html.dataset.view = "none"; renderNavbar();
   closeSnoozeMenu();
   captureDialog?.querySelector("form").reset();
@@ -1801,15 +1812,30 @@ if (inTauri) {
   window.addEventListener("focus", reportActivity);
   window.addEventListener("online", reportActivity);
 }
-core.onDataChanged(receiveDataChanged);
-function receiveDataChanged({ namespaces = [], keys = {} } = {}) {
-  if (!hubReady) {
-    for (const ns of namespaces) {
-      if (!keys[ns]?.length || receivedDuringStartup.get(ns) === null) receivedDuringStartup.set(ns, null);
-      else receivedDuringStartup.set(ns, new Set([...(receivedDuringStartup.get(ns) || []), ...keys[ns]]));
+// Merge repeated sync notifications. A namespace without a key list always
+// wins over narrower patches. Flush once per burst, even during a long sync.
+let refreshTimer;
+core.onDataChanged(({namespaces = [], keys = {}} = {}) => {
+  if (locking && !hubReady) return;
+  for (const ns of namespaces) {
+    if (!keys[ns]?.length) receivedDuringStartup.set(ns,null);
+    else if (receivedDuringStartup.get(ns) !== null) {
+      if (!receivedDuringStartup.has(ns)) receivedDuringStartup.set(ns,new Set());
+      const set = receivedDuringStartup.get(ns);
+      for (const key of keys[ns]) set.add(key);
     }
-    return;
   }
+  if (hubReady && !refreshTimer) refreshTimer = setTimeout(flushChanges, 40);
+});
+function flushChanges() {
+  clearTimeout(refreshTimer);
+  refreshTimer = null;
+  if (!hubReady || !receivedDuringStartup.size) return;
+  const queued = [...receivedDuringStartup];
+  receivedDuringStartup.clear();
+  receiveDataChanged({namespaces:queued.map(([ns])=>ns), keys:Object.fromEntries(queued.map(([ns,set])=>[ns,set ? [...set] : undefined]))});
+}
+function receiveDataChanged({ namespaces = [], keys = {} } = {}) {
   if(namespaces.some(ns=>ns==="books"||ns==="calendar"))rules.tick();
   if (namespaces.includes("hub")) {
     const queue = hubDataQueue;
@@ -2061,9 +2087,7 @@ async function enterHub() {
     if (!active()) return;
     measure("firstHome",started);
     rules.start();
-    const queued = [...receivedDuringStartup];
-    receivedDuringStartup.clear();
-    receiveDataChanged({ namespaces: queued.map(([ns]) => ns), keys: Object.fromEntries(queued.map(([ns, keys]) => [ns, keys ? [...keys] : undefined])) });
+    flushChanges();
     if (inTauri) void core.syncActivity(!document.hidden, true).catch(() => {});
     void core.syncStatus().then(status => {
       if (active()) applySyncStatus(status);

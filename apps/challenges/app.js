@@ -46,7 +46,7 @@ function render(){
     first?first.snapshot.title+" · "+date(first.endsAt,first.timeZone):"В планах · "+plans.length,action:{label:"К ленте",open:"feed"}};
   hub.today.set(card);
   clearTimeout(timer);
-  timer=setTimeout(render,Math.max(100,Math.min(60000,first?first.endsAt-Date.now()+10:60000)));
+  if(hub.visible)timer=setTimeout(render,Math.max(100,Math.min(60000,first?first.endsAt-Date.now()+10:60000)));
   document.querySelectorAll("nav button").forEach(b=>b.setAttribute("aria-pressed",String((b.dataset.act==="history")===history)));
   const section=(name,items)=>items.length?`<section><h2>${name} <span>${items.length}</span></h2>${items.map(row).join("")}</section>`:"";
   let html="";
@@ -256,7 +256,7 @@ document.addEventListener("click",event=>{
   if(el)run(()=>dispatch(el.dataset.act||el.dataset.row,el.dataset.id));
 });
 hub.today.onAction(()=>tab(false));
-hub.on("app.visibility",show=>{if(show)render()});
+hub.on("app.visibility",show=>{if(show)render();else clearTimeout(timer)});
 window.addEventListener("focus",render);
 try{
   hub.data.watch("",changes=>{

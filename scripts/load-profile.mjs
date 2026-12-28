@@ -6,10 +6,10 @@ import { pathToFileURL } from "node:url";
 const time = i => Date.UTC(2021, 0, 1, 12) + (i * 197 % 1826) * 86400000;
 const day = i => new Date(time(i)).toISOString().slice(0, 10);
 /** @param {number} count Число карточек в одном массиве формата Повторения. */
-export function cards(count) {
+export function cards(count, questions = false) {
   return Array.from({length: count}, (_, i) => ({
     id: "i" + i, title: "Занятие " + String(i).padStart(5, "0"), updated: day(i),
-    topics: ["История" + i % 25, "Тема" + i % 75], questions: []
+    topics: ["История" + i % 25, "Тема" + i % 75], questions: questions ? [{id:"q"+i,q:"Вопрос "+i,a:"Ответ "+i}] : []
   }));
 }
 
@@ -17,7 +17,7 @@ export function cards(count) {
 export function* fixture(full = false) {
   const scale = full ? 1 : 100;
   yield ["statistics", "dashboards/rc", {v:1,id:"rc",title:"Контрольная панель",period:"week"}];
-  yield ["repetition", "localstorage/tb-records", cards(10000 / scale)];
+  yield ["repetition", "localstorage/tb-records", cards(10000 / scale, true)];
   yield ["repetition", "localstorage/tb-meta", {version:2, inboxMarked:true}];
   for (let i=0; i<50000/scale; i++) {
     const id = "s" + i, at = time(i), date = day(i);
@@ -26,7 +26,7 @@ export function* fixture(full = false) {
       yield ["knowledge", "notes/" + id, {id, title:"Запись " + i, body:"Материал " + i, vaultId:"default", folderId:null, createdAt:at, updatedAt:at}];
       yield ["calendar", "events/" + id, {id, title:"Встреча " + i, date, time:"12:00", endTime:"12:30"}];
     }
-    if (i<5000/scale) yield ["nine-lists", "records/" + id, {id,list:"backlog",text:"Задача " + i,tags:[],created:new Date(at).toISOString()}];
+    if (i<5000/scale) yield ["nine-lists", "records/" + id, {id,...(i%2 ? {list:"backlog"} : {list:"done",completedAt:new Date(at).toISOString()}),text:"Задача " + i,tags:[],created:new Date(at).toISOString()}];
     if (i<1000/scale) yield ["books", "books/" + id, {id,title:"Книга " + i,author:"Автор " + i%40, status:"reading",started:date}];
   }
 }

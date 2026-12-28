@@ -1579,8 +1579,15 @@ for (const dialog of [$("move-dialog"), $("section-editor"), $("confirmation")])
 $("trash").onclick = () => select("trash");
 $("project-workspace-return").onclick = () => { manageProjectList = false; render(); };
 $("search-clear").onclick = () => { search.value = ""; resetRows(); render(); search.focus(); };
-search.addEventListener("input", () => { stopChoosing(); resetRows(); render(); });
-localSearch.addEventListener("input", () => { resetRows(); render(); });
+let filterTimer;
+function filterRows() {
+  clearTimeout(filterTimer);
+  resetRows();
+  if (records.size < 1000) render();
+  else filterTimer = setTimeout(render, 120);
+}
+search.addEventListener("input", () => { stopChoosing(); filterRows(); });
+localSearch.addEventListener("input", filterRows);
 $("records").addEventListener("change", event => {
   if (!event.target.hasAttribute("data-select-record")) return;
   const { id } = event.target.closest("[data-id]").dataset;

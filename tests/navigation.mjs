@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 
 export async function navigation(page, baseline) {
+  if (!baseline) assert.equal(await page.locator("iframe[data-app]").count(),0,"Нет фоновых приложений для карточек");
   await page.evaluate(() => {
     const toggle = document.querySelector("[data-act=expand-apps]");
     if (toggle?.ariaExpanded !== "true") toggle?.click();
@@ -36,14 +37,22 @@ export async function navigation(page, baseline) {
       do { await paint(); } while (!document.querySelector(next) && performance.now()-start < 5000);
       times.push(performance.now()-start);
     }
-    await new Promise(resolve=>setTimeout(resolve,250));
-    return {times, switches, reads, retained:button === document.querySelector(next), heap:performance.memory?.usedJSHeapSize};
+    await new Promise(resolve=>void setTimeout(resolve,250));
+    const retained = button === document.querySelector(next);
+    const before = {...reads}; window.sourceReads = reads;
+    await core.set("chronos","records/r-test",{id:"test",name:"Точечная правка",startedAt:Date.now()-1000,endedAt:null});
+    return {times, switches, reads:before, retained, heap:performance.memory?.usedJSHeapSize};
   });
   console.log("navigation",result.reads,result.retained,result.heap);
   if (!baseline) {
     assert(result.retained, "Выбранный день и DOM календаря должны сохраниться");
     assert.equal(result.reads["dump/calendar"] || 0,0);
     assert.equal(result.reads["dump/nine-lists"] || 0,0);
+    await page.waitForSelector("[data-card=chronos] [data-widget=stop][value=test]");
+    for (const ns of ["calendar","nine-lists","knowledge"]) assert.equal(await page.evaluate(ns=>window.sourceReads["dump/"+ns] || 0, ns),0);
+    await page.evaluate(()=>{ void window.__hubShell.lockNow(); });
+    await page.waitForSelector(".hub-lock");
+    assert.equal(await page.locator("#today-cards > *, iframe[data-app]").count(),0);
   }
   return {home:result.times, switch:result.switches};
 }
