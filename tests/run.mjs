@@ -777,8 +777,17 @@ await test("Статистика: пересечения, фильтр в CSV, �
     eq(await total.innerText(),"30 мин");
     await stats.locator('[data-filter="share"]').click();
     assert((await stats.locator("[data-an-group]").first().innerText()).includes("100 %"));
-    await stats.locator(".panel-more summary").click();
-    await stats.locator('[data-dashboard-action="export"]').click();
+    // A report refresh can replace the menu between opening it and selecting export.
+    const exportPanel = async () => {
+      const menu = stats.locator(".panel-more");
+      const button = menu.getByRole("button", { name: "Выгрузить панель", exact: true });
+      await waitFor(async () => {
+        if (!await menu.evaluate(el => el.open)) await menu.locator("summary").click();
+        return button.isVisible();
+      }, 10000, "открытие меню выгрузки панели");
+      await button.press("Enter");
+    };
+    await exportPanel();
     const dialog=stats.locator("dialog[open]");
     await dialog.locator("select").selectOption("csv");
     await dialog.locator("input[type=checkbox]").check();
@@ -863,8 +872,7 @@ await test("Статистика: пересечения, фильтр в CSV, �
     await stats.locator('[data-topic="reset"]').click();
     eq(await stats.locator(".pair-values b").allTextContents(),["1","1"]);
     eq(await stats.locator(".pair-chart [data-bucket='4'] b").innerText(),"2");
-    await stats.locator(".panel-more summary").click();
-    await stats.locator('[data-dashboard-action="export"]').click();
+    await exportPanel();
     await dialog.locator("select").selectOption("csv");
     await dialog.locator("input[type=checkbox]").check();
     const [file]=await Promise.all([box.waitForEvent("download"),dialog.locator("button[type=submit]").click()]);
