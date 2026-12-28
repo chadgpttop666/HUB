@@ -46,8 +46,8 @@ fn generated_profile() {
     }
     eprintln!("Запись {count} ключей за {:?}", start.elapsed());
     drop(db);
-    let reopened = Store::new(data);
-    reopened.open_with_key(key, false).unwrap();
+    let reopened = Store::new(data.clone());
+    reopened.open_with_key(key.clone(), false).unwrap();
     let start = Instant::now();
     let inventory = backup::inspect(&reopened).unwrap();
     eprintln!("Проверка за {:?}", start.elapsed());
@@ -75,6 +75,23 @@ fn generated_profile() {
         (warm[14] + warm[15]) / 2,
         warm[28],
         serde_json::to_vec(&recent).unwrap().len()
+    );
+    let mut hot = Vec::new();
+    for _ in 0..30 {
+        let session = Store::new(data.clone());
+        session.open_with_key(key.clone(), false).unwrap();
+        let start = Instant::now();
+        assert_eq!(
+            session.history_since(1_767_225_600_000).unwrap().json,
+            recent.json
+        );
+        hot.push(start.elapsed());
+    }
+    hot.sort();
+    eprintln!(
+        "Сводка после повторного входа, медиана {:?}, p95 {:?}",
+        (hot[14] + hot[15]) / 2,
+        hot[28]
     );
     assert_eq!(inventory.modules["calendar"].records, n);
     assert_eq!(inventory.modules["nine-lists"].records, n / 2);
@@ -132,7 +149,10 @@ fn history_parity() {
     for i in 0..30 {
         let full = db.dump("chronos").unwrap().json;
         let indexed = db.history_since(since).unwrap().json;
-        cases.push(json!({"full":full,"indexed":indexed,"since":since,"now":now}));
+        let bounds = [since, since + day, since + 2 * day];
+        let report = db.history_report(&bounds, false, now).unwrap();
+        let home = db.history_report(&bounds, true, now).unwrap();
+        cases.push(json!({"full":full,"indexed":indexed,"since":since,"now":now,"report":report["facts"],"home":home["facts"]}));
         if i % 3 == 2 {
             db.remove_quiet("chronos", "records/r-edit").unwrap();
         } else {

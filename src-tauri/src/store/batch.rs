@@ -142,6 +142,7 @@ impl Store {
             let bytes = fs::read(&marker).map_err(|e| e.to_string())?;
             let plain = crypto::open_record(&self.data_key()?, CONTEXT, &bytes)?;
             let manifest: Manifest = serde_json::from_slice(&plain).map_err(|_| INVALID)?;
+            for file in &manifest.files { self.invalidate_disk_history(&manifest.ns, &file.key); }
             manifest.rollback(self, &dir)?;
             self.history.clear();
             self.batch_epoch.fetch_add(1, Ordering::Release);
@@ -262,6 +263,7 @@ impl Store {
         let result = if active.is_none() || self.session() != session {
             Err(LOCKED.to_owned())
         } else {
+            for (name, _, _) in &prepared { self.invalidate_disk_history(&ns, name); }
             manifest.publish(self, &dir)
         };
         self.batch_epoch.fetch_add(1, Ordering::Release);
@@ -315,6 +317,22 @@ mod tests {
         store.load_outbox().unwrap();
         store.init_revisions("pc", std::iter::empty());
         store
+    }
+
+    #[test]
+    fn history_cache_never_survives_a_batch_with_stale_values() {
+        let temp = tempfile::tempdir().unwrap();
+        let key = DataKey::random();
+        let db = open(temp.path(), &key);
+        let row = |name:&str| json!({"id":"a","name":name,"startedAt":1,"endedAt":null});
+        db.set_json_quiet("chronos","records/r-a",&row("old")).unwrap();
+        assert_eq!(db.history_since(1).unwrap().json["records/r-a"],row("old"));
+        let payload = packet("chronos",json!([
+            {"key":"records/r-a","basis":{},"kind":"json","value":row("new")}
+        ]), &[]);
+        db.apply_batch(db.session(),&payload).unwrap();
+        assert_eq!(open(temp.path(),&key).history_since(1).unwrap().json["records/r-a"],row("new"));
+        assert_eq!(db.history_since(1).unwrap().json["records/r-a"],row("new"));
     }
 
     #[test]

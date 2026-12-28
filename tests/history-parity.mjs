@@ -25,8 +25,13 @@ function summary(json, since, now) {
 
 const cases = JSON.parse(readFileSync(0,"utf8"));
 assert(cases.length > 0);
-for (const {full, indexed, since, now} of cases) {
+for (const {full, indexed, since, now, report, home} of cases) {
   assert(Object.keys(indexed).length < Object.keys(full).length);
-  assert.deepEqual(summary(indexed,since,now),summary(full,since,now));
+  const expected = summary(full,since,now);
+  assert.deepEqual(summary(indexed,since,now),expected);
+  for (const native of [report,home]) {
+    const {current,previous,days} = native;
+    assert.deepEqual({current:current ?? undefined,previous,days},expected);
+  }
 }
 console.log("Совпали таймеры, серии и время по дням и занятиям для выборок",cases.length);

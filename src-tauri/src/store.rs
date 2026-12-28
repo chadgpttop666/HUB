@@ -15,6 +15,7 @@
 
 mod batch;
 mod history;
+mod summary;
 
 use crate::crypto::{self, DataKey};
 use crate::sync::{Clock, Op, Revision};
@@ -617,6 +618,7 @@ impl Store {
         let bytes = crypto::seal_record(&self.data_key()?, &record_context(ns, key, "json"), bytes);
         let _g = self.readable_files()?;
         self.file_epoch.fetch_add(1, Ordering::Release);
+        self.invalidate_disk_history(ns, key);
         self.history.mark(ns, key);
         write_atomic(&with_ext(&base, ".json"), &bytes)?;
         remove_if_exists(&with_ext(&base, ".bin"))?;
@@ -639,6 +641,7 @@ impl Store {
         let mime = crypto::seal_record(&data_key, &record_context(ns, key, "type"), mime.as_bytes());
         let _g = self.readable_files()?;
         self.file_epoch.fetch_add(1, Ordering::Release);
+        self.invalidate_disk_history(ns, key);
         self.history.mark(ns, key);
         write_atomic(&with_ext(&base, ".bin"), &sealed)?;
         write_atomic(&with_ext(&base, ".type"), &mime)?;
@@ -709,6 +712,7 @@ impl Store {
         let ns_dir = self.ns_dir(ns)?;
         let _g = self.readable_files()?;
         self.file_epoch.fetch_add(1, Ordering::Release);
+        self.invalidate_disk_history(ns, key);
         self.history.mark(ns, key);
         for ext in [".json", ".bin", ".type"] {
             remove_if_exists(&with_ext(&base, ext))?;
@@ -1136,8 +1140,14 @@ fn walk(dir: &Path, ns: &str, prefix: &mut Vec<String>, out: &mut Dump, dkey: &D
                 Err(e) if searching && e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(e.to_string()),
             };
-            let plain = crypto::open_record(dkey, &record_context(ns, &key, "json"), &bytes)?;
-            let mut value = serde_json::from_slice::<Value>(&plain).map_err(|e| e.to_string())?;
+            let decoded = crypto::open_record(dkey, &record_context(ns, &key, "json"), &bytes)
+                .and_then(|plain| serde_json::from_slice::<Value>(&plain).map_err(|e| e.to_string()));
+            // Only the local, rebuildable card cache can be skipped on startup.
+            // Backups, full reads and all source records still fail closed.
+            let mut value = match decoded {
+                Err(_) if ns=="hub" && key.starts_with("cards/") && matches!(projection,Projection::Startup) => continue,
+                other => other?,
+            };
             match projection {
                 Projection::Full | Projection::Startup => {}
                 Projection::Fields(fields) => {
@@ -1190,6 +1200,17 @@ mod tests {
             Ok(())
         }).unwrap();
         assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn startup_only_ignores_corruption_in_rebuildable_cards() {
+        let (_dir, s) = store();
+        for key in ["cards/chronos", "inbox/a"] {
+            s.set_json_quiet("hub",key,&json!({"main":"A"})).unwrap();
+            fs::write(with_ext(&s.key_base("hub",key).unwrap(),".json"),b"broken").unwrap();
+            assert!(s.dump("hub").is_err());
+            assert_eq!(s.startup("hub").is_ok(), key.starts_with("cards/"));
+        }
     }
 
     #[test]
