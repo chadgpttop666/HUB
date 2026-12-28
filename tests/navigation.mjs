@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-export async function navigation(page, baseline) {
+export async function navigation(page, baseline, soak) {
   if (!baseline) assert.equal(await page.locator("iframe[data-app]").count(),0,"Нет фоновых приложений для карточек");
   await page.evaluate(() => {
     const toggle = document.querySelector("[data-act=expand-apps]");
@@ -11,6 +11,7 @@ export async function navigation(page, baseline) {
   await page.evaluate(()=>window.__hubShell.go("today"));
   await page.locator("[data-widget=next]").first().waitFor();
   await page.waitForTimeout(1000);
+  if (soak) await checkMemory(page);
   const result = await page.evaluate(async () => {
     const {core, go, openApp} = window.__hubShell;
     const reads = {}, times = [], switches = [];
@@ -55,4 +56,32 @@ export async function navigation(page, baseline) {
     assert.equal(await page.locator("#today-cards > *, iframe[data-app]").count(),0);
   }
   return {home:result.times, switch:result.switches};
+}
+
+// Separate from the timed run. Garbage collection would distort its p95.
+async function checkMemory(page) {
+  let initialFrames;
+  for (let batch = 0; batch <= 10; batch++) {
+    if (batch) await page.evaluate(async () => {
+      const {openApp, go} = window.__hubShell;
+      const paint = () => new Promise(resolve => void requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      for (let i=0; i<30; i++) {
+        openApp("calendar");
+        await paint();
+        go("today");
+        await paint();
+      }
+    });
+    await page.requestGC();
+    const counts = await page.evaluate(() => ({
+      bytes:performance.memory.usedJSHeapSize,
+      nodes:document.querySelectorAll("*").length,
+      frames:document.querySelectorAll("iframe[data-app]").length,
+      calendars:document.querySelectorAll("[data-card=calendar] [data-widget=next]").length
+    }));
+    initialFrames ??= counts.frames;
+    assert.equal(counts.frames,initialFrames);
+    assert.equal(counts.calendars,1);
+    console.log("memory",batch*30,counts);
+  }
 }

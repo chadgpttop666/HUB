@@ -6,7 +6,8 @@ import { cards, fixture } from "../scripts/load-profile.mjs";
 
 const baseline = process.env.HUB_BENCH_ROOT;
 const mixed = process.argv.includes("--mixed");
-const navigationOnly = mixed || process.argv.includes("--nav-only");
+const soak = process.argv.includes("--soak");
+const navigationOnly = soak || mixed || process.argv.includes("--nav-only");
 const full = mixed || process.argv.includes("--full");
 const n = full ? 10000 : 100;
 const port = 6500 + process.pid % 1000;
@@ -21,7 +22,7 @@ let browser;
 try {
   for await (const line of server.stdout) { if (line.toString().includes("http://localhost:")) break; }
   assert.equal(server.exitCode,null,"Сервер остановлен");
-  browser = await chromium.launch();
+  browser = await chromium.launch(soak ? {args:["--enable-precise-memory-info"]} : {});
   console.log(browser.version(), n);
   const page = await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
   page.setDefaultTimeout(15000);
@@ -81,7 +82,7 @@ try {
       const file = new Blob([new Uint8Array(8*1024*1024)]);
       for (let i=0;i<16;i++) await window.__hubShell.core.set("books","material-files/s0/"+i+"/0", file.slice());
     });
-    Object.assign(results,await navigation(page,baseline));
+    Object.assign(results,await navigation(page,baseline,soak));
   }
   else {
   // В большой выдаче измеряем повторный ввод отдельно от построения списка.

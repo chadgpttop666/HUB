@@ -63,11 +63,19 @@ fn generated_profile() {
     let mut warm = Vec::new();
     for _ in 0..30 {
         let start = Instant::now();
-        assert_eq!(reopened.history_since(1_767_225_600_000).unwrap().json, recent.json);
+        assert_eq!(
+            reopened.history_since(1_767_225_600_000).unwrap().json,
+            recent.json
+        );
         warm.push(start.elapsed());
     }
     warm.sort();
-    eprintln!("Хронос: построение {cold:?}, медиана {:?}, p95 {:?}, IPC {} байт", (warm[14]+warm[15])/2, warm[28], serde_json::to_vec(&recent).unwrap().len());
+    eprintln!(
+        "Хронос: построение {cold:?}, медиана {:?}, p95 {:?}, IPC {} байт",
+        (warm[14] + warm[15]) / 2,
+        warm[28],
+        serde_json::to_vec(&recent).unwrap().len()
+    );
     assert_eq!(inventory.modules["calendar"].records, n);
     assert_eq!(inventory.modules["nine-lists"].records, n / 2);
     assert_eq!(
@@ -83,5 +91,129 @@ fn generated_profile() {
             .unwrap()
             .len(),
         n
+    );
+}
+
+// Cross-language regression check on synthetic data, including stale timers
+// from other devices, overlapping sessions and edits across midnight.
+#[test]
+#[ignore = "требуется Node.js"]
+fn history_parity() {
+    use serde_json::json;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let dir = tempfile::tempdir().unwrap();
+    let db = Store::new(dir.path().into());
+    db.set_key(Some(DataKey::random()));
+    let day = 86_400_000u64;
+    let since = 1_767_225_600_000u64;
+    let now = since + day * 2 - 1;
+    let save = |id: &str, start: u64, end: Option<u64>, series: Option<&str>| {
+        let row = json!({"id":id, "name":format!("Урок {}",start % 3), "timer":true,
+            "startedAt":start, "endedAt":end, "seriesId":series});
+        db.set_json_quiet("chronos", &format!("records/r-{id}"), &row)
+            .unwrap();
+    };
+    for i in 1..=42 {
+        let t = since - day * i;
+        save(&i.to_string(), t, Some(t + 600_000), None);
+    }
+    save("stale", since - 20 * day - 5000, None, None);
+    save("midnight", since - 1000, Some(since + 20_000), None);
+    save("other", since + 2000, Some(since + 30_000), None);
+    save(
+        "split",
+        since + day - 60_000,
+        Some(since + day + 60_000),
+        Some("41"),
+    );
+    save("now", now - 60_000, None, Some("41"));
+    let mut cases = Vec::new();
+    for i in 0..30 {
+        let full = db.dump("chronos").unwrap().json;
+        let indexed = db.history_since(since).unwrap().json;
+        cases.push(json!({"full":full,"indexed":indexed,"since":since,"now":now}));
+        if i % 3 == 2 {
+            db.remove_quiet("chronos", "records/r-edit").unwrap();
+        } else {
+            let start = since + day - 100_000 + i * 7000;
+            save("edit", start, Some(start + 120_000), Some("41"));
+        }
+    }
+    let mut child = Command::new("node")
+        .arg("../tests/history-parity.mjs")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&serde_json::to_vec(&cases).unwrap())
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+#[ignore = "нагрузка на диск при сохранении заметок"]
+fn concurrent_note_saves() {
+    use serde_json::json;
+    use std::{sync::Barrier, thread, time::Duration};
+    let dir = tempfile::tempdir().unwrap();
+    let db = Store::new(dir.path().into());
+    db.set_key(Some(DataKey::random()));
+    for i in 0..1000 {
+        db.set_json_quiet(
+            "chronos",
+            &format!("records/r-{i}"),
+            &json!({
+                "id":i.to_string(), "name":"Урок", "startedAt":1+i, "endedAt":2+i
+            }),
+        )
+        .unwrap();
+    }
+    let barrier = Barrier::new(3);
+    let mut samples = Vec::new();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            barrier.wait();
+            for _ in 0..10 {
+                assert_eq!(db.dump("chronos").unwrap().json.len(), 1000);
+            }
+        });
+        scope.spawn(|| {
+            barrier.wait();
+            for i in 0..30 {
+                db.set_json_quiet(
+                    "calendar",
+                    "events/e",
+                    &json!({"title":"Встреча","revision":i}),
+                )
+                .unwrap();
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+        barrier.wait();
+        for i in 0..30 {
+            let start = Instant::now();
+            db.set_json(
+                "knowledge",
+                "notes/n",
+                &json!({"body":"Правка","revision":i}),
+            )
+            .unwrap();
+            samples.push(start.elapsed());
+            thread::sleep(Duration::from_millis(5));
+        }
+    });
+    for (ns, key) in [("knowledge", "notes/n"), ("calendar", "events/e")] {
+        assert_eq!(db.get_json(ns, key).unwrap().unwrap()["revision"], 29);
+    }
+    samples.sort();
+    eprintln!(
+        "Сохранение заметки при фоновом чтении и записи, медиана {:?}, p95 {:?}, максимум {:?}",
+        (samples[14] + samples[15]) / 2,
+        samples[28],
+        samples[29]
     );
 }
