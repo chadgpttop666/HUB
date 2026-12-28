@@ -26,8 +26,47 @@ function reportDates(first, after, cap = 366) {
 const readData = (builtIn, app, keys) => builtIn(app)
   ? (keys ? core.dumpKeys(app, keys) : core.dump(app)) : { json: {} };
 
+// The card, goals and mosaic share one session-scoped read. Only full app
+// requests need the complete timeline, including historical assignments.
+let homeHistory, fullHistory;
+export function invalidateHistory() { homeHistory = fullHistory = undefined; }
+window.addEventListener("hub-records-written", ({detail:{ns}}) => {
+  if (ns === "chronos") invalidateHistory();
+});
+
+export async function homeActivity(builtIn, settings = {}) {
+  if (!builtIn("chronos")) return [];
+  if (Object.keys(settings).some(k => k.startsWith("assignments/"))) return history(false);
+  return history(true);
+}
+
+function history(home) {
+  const now = Date.now();
+  const since = home ? +new Date(shiftDay(localDate(new Date(now)), -1) + "T00:00") : 0;
+  let cache = home ? homeHistory : fullHistory;
+  if (!cache || since !== cache.since || now < cache.at || now >= cache.expires) {
+    cache = {since, at:now, expires:Infinity};
+    if (home) homeHistory = cache;
+    else fullHistory = cache;
+    cache.rows = loadHistory(cache).catch(error => { cache.expires = 0; throw error; });
+  }
+  return cache.rows;
+}
+
 export async function readChronosActivity(builtIn, includeTask = false) {
-  const { json } = await readData(builtIn, "chronos");
+  if (!builtIn("chronos")) return [];
+  const rows = await history(false);
+  // Never send task references to sandboxes that did not have them before.
+  return includeTask ? rows : rows.map(row => {
+    if (!("taskId" in row)) return row;
+    const copy = {...row};
+    delete copy.taskId;
+    return copy;
+  });
+}
+
+async function loadHistory(cache) {
+  const { json } = await (cache.since && core.homeHistory ? core.homeHistory(cache.since) : core.dump("chronos"));
   const entries = [];
   for (const [key, record] of Object.entries(json)) {
     if (!key.startsWith("records/r-") || !record) continue;
@@ -38,14 +77,17 @@ export async function readChronosActivity(builtIn, includeTask = false) {
       || (endedAt !== null && (!Number.isSafeInteger(endedAt) || endedAt <= startedAt))) continue;
     const color = window.HubActivityColors.get(name, key => json[key]) ||
       (window.HubCalendar.validColor(record.color) ? record.color : undefined);
+    for (const t of [startedAt, endedAt, record.openedAt]) {
+      if (Number.isSafeInteger(t) && t > cache.at) cache.expires = Math.min(cache.expires, t);
+    }
     entries.push({ id, name, startedAt, endedAt, color, timer: record.timer === true, openedAt: record.openedAt,
-      seriesId: record.seriesId, bookId: record.bookId, ...(includeTask ? {taskId: record.taskId} : {}) });
+      seriesId: record.seriesId, bookId: record.bookId, ...(record.taskId ? {taskId: record.taskId} : {}) });
   }
   return window.HubChronosTime.timeline(entries);
 }
 
 export async function chronosTodayCard(builtIn, now = Date.now()) {
-  const rows = await readChronosActivity(builtIn);
+  const rows = await homeActivity(builtIn);
   const { duration } = window.HubStatisticsModel;
   const current = rows.find(row => row.endedAt === null);
   const date = localDate(new Date(now)), start = +new Date(`${date}T00:00`), end = +new Date(`${shiftDay(date, 1)}T00:00`);
@@ -352,8 +394,10 @@ function diaryEntries(dates, plan) {
 }
 
 export async function chronosCategories(builtIn, first, after, includeTask = false) {
+  const settings = Promise.resolve(readData(builtIn, "statistics"));
   const [{ json }, { json: repetition }, records] = await Promise.all([
-    readData(builtIn, "statistics"), readData(builtIn, "repetition", [planKey]), readChronosActivity(builtIn, includeTask),
+    settings, readData(builtIn, "repetition", [planKey]),
+    includeTask ? settings.then(({json}) => homeActivity(builtIn, json)) : readChronosActivity(builtIn),
   ]);
   const { blocks, diary } = diaryEntries(first && after ? reportDates(first, after, 31) : [], repetition[planKey]);
   const manual = Object.create(null);

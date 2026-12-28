@@ -285,6 +285,15 @@ impl ChronosQuick {
         result
     }
 
+    // Pending edits must be applied before the first read. A clean snapshot
+    // can wait for the first popup request or the pre-lock snapshot.
+    pub fn replay_pending(&self, store: &Store) -> Result<(), String> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let local = self.current(&mut state)?;
+        if !local.pending.is_empty() { self.refresh(local, store)?; }
+        Ok(())
+    }
+
     pub fn view(&self, store: &Store) -> Result<QuickView, String> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let local = self.current(&mut state)?;

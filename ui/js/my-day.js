@@ -35,7 +35,7 @@ export function createMyDay(ctx) {
 
   async function load() {
     const own = ++reading;
-    const updated = await readDayModel(ctx.builtIn("repetition"), true, ctx.activity, ctx.builtIn("statistics"));
+    const updated = await readDayModel(ctx.builtIn("repetition"), true, settings => ctx.activity(settings, dialog?.open && date !== dayDate()), ctx.builtIn("statistics"));
     if (own !== reading) return;
     model = updated;
     ctx.changed();
@@ -355,6 +355,7 @@ export function createMyDay(ctx) {
   function chooseDate(next) {
     void flushNote();
     date = next;
+    void load().catch(e => { error = String(e); });
     if (screen === "result" || screen === "review") {
       screen = reviewMode();
       step = "inbox";
@@ -375,6 +376,7 @@ export function createMyDay(ctx) {
     returnToReview = false;
     ctx.returnButton(false);
     if (!dialog.open) dialog.showModal();
+    if (date !== dayDate()) void load().catch(e => { error = String(e); });
     render();
     if (screen === "review" || screen === "result") void loadSources();
   }

@@ -296,7 +296,7 @@ impl Hub {
         {
             let quick = _app.state::<crate::chronos_quick::ChronosQuick>();
             quick.changed();
-            if let Err(error) = quick.view(store) { eprintln!("[хаб] очередь Хроноса не перенесена: {error}"); }
+            if let Err(error) = quick.replay_pending(store) { eprintln!("[хаб] очередь Хроноса не перенесена: {error}"); }
             let _ = _app.emit_to(crate::desktop::CHRONOS_POPUP, "hub://chronos-store", ());
         }
     }
@@ -595,15 +595,23 @@ pub async fn unlock(app: AppHandle, hub: State<'_, Hub>, password: Option<String
         Some(password) => password,
         None => hub.device_password(&kf).ok_or("Для входа нужен пароль")?.to_string(),
     };
+    let started = std::time::Instant::now();
     let key = derive_password_key(kf, password).await?;
+    let password_ms = started.elapsed().as_millis();
     let worker = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let hub = worker.state::<Hub>();
         let store = worker.state::<Store>();
+        let opened = std::time::Instant::now();
         store.open_with_key(key.clone(), false)?;
+        let runtime = std::time::Instant::now();
         hub.open_runtime(&store, &key)?;
+        let pending = std::time::Instant::now();
         hub.opened(&worker, &store);
-        hub.poke();
+        if std::env::var_os("HUB_PERF").is_some() {
+            eprintln!("unlock ms: password={password_ms}, store={}, sync={}, pending={}",
+                (runtime-opened).as_millis(), (pending-runtime).as_millis(), pending.elapsed().as_millis());
+        }
         Ok::<(), String>(())
     }).await.map_err(|error| error.to_string())??;
     #[cfg(windows)]

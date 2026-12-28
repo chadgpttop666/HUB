@@ -135,11 +135,12 @@ export function dayModel(json = {}, plan = null, activity = [], statistics = {})
 }
 
 export async function readDayModel(legacyAvailable = true, migrate = false, readActivity = () => [], statisticsAvailable = false) {
+  const settings = Promise.resolve(statisticsAvailable ? core.dump("statistics") : { json: {} });
   const [{ json, basis = {} }, legacy, activity, { json: statistics }] = await Promise.all([
     core.dump("hub", "day"),
     legacyAvailable ? core.dumpKeys("repetition", [legacyPlanKey]) : { json: {} },
-    readActivity(),
-    statisticsAvailable ? core.dump("statistics") : { json: {} },
+    settings.then(({json}) => readActivity(json)),
+    settings,
   ]);
   const plan = legacy.json[legacyPlanKey], today = dayDate();
   const model = dayModel(json, plan, activity, statistics);

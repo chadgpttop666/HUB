@@ -57,7 +57,7 @@ export class HubState extends EventTarget {
     this.onPreferenceResult = null;
   }
   async load(active = () => true) {
-    const { json, basis } = await core.dump(NS);
+    const { json, basis } = await core.startup(NS);
     if (!active()) return;
     this.revisions = new Map(Object.entries(basis || {}));
     this.items = []; this.trashItems = []; this.deliveries = []; this.cards = {}; this.conflicts = []; this.folders = []; this.themes = [];
@@ -424,6 +424,7 @@ export class HubState extends EventTarget {
 
   /* карточки «Сегодня» */
   setCard(appId, card) {
+    if (JSON.stringify(this.cards[appId]) === JSON.stringify(card)) return;
     if (card) this.cards[appId] = card; else delete this.cards[appId];
     this.save(`cards/${appId}`, card || undefined);
     this.changed("cards");

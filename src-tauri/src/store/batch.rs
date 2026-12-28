@@ -143,6 +143,7 @@ impl Store {
             let plain = crypto::open_record(&self.data_key()?, CONTEXT, &bytes)?;
             let manifest: Manifest = serde_json::from_slice(&plain).map_err(|_| INVALID)?;
             manifest.rollback(self, &dir)?;
+            self.history.clear();
             self.batch_epoch.fetch_add(1, Ordering::Release);
         }
         self.batch_pending.store(false, Ordering::Release);
@@ -276,6 +277,7 @@ impl Store {
         let mut saved = Vec::new();
         let mut names = Vec::new();
         for (name, change, _) in prepared {
+            self.history.mark(&ns, &name);
             saved.push(change.map(|c| {
                 let revision = Revision {
                     ts: c.ts,

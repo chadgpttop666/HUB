@@ -23,7 +23,7 @@ import { applyBrand, restoreLauncherBrand, renderBrand } from "./branding.js";
 import { bindStorage, openBackupExport } from "./backup.js";
 import { createMyDay } from "./my-day.js";
 import { dayPrefix, shiftDay } from "./my-day-data.js";
-import { dayReviewSources, readChronosActivity } from "./statistics-data.js";
+import { dayReviewSources, readChronosActivity, homeActivity, invalidateHistory } from "./statistics-data.js";
 import { createCapture } from "./inbox-capture.js";
 import { photoType } from "./capture-files.js";
 import { createVoiceCapture, voiceBlob } from "./voice.js";
@@ -59,7 +59,7 @@ const myDay = createMyDay({
   changed: () => { if (unlocked && view.name === "today") renderToday(); },
   onData: () => host?.statisticsChanged("hub", [dayPrefix]),
   sources: date => dayReviewSources(date, builtIn),
-  activity: () => readChronosActivity(builtIn),
+  activity: (settings, full) => full ? readChronosActivity(builtIn) : homeActivity(builtIn, settings),
   reviewTheme: applyReviewTheme,
   source: (step, date) => {
     if (step === "inbox") go("triage");
@@ -1620,6 +1620,7 @@ async function reloadApps(updatedId, active = () => unlocked) {
     const old = host.apps.get(a.id);
     return a.id === updatedId || (old && (old.source !== a.source || JSON.stringify(old.manifest) !== JSON.stringify(a.manifest)));
   });
+  invalidateHistory();
   host.apps.clear();
   mosaic.reset();
   clearSearchIndex();
@@ -1746,6 +1747,8 @@ async function lockNow() {
   captureDialog?.querySelector("form").reset();
   document.querySelectorAll("dialog").forEach(d => d.close());
   if (host) host.reset();
+  invalidateHistory();
+  window.HubActivityColors.clear();
   core.driveCancel().catch(() => {});
   try { await core.lock(); } catch (e) { console.error(e); }
   $("#settings").onscroll=null;
@@ -1813,6 +1816,7 @@ function receiveDataChanged({ namespaces = [], keys = {} } = {}) {
     const active = () => unlocked && queue === hubDataQueue;
     queue.tail = queue.tail.then(() => refreshHubData(keys.hub, active)).catch(console.error);
   }
+  if (namespaces.includes("chronos")) invalidateHistory();
   recordsChanged(namespaces, keys);
   for (const ns of namespaces) mosaic.invalidate(ns, keys[ns]);
   if (namespaces.includes("chronos")) host.activityChanged(keys.chronos);
@@ -1922,6 +1926,7 @@ async function start() {
   core.onHotkey(handleHotkey);
   core.onChronosActivity?.(touch);
   const [st] = await Promise.all([core.status(), loadThemes()]);
+  measure("startup",0);
   applyTheme();
   platform = st.platform || "pc";
   html.dataset.platform = platform;
@@ -2031,10 +2036,10 @@ async function enterHub() {
     });
   }
   host.reset();
+  invalidateHistory();
   host.apps.clear();
   host.setApps(availableApps(apps));
   hubReady = true;
-  rules.start();
   window.dispatchEvent(new Event("hub-ready"));
   if (!wired) {
     wired = true;
@@ -2055,9 +2060,11 @@ async function enterHub() {
   requestAnimationFrame(() => setTimeout(() => {
     if (!active()) return;
     measure("firstHome",started);
+    rules.start();
     const queued = [...receivedDuringStartup];
     receivedDuringStartup.clear();
     receiveDataChanged({ namespaces: queued.map(([ns]) => ns), keys: Object.fromEntries(queued.map(([ns, keys]) => [ns, keys ? [...keys] : undefined])) });
+    if (inTauri) void core.syncActivity(!document.hidden, true).catch(() => {});
     void core.syncStatus().then(status => {
       if (active()) applySyncStatus(status);
     }).catch(() => {});
