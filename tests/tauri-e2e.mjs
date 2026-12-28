@@ -387,6 +387,15 @@ try {
     await pc.until(async () => window.__hubShell.state.cards.chronos?.main === "Занятие из отдельного окна",
       12000, "главное окно получило запись");
     assert(await pc.js(async () => document.documentElement.dataset.view === "settings"), "экран главного окна сохранился");
+    assert(await pc.js(async () => {
+      const now = Date.now(), bounds = [now-86400000,now+1];
+      const {core} = window.__hubShell;
+      const home = await core.historyReport(bounds,true,now);
+      const report = await core.historyReport(bounds,false,now);
+      return home.facts.current && home.facts.current === report.facts.current
+        && home.json["records/r-"+home.facts.current]?.name === "Занятие из отдельного окна"
+        && report.json === undefined;
+    }), "нативная сводка и статистика видят один таймер");
     await pc.js(async () => {
       await window.__hubShell.core.set("chronos", "settings/pinned", ["Закреплено в главном окне"]);
       await window.__hubShell.core.openChronosPopup();

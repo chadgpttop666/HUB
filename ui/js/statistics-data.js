@@ -29,6 +29,32 @@ const readData = (builtIn, app, keys) => builtIn(app)
 // The card, goals and mosaic share one session-scoped read. Only full app
 // requests need the complete timeline, including historical assignments.
 let homeHistory, fullHistory;
+const factsByTimeline = new WeakMap();
+
+// Aggregate against local midnights. An open timer continues in the UI without
+// a query every second. Future records expire the projection automatically.
+export function homeTotals(rows, date, now = Date.now()) {
+  const snapshot = factsByTimeline.get(rows);
+  if (!snapshot || snapshot.date !== date) return null;
+  const { facts } = snapshot;
+  const today = new Map(Object.entries(facts.days[1]));
+  const current = snapshot.current;
+  if (current && now > facts.at) today.set(current.name,(today.get(current.name) || 0) + now - facts.at);
+  const sum = values => [...values].reduce((a,b)=>a+b,0);
+  return {current, previous:facts.previous, today, total:sum(today.values()), yesterday:sum(Object.values(facts.days[0]))};
+}
+
+function dayBounds(dates) {
+  return [...dates, shiftDay(dates.at(-1),1)].map(date=>+new Date(date+"T00:00"));
+}
+
+async function nativeDays(builtIn, dates) {
+  if (!core.historyReport || !builtIn("chronos")) return null;
+  const bounds = dayBounds(dates);
+  if (bounds[0] < 0 || !bounds.every(Number.isSafeInteger)) return null;
+  return (await core.historyReport(bounds,false,Date.now())).facts;
+}
+
 export function invalidateHistory() { homeHistory = fullHistory = undefined; }
 window.addEventListener("hub-records-written", ({detail:{ns}}) => {
   if (ns === "chronos") invalidateHistory();
@@ -66,7 +92,15 @@ export async function readChronosActivity(builtIn, includeTask = false) {
 }
 
 async function loadHistory(cache) {
-  const { json } = await (cache.since && core.homeHistory ? core.homeHistory(cache.since) : core.dump("chronos"));
+  const date = localDate(new Date(cache.at));
+  let json, facts;
+  if (cache.since && core.historyReport) {
+    ({json,facts} = await core.historyReport(dayBounds([shiftDay(date,-1),date]),true,cache.at));
+  } else if (core.homeHistory) {
+    const [records, colors] = await Promise.all([core.homeHistory(0),core.dump("chronos","activity-colors")]);
+    json = Object.assign(records.json, colors.json);
+  } else ({json} = await core.dump("chronos"));
+  if (cache !== (cache.since ? homeHistory : fullHistory)) throw Error("История изменилась во время чтения");
   const entries = [];
   for (const [key, record] of Object.entries(json)) {
     if (!key.startsWith("records/r-") || !record) continue;
@@ -83,7 +117,9 @@ async function loadHistory(cache) {
     entries.push({ id, name, startedAt, endedAt, color, timer: record.timer === true, openedAt: record.openedAt,
       seriesId: record.seriesId, bookId: record.bookId, ...(record.taskId ? {taskId: record.taskId} : {}) });
   }
-  return window.HubChronosTime.timeline(entries);
+  const rows = window.HubChronosTime.timeline(entries,cache.at);
+  if (facts) factsByTimeline.set(rows,{date,facts,current:rows.find(r=>r.id===facts.current)});
+  return rows;
 }
 
 export async function chronosTodayCard(builtIn, now = Date.now()) {
@@ -91,9 +127,10 @@ export async function chronosTodayCard(builtIn, now = Date.now()) {
   const { duration } = window.HubStatisticsModel;
   const current = rows.find(row => row.endedAt === null);
   const date = localDate(new Date(now)), start = +new Date(`${date}T00:00`), end = +new Date(`${shiftDay(date, 1)}T00:00`);
-  let tracked = 0;
-  for (const part of window.HubStatisticsModel.intervals(rows, start, end, now)) tracked += part.end - part.start;
-  const earlier = current?.seriesId ? rows.filter(row => row.endedAt !== null && (row.id === current.seriesId || row.seriesId === current.seriesId))
+  const summary = homeTotals(rows,date,now);
+  let tracked = summary?.total || 0;
+  if (!summary) for (const part of window.HubStatisticsModel.intervals(rows, start, end, now)) tracked += part.end - part.start;
+  const earlier = summary ? summary.previous : current?.seriesId ? rows.filter(row => row.endedAt !== null && (row.id === current.seriesId || row.seriesId === current.seriesId))
     .reduce((ms, row) => ms + row.endedAt - row.startedAt, 0) : 0;
   return { main: current?.name || (tracked ? `Сегодня: ${duration(tracked)}` : "Таймер свободен"),
     note: current ? `${current.seriesId ? "Всего" : "Идёт"} ${duration(earlier + now - current.startedAt)}` : "",
@@ -104,11 +141,11 @@ export async function statisticsReport(first, after, builtIn, state, withTopics 
   const { validDate, occursOn, interval } = window.HubCalendar;
   const dates = reportDates(first, after), start = Date.parse(first);
   const read = (app, keys) => readData(builtIn, app, keys);
-  const [{ json: calendar }, { json: repetition }, { json: lists }, { json: knowledge }, { json: day }, { json: books }, activity, { json: statistics }] = await Promise.all([
+  const [{ json: calendar }, { json: repetition }, { json: lists }, { json: knowledge }, { json: day }, { json: books }, activity, { json: statistics }, facts] = await Promise.all([
     read("calendar"), read("repetition", repetitionKeys), read("nine-lists"),
     builtIn("knowledge") ? core.dump("knowledge", "notes") : { json: {} },
     core.dump("hub", "day"),
-    read("books"), readChronosActivity(builtIn), read("statistics"),
+    read("books"), readChronosActivity(builtIn), read("statistics"), nativeDays(builtIn,dates),
   ]);
 
   const plans = [];
@@ -151,7 +188,7 @@ export async function statisticsReport(first, after, builtIn, state, withTopics 
   }
   const inbox = inboxReport(dates, state, lists, knowledge);
   const myDay = dayModel(day, plan, activity, statistics);
-  const diary = buildDiary(dates, plan, statistics, activity);
+  const diary = buildDiary(dates, plan, statistics, activity, facts);
   return { plans, reviews, ...diaryEntries(dates, plan), inbox,
     studyDays: diary.days.map(row => ({
       date: row.date, minutes: row.cells.some((cell, index) => diary.columns[index].type === "blocks" && cell.text !== "—")
@@ -408,15 +445,17 @@ export async function chronosCategories(builtIn, first, after, includeTask = fal
 
 export async function statisticsDiary(first, after, builtIn) {
   const dates = reportDates(first, after, 31);
-  const [{ json: repetition }, { json: statistics }, records] = await Promise.all([
+  const [{ json: repetition }, { json: statistics }, facts] = await Promise.all([
     readData(builtIn, "repetition", [planKey]),
     readData(builtIn, "statistics"),
-    readChronosActivity(builtIn),
+    nativeDays(builtIn,dates),
   ]);
-  return buildDiary(dates, repetition[planKey], statistics, records);
+  const legacy = Object.keys(statistics).some(k=>k.startsWith("assignments/"));
+  const records = !facts || legacy ? await readChronosActivity(builtIn) : [];
+  return buildDiary(dates, repetition[planKey], statistics, records, facts);
 }
 
-function buildDiary(dates, plan, statistics, records) {
+function buildDiary(dates, plan, statistics, records, facts) {
   const { diary, diaryColumns, blocks, diarySince } = diaryEntries(dates, plan);
   const { activityName, activityCategories, diaryDays } = window.HubStatisticsModel;
   const categories = new Map([["blocks", "Учебные блоки"], ...blocks.map(({ id, name }) => [id, name])]);
@@ -432,6 +471,20 @@ function buildDiary(dates, plan, statistics, records) {
   });
   const now = Date.now();
   let oldest = diarySince;
+  if (facts) {
+    for (const [name,at] of Object.entries(facts.oldest)) {
+      if (!studyColumns.has(categoryFor(activityName(name)))) continue;
+      const date = localDate(new Date(at));
+      if (!oldest || date < oldest) oldest = date;
+    }
+    for (const [i,day] of days.entries()) {
+      for (const [name,ms] of Object.entries(facts.days[i])) {
+        const category = categoryFor(activityName(name));
+        if (studyColumns.has(category)) day.tracked.set(category,(day.tracked.get(category)||0)+ms);
+      }
+    }
+    return { columns:diaryColumns, days:diaryDays(days,diary,diaryColumns,now), oldest };
+  }
   for (const { record, start, end } of window.HubStatisticsModel.intervals(records, 0, now, now)) {
     if (start >= end) continue;
     const category = categoryFor(activityName(record.name));

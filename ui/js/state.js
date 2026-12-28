@@ -19,6 +19,15 @@ const singleTheme = key => /^themes\/[^/]+$/.test(key);
 const shellRecord = key => ["settings", "settings-local"].includes(key) || singleTheme(key)
   || /^(inbox|deliveries|inbox-metrics|cards|conflicts|sync-folders)\//.test(key);
 
+// Keep legacy fields at the top level so older builds can still read a card.
+function cachedCard(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
+  const {cacheVersion, ...card} = raw;
+  if (cacheVersion != null && cacheVersion !== 1) return;
+  if (card.list && !Array.isArray(card.list)) return;
+  return card;
+}
+
 function mergeRecords(entries, prefix, changes, from = (_, value) => value) {
   const updated = new Map(entries.map(entry => [prefix + entry.id, entry]));
   for (const [key, value] of changes) {
@@ -67,7 +76,7 @@ export class HubState extends EventTarget {
       if (k.startsWith("inbox/")) (v.trashedAt ? this.trashItems : this.items).push(v);
       else if (k.startsWith("deliveries/")) this.deliveries.push(v);
       else if (k.startsWith(inboxMetricPrefix)) this.inboxMetrics.set(k, v);
-      else if (k.startsWith("cards/")) this.cards[k.slice(6)] = v;
+      else if (k.startsWith("cards/")) this.cards[k.slice(6)] = cachedCard(v);
       else if (k.startsWith("conflicts/")) {
         const id = k.slice(10);
         if (this.resolved.has(id)) {
@@ -134,7 +143,7 @@ export class HubState extends EventTarget {
         if (value) this.inboxMetrics.set(key, value);
         else this.inboxMetrics.delete(key);
       } else if (key.startsWith("cards/")) {
-        if (value) this.cards[key.slice(6)] = value;
+        if (value) this.cards[key.slice(6)] = cachedCard(value);
         else delete this.cards[key.slice(6)];
       }
     }
@@ -186,6 +195,7 @@ export class HubState extends EventTarget {
     return moved;
   }
   openItems() {
+    if (!this.items.length) return [];
     const moved = this.movedItems();
     return this.items.filter(item => !moved.has(item.id) || Date.parse(item.restoredAt) > moved.get(item.id));
   }
@@ -423,11 +433,12 @@ export class HubState extends EventTarget {
   }
 
   /* карточки «Сегодня» */
-  setCard(appId, card) {
+  setCard(appId, card, notify = true) {
     if (JSON.stringify(this.cards[appId]) === JSON.stringify(card)) return;
     if (card) this.cards[appId] = card; else delete this.cards[appId];
-    this.save(`cards/${appId}`, card || undefined);
-    this.changed("cards");
+    void this.save(`cards/${appId}`, card ? {...card, cacheVersion:1} : undefined)
+      .catch(() => {}); // The shared save handler already reports storage errors.
+    if (notify) this.changed("cards");
   }
 
   setSetting(key, value) {

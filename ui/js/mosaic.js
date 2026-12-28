@@ -3,7 +3,7 @@ import { measure } from "./performance.js";
 import { importNote, visibleNotes } from "./knowledge-import.js";
 import { core } from "./core.js";
 import { dayDate, shiftDay } from "./my-day-data.js";
-import { chronosCategories } from "./statistics-data.js";
+import { chronosCategories, homeTotals } from "./statistics-data.js";
 import { range, summarize } from "../apps/challenges/model.js";
 
 const lists = "nine-lists";
@@ -76,11 +76,13 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
   const note = (text) => `<small>${esc(text)}</small>`;
   const error = (e) => toast(e.message || "Не удалось сохранить", { tone: "danger" });
   const dirty = new Map(), pending = new Map(), repaint = new Set();
-  let searchTimer, scrollTop = 0;
+  let searchTimer, scrollTop = 0, firstPaint;
   function pause() {
     if (!active) return;
     scrollTop = box.parentElement.scrollTop;
     active = false;
+    cancelAnimationFrame(firstPaint);
+    firstPaint = undefined;
     clearInterval(timer);
     clearTimeout(refreshTimer);
     clearTimeout(searchTimer);
@@ -259,13 +261,13 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
   }
   async function write(id, changes, snapshot = data[id]) {
     if (!active || !builtIn(id) || !snapshot?.json) throw Error("Данные недоступны");
-    const session = host();
+    const session = host(), version = epoch;
     const keysToCheck = changes.map((c) => c.key);
     if (id === lists) keysToCheck.push("organization");
     const fresh = await core.dumpKeys(id, keysToCheck);
     if (
       !active ||
-      session !== host() ||
+      session !== host() || version !== epoch ||
       !builtIn(id) ||
       keysToCheck.some((k) => JSON.stringify(fresh.json[k]) !== JSON.stringify(snapshot.json[k]))
     )
@@ -654,6 +656,14 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
     const category = M.activityCategories(records, categories, (k) => settings[k]);
     const label = (r) => categories.get(category(M.activityName(r.name)));
     const totals = new Map();
+    const summary = homeTotals(records,today);
+    if (summary) {
+      for (const [name,ms] of summary.today) {
+        const categoryName = label({name});
+        totals.set(categoryName,(totals.get(categoryName)||0)+ms);
+      }
+      return {categories,records,label,totals,total:summary.total,yesterday:summary.yesterday};
+    }
     const start = (d) => +new Date(d + "T00:00");
     let total = 0,
       yesterday = 0;
@@ -922,6 +932,7 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
     tick();
   }
   function mount() {
+    const first = !mounted;
     mounted = true;
     resume();
     for (const id of repaint) updateHeader(id);
@@ -929,7 +940,17 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
       box.insertAdjacentHTML("beforeend", '<div class="mw-tools">' + btn("edit", "Настроить главную") + "</div>");
     paint(false);
     repaint.clear();
-    refresh();
+    // Display the encrypted card summaries before issuing widget reads.
+    if (first) {
+      const session = epoch;
+      firstPaint = requestAnimationFrame(() => {
+        firstPaint = undefined;
+        if (session === epoch && active) {
+          clearTimeout(refreshTimer);
+          refreshTimer = setTimeout(refresh,0);
+        }
+      });
+    } else if (firstPaint === undefined) refresh();
   }
   async function act(action, id) {
     const all = ["task", "done", "earlier", "later", "remove", "carry", "step", "play"].includes(action)

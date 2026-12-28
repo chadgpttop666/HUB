@@ -22,7 +22,7 @@ import { cachedThemeSchedule, canonicalThemeId, themeAt, themeScheduleFor, valid
 import { applyBrand, restoreLauncherBrand, renderBrand } from "./branding.js";
 import { bindStorage, openBackupExport } from "./backup.js";
 import { createMyDay } from "./my-day.js";
-import { dayPrefix, shiftDay } from "./my-day-data.js";
+import { dayDate, dayPrefix, shiftDay } from "./my-day-data.js";
 import { dayReviewSources, readChronosActivity, homeActivity, invalidateHistory } from "./statistics-data.js";
 import { createCapture } from "./inbox-capture.js";
 import { photoType } from "./capture-files.js";
@@ -50,13 +50,20 @@ import {createRules} from "./rules.js";
 const builtIn = id => host?.apps.get(id)?.source === "builtin";
 const showAchievement = (kind, parent) => celebrate(kind, { enabled: state.settings.celebrations !== false, parent });
 const rules=createRules({enabled:builtIn,openApp,toast,refresh:key=>host.refreshData("nine-lists",[key])});
+let dayReady = false;
 const myDay = createMyDay({
   reviewLabel:()=>term(state.settings,"review"),
   builtIn,
   unlocked: () => unlocked,
   inboxCount: () => state.visibleCount(),
   celebrate: showAchievement,
-  changed: () => { if (unlocked && view.name === "today") renderToday(); },
+  changed: () => {
+    if (!unlocked || locking) return;
+    dayReady = true;
+    const {main, note, progress} = myDay.card();
+    state.setCard("_day", {date:dayDate(),main,note,progress}, false);
+    if (view.name === "today") renderToday();
+  },
   onData: () => host?.statisticsChanged("hub", [dayPrefix]),
   sources: date => dayReviewSources(date, builtIn),
   activity: (settings, full) => full ? readChronosActivity(builtIn) : homeActivity(builtIn, settings),
@@ -281,13 +288,16 @@ function renderTitlebar() {
 }
 function renderNavbar() {
   const nav = $("#navbar");
-  if (!nav || !unlocked) { if (nav) nav.innerHTML = ""; return; }
+  if (!nav || !unlocked) { if (nav) { nav.innerHTML = ""; delete nav._markup; } return; }
   const n = state.visibleCount();
   const item = (go, icon, label, badge) => `<button class="hub-navbar__item" type="button" data-go="${go}"${view.name === go ? ' aria-current="page"' : ""}>
     <span class="hub-navbar__icon"><i data-icon="${icon}"></i>${badge ? `<span class="hub-navbar__badge">${badge > 99 ? "99+" : badge}</span>` : ""}</span>${label}</button>`;
   const catalog={today:["today","house"],inbox:["triage","inbox"],apps:["apps","layout-grid"],settings:["settings","settings"]};
-  nav.innerHTML=arrange(railGroups,layout().railOrder).map(({id,name})=>
+  const markup=arrange(railGroups,layout().railOrder).map(({id,name})=>
     item(...catalog[id],esc(layoutName("railOrder",id,name)),id==="inbox"?n:0)).join("");
+  if (nav._markup === markup && nav.firstElementChild) return;
+  nav._markup = markup;
+  nav.innerHTML = markup;
   H.icons(nav);
 }
 function renderApps() {
@@ -420,8 +430,11 @@ function renderSyncPills() {
   for (const [sel, style] of [["#today-sync", isPhone() ? "phone" : "full"], ["#shell-sync", "icon"], ["#appbar-sync", "phone"], ["#titlebar-sync", "icon"]]) {
     const el = $(sel);
     if (!el) continue;
+    const markup = syncPill(conflicts, style);
+    if (el._pill === markup && el.firstElementChild) continue;
+    el._pill = markup;
     const focused = el.contains(document.activeElement);
-    el.innerHTML = syncPill(conflicts, style);
+    el.innerHTML = markup;
     H.icons(el);
     if (focused) el.querySelector("button")?.focus({preventScroll:true});
   }
@@ -478,7 +491,13 @@ function renderToday() {
   html.toggleAttribute("data-hide-tips", state.settings.showTips === false);
   renderHello();
   const hidden=new Set(Array.isArray(layout().hiddenCards)?layout().hiddenCards:[]);
-  const allCards = arrange([inboxCard(), ...appsInOrder().map(appCard), myDay.card()], layout().todayOrder, card => card.key);
+  const day = myDay.card(), cachedDay = state.cards._day;
+  if (!dayReady && cachedDay?.date === dayDate()) {
+    day.main = cachedDay.main;
+    day.note = cachedDay.note;
+    day.progress = Number.isFinite(cachedDay.progress) ? cachedDay.progress : null;
+  }
+  const allCards = arrange([inboxCard(), ...appsInOrder().map(appCard), day], layout().todayOrder, card => card.key);
   const compact = grouped(state.settings);
   if (!compact) mosaic.classic(allCards.filter(c=>!hidden.has(c.key)));
   const [primary,extra]=compact?mosaic.prepare(allCards,layout(),appsExpanded):[[],[]];
@@ -1736,6 +1755,7 @@ async function lockNow() {
   clearTimeout(refreshTimer);
   refreshTimer = null;
   receivedDuringStartup.clear();
+  dayReady = false;
   myDay.reset();
   hubDataQueue = { tail: Promise.resolve() };
   lastMove?.close?.();
@@ -2078,6 +2098,7 @@ async function enterHub() {
   phoneCapture();
   document.querySelector(".hub-backdrop").setAttribute("data-scene", "open");
   go("today");
+  measure("cachedCards",started);
   widgetsReady = true;
   void openFromWidget();
   const session = hubDataQueue;

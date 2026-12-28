@@ -308,10 +308,21 @@ impl Hub {
 
     /// После входа: состояние синхронизации этого устройства.
     fn open_runtime(&self, store: &Store, key: &DataKey) -> Result<(), String> {
-        store.load_outbox()?;
-        crate::checkpoint::expire(&self.base, key);
         let dir = self.sync_dir();
-        let mut state: sync::State = sync::load_sealed(&dir.join("state.json"), key)?;
+        let path = dir.join("state.json");
+        // Reading the sealed checkpoint is independent of local outbox replay.
+        // Attach revisions and absorb changes only after both operations succeed.
+        let mut state: sync::State = std::thread::scope(|scope| {
+            let worker = if path.metadata().is_ok_and(|m| m.len() >= 128 * 1024) {
+                std::thread::Builder::new().spawn_scoped(scope, || sync::load_sealed::<sync::State>(&path, key)).ok()
+            } else { None };
+            store.load_outbox()?;
+            crate::checkpoint::expire(&self.base, key);
+            match worker {
+                Some(task) => task.join().map_err(|_| "Не удалось прочитать состояние обмена".to_string())?,
+                None => sync::load_sealed(&path, key),
+            }
+        })?;
         if state.device.is_empty() {
             state.device = sync::new_device_id(PLATFORM);
         }
