@@ -246,7 +246,7 @@ window.HubProjects = function createProjects(api) {
       button.setAttribute("aria-pressed", String(row.id === selected));
       button.onclick = () => { selected = row.id; draw(); picker.querySelector('[aria-pressed="true"]')?.focus(); };
       const title = document.createElement("span");
-      title.textContent = row.text;
+      title.textContent = row.knowledgeFolderId ? row.text.split("\n")[0] : row.text;
       const indicator = document.createElement("progress");
       indicator.max = 100;
       indicator.value = progress.percent;
@@ -260,10 +260,11 @@ window.HubProjects = function createProjects(api) {
     $("project-detail").hidden = !project;
     $("project-empty").hidden = !!project;
     if (!project) return;
+    void drawMaterials(project);
     const projectChanged = list.dataset.project !== project.id;
     if (projectChanged) { list.dataset.project = project.id; nodes.clear(); list.replaceChildren(); }
     const steps = stepsOf(project), progress = summary(steps);
-    editable(projectName, drafts.get(`field:${project.id}:text`)?.value ?? project.text);
+    editable(projectName, drafts.get(`field:${project.id}:text`)?.value ?? (project.knowledgeFolderId ? project.text.split("\n")[0] : project.text));
     for (const field of fields) {
       const name = field.dataset.projectField;
       editable(field, drafts.get(`field:${project.id}:${name}`)?.value ?? project[name] ?? (name === "completionCriteria" ? project.outcome : "") ?? "");

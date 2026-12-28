@@ -12,6 +12,6 @@
     { "type": "someday", "label": "Без срока и обязательств", "files": true },
     { "type": "done", "label": "Сделано", "files": true }
   ],
-  "actions": ["trash"],
-  "permissions": { "files": true }
+  "actions": ["trash", "project", "activate", "incubate", "return", "archive", "adopt"],
+  "permissions": { "openApps": ["knowledge"], "files": true }
 }

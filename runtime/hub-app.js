@@ -322,6 +322,7 @@ document.addEventListener("contextmenu", event => event.preventDefault());
       openPdf: ["knowledge", "books"].includes(appId) ? function (name, blob) { return call("files.openPdf", { name: name, blob: blob }); } : undefined
     },
     apps: {
+      materials: function (id, prepare) { return call("apps.materials", { id: id, prepare: prepare }); },
       open: function (id, action) { return call("apps.open", { appId: id, action: action }); },
       onOpen: function (fn) { return on("app.open", fn); }
     },

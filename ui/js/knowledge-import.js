@@ -42,7 +42,7 @@ export async function knowledgeCard() {
 }
 
 // Stable across devices and retries, even for list records with old non-UUID IDs.
-async function importId(...parts) {
+export async function importId(...parts) {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(parts))));
   digest[6] = 0x80 | (digest[6] & 15);
   digest[8] = 0x80 | (digest[8] & 63);

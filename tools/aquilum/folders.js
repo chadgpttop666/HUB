@@ -201,6 +201,7 @@ export function createFolder(parent = newNoteFolder()) {
 
 export function folderActions(folder) {
   return [
+    ...projectActions(folder),
     ["Новая заметка", "file-text", () => api.makeNote(folder.id)],
     ["Новая папка", "folder-plus", () => createFolder(folder.id)],
     null,
@@ -488,6 +489,17 @@ export function renderTree(notes, files, search, settings={}) {
         if (selected === folder.id) row.dataset.selected = "true";
         const name = document.createElement("span");
         name.textContent = folder.name;
+        const link = links.get(folder.id);
+        if (link) {
+          const status = {incubating:"Инкубация",projects:"Активный проект",archived:"Архив",done:"Завершён",someday:"Желание"}[link.state];
+          if (status) {
+            const badge = document.createElement("small");
+            badge.textContent = " · " + status;
+            name.append(badge);
+            row.title = link.title + " · " + status;
+            row.setAttribute("aria-label",folder.name+" · "+row.title);
+          }
+        }
         row.append(icon(opened ? "chevron-down" : "chevron-right"), icon("folder"), name);
         row.append(grip());
         row.onclick = () => {
@@ -551,4 +563,26 @@ export async function initializeFolders(callbacks) {
       HubUI.toast(issue.message, { tone: "warning", icon: "circle-alert" }));
   });
   document.getElementById("new-folder").onclick = () => createFolder();
+}
+
+let links = new Map();
+export async function refreshProjects() {
+  links = new Map((await hub.apps.materials()).map(link=>[link.folder,link]));
+  api.treeChanged();
+}
+
+export function selectProjectFolder(id) {
+  if (!validFolder(id)) throw Error("Папка не найдена");
+  selected = id;
+  revealFolder(id);
+}
+
+function projectActions(folder) {
+  const link = links.get(folder.id);
+  const action = (label,open,icon="folder") => [label,icon,()=>hub.apps.open("nine-lists",{open,id:link?.id || folder.id})];
+  if (!link) return folderTrail(folder.id).some(f=>!f.parent && /^(\d+[. ]+\s*)?проекты$/iu.test(f.name) && f.id!==folder.id)
+    ? [action("Активировать как проект","adopt")] : [];
+  if (link.state==="projects") return [action("Открыть проект","project"),action("Вернуть в инкубацию","incubate","leaf")];
+  if (link.state==="incubating") return [action("Активировать проект","activate"),action("Вернуть в Когда-нибудь потом","return"),action("Архивировать","archive","archive")];
+  return [action("Активировать проект","activate")];
 }

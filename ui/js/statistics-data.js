@@ -213,7 +213,7 @@ function bookReport(dates, store, activity) {
 function listRecords(lists) {
   const placements = lists.organization?.placements;
   return Object.entries(lists).flatMap(([key, record]) => {
-    if (!record?.id || key !== `records/${record.id}` || record.trashedAt) return [];
+    if (!record?.id || key !== `records/${record.id}` || record.trashedAt || ["incubating","archived"].includes(record.list)) return [];
     const placement = placements?.[record.id];
     if (!placement || (placement.recordRevision ?? null) !== (record.placementRevision ?? null)) return [record];
     // Moving a completed item back to an active list clears its completion

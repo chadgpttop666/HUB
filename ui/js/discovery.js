@@ -6,7 +6,7 @@ const actions={books:"book",knowledge:"note",repetition:"record",calendar:"event
 const norm=s=>String(s).toLowerCase().replace(/ё/g,"е");
 const asText=v=>typeof v==="string"?v:"";
 export const ref=(ns,id)=>ns+"/"+id;
-const visible=v=>v && !v.hidden && !v.private && !v.deleted && !v.deletedAt && !v.trashedAt && !v.purging && !v.purged && !v.archived && !v.conflict;
+const visible=v=>v && !["incubating","archived"].includes(v.list) && !v.hidden && !v.private && !v.deleted && !v.deletedAt && !v.trashedAt && !v.purging && !v.purged && !v.archived && !v.conflict;
 function dateOf(d){
   if(typeof d==="string" && /^\d{4}-\d\d-\d\d$/.test(d))return d;
   if(!d)return "";

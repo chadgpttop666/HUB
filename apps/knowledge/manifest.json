@@ -8,6 +8,7 @@
   "accepts": [{ "type": "notes", "label": "Новая заметка", "files": true }],
   "actions": [
     "note",
+    "folder", "folder-note",
     "book-file"
   ],
   "permissions": {

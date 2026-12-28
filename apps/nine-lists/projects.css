@@ -86,3 +86,4 @@
   .project-step .project-action { flex-basis: 30px; min-width: 30px; min-height: 36px; }
   .project-steps { max-height: max(18rem, 70dvh); }
 }
+#project-materials {display:grid; gap:4px; overflow-wrap:anywhere; font:var(--text-t-small)} #project-materials button {white-space:normal; justify-content:start; text-align:left}

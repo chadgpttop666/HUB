@@ -26,7 +26,7 @@ import { excelBlocks, insertExcelBlock, openExcel } from "./excel-view.js";
 import { archive, safeName, unpack, prepare } from "./portable.js";
 import { toMarkdown, edited, time } from "./metadata.js";
 import { question, decide, properties, treePreferences } from "./properties.js";
-import { createFolder, planFolders, folderChoices, folderIsHidden, folderPath, folderTrail, initializeFolders, newNoteFolder, openMoveDialog, renderTree, reorderTreeNote, resetFolderSelection, revealFolder } from "./folders.js";
+import { refreshProjects, selectProjectFolder, createFolder, planFolders, folderChoices, folderIsHidden, folderPath, folderTrail, initializeFolders, newNoteFolder, openMoveDialog, renderTree, reorderTreeNote, resetFolderSelection, revealFolder } from "./folders.js";
 import { currentVault, initializeVaults, refreshVaults, selectVault, showVaultDialog, vaultAvailable, vaultChoices, vaultName, vaultOf } from "./vaults.js";
 import { closeContextMenu, contextRow, openContextMenu } from "./context-menu.js";
 import { configureDataview, notePath } from "./dataview-gateway.js";
@@ -1570,6 +1570,7 @@ async function start() {
   });
   hub.on("app.beforeLock", saveBeforeLock);
   hub.on("app.visibility", visible => {
+    if (visible) void refreshProjects().catch(()=>{});
     if (!visible) { flushDrafts(); pdfView?.save(); }
   });
   document.addEventListener("visibilitychange", () => {
@@ -1581,7 +1582,27 @@ async function start() {
   document.querySelector(".knowledge").inert = false;
 }
 const ready = start();
+void ready.then(refreshProjects).catch(()=>{});
 hub.apps.onOpen(async action => {
+  if (["folder","folder-note"].includes(action.open) && action.sourceApp==="nine-lists") {
+    try {
+      await ready;
+      const folder = await hub.data.get("folders/"+action.id);
+      if (!folder || !selectVault(vaultOf(folder))) throw Error("Папка не найдена");
+      await refreshProjects();
+      element("search").value="";
+      selectProjectFolder(action.id);
+      renderLists();
+      if (action.open==="folder-note") makeNote("","",action.id);
+      else {
+        toggleFiles(true);
+        const row=element("note-list").querySelector('[data-folder="'+CSS.escape(action.id)+'"]');
+        row?.focus();
+        row?.scrollIntoView({block:"center"});
+      }
+    } catch (e) { showError(e); }
+    return;
+  }
   if (action.open !== "note" && !(action.open === "book-file" && action.sourceApp === "books")) return;
   await ready;
   openNote(action.id);

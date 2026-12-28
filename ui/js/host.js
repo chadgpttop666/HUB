@@ -1,3 +1,4 @@
+import { projectLinks, projectMaterials } from "./project-materials.js";
 /* host.js — песочницы приложений и сторона хаба в Hub API.
    Каждое приложение — iframe с sandbox="allow-scripts …" без allow-same-origin: у страницы «пустое»
    происхождение, она не видит ни хаб, ни другие приложения, ни их данные. Говорит только сообщениями.
@@ -830,6 +831,15 @@ export class AppHost {
           }
           break;
         }
+        case "apps.materials": {
+          active();
+          if (!["knowledge","nine-lists"].includes(id) || ["knowledge","nine-lists"].some(app => this.apps.get(app)?.source !== "builtin")) throw Error("Действие недоступно");
+          reply(id === "knowledge" ? await projectLinks() : await this.enqueue(f, () => projectMaterials(p,active,async keys => {
+            this.knowledgeChanged(keys);
+            await this.refreshData("knowledge",keys);
+          })));
+          break;
+        }
         case "books.knowledge": {
           active();
           if (id !== "books" || this.apps.get(id)?.source !== "builtin" || this.apps.get("knowledge")?.source !== "builtin") throw Error("Действие доступно встроенным «Книгам»");
@@ -876,6 +886,11 @@ export class AppHost {
             const { open, id: record } = p.action;
             if (!Array.isArray(target.manifest.actions) || typeof open !== "string" || !target.manifest.actions.includes(open)
               || (record !== undefined && (typeof record !== "string" || record.length > 128))) throw new Error("Приложение не поддерживает этот экран");
+            if ((p.appId === "nine-lists" && ["project","activate","incubate","return","archive","adopt"].includes(open)) ||
+                (p.appId === "knowledge" && ["folder","folder-note"].includes(open))) {
+              if (this.apps.get(id)?.source !== "builtin" || target.source !== "builtin" ||
+                  id !== (p.appId === "knowledge" ? "nine-lists" : "knowledge")) throw Error("Действие недоступно");
+            }
             action = { open, id: record, sourceApp: id };
             if (open === "book-file" && (id !== "books" || this.apps.get(id)?.source !== "builtin" || target.source !== "builtin")) throw Error("Действие доступно встроенным «Книгам»");
             if (open === "book-reading") {

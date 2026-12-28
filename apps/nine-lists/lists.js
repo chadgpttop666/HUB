@@ -52,6 +52,7 @@ const projects = window.HubProjects({
   menu: (id, button) => showMenu(button, [
     ["Изменить параметры", () => edit(currentRecord(records.get(id)), button), "pencil"],
     ["Переместить проект", () => openMove([id]), "arrow-right"],
+    ["Вернуть в инкубацию", () => void run(()=>linkMaterials(id,"incubating")), "leaf"],
     ["Завершить проект", () => complete(id, button), "circle-check"],
     ["В мусор", () => trashRecord(id), "trash-2"],
   ]),
@@ -112,7 +113,7 @@ function remember(patch) {
 }
 
 function validRecord(key, entry) {
-  return entry && typeof entry.id === "string" && key === prefix + entry.id && Object.hasOwn(lists, entry.list);
+  return entry && typeof entry.id === "string" && key === prefix + entry.id && (Object.hasOwn(lists, entry.list) || ["incubating","archived"].includes(entry.list));
 }
 
 function sameData(a, b) {
@@ -362,6 +363,7 @@ function render() {
   for (const raw of records.values()) {
     const entry = currentRecord(raw);
     if (entry.trashedAt) { ownTrash.push(entry); continue; }
+    if (!Object.hasOwn(lists,entry.list)) continue;
     listCounts[entry.list] = (listCounts[entry.list] || 0) + 1;
     if (searching && !isTrash()) globalEntries.push(entry);
     if (entry.list !== selected) continue;
@@ -920,6 +922,7 @@ function complete(id, button) {
       return;
     }
     const saved = await save(classify(entry, "done", null), { changed: true });
+    if (entry.list==="projects" && saved.knowledgeFolderId) await offerArchive(saved);
     if (entry.list !== "done") void hub.achievements.show(entry.list === "projects" ? "project" : "task").catch(() => {});
     H.toast("Перенесено в «Сделано»", { icon: "check", action: "Отменить", timeout: 6000, onAction: () => void run(async () => {
       if (!sameData(records.get(id), saved) || currentRecord(saved).list !== "done" || currentRecord(saved).trashedAt) {
@@ -1090,6 +1093,9 @@ function openMenu(button) {
   if (type === "record") {
     const id = button.closest("[data-id]").dataset.id;
     const entry = currentRecord(records.get(id));
+    if (entry.list==="someday" && !entry.projectStep && !entry.trashedAt) actions.push(["Начать инкубацию проекта",()=>void run(()=>linkMaterials(id,"incubating")),"leaf"]);
+    if (entry.knowledgeFolderId && entry.list==="done") actions.push(["Открыть заново",()=>void run(()=>projectAction({open:"activate",id})),"folder"]);
+    if (entry.knowledgeFolderId) actions.push(["Открыть папку",()=>openMaterial(entry.knowledgeFolderId),"folder"]);
     actions.push(["Изменить", () => edit(entry, button), "pencil"], ["Переместить", () => openMove([id]), "arrow-right"]);
     if (wordsIn(search.value).length) {
       actions.push(["Открыть в списке", () => locate(entry), "folder"]);
@@ -1314,6 +1320,7 @@ async function exportListText(list, sectionId) {
 
 async function exportListArchive(list, sectionId) {
   const { title, entries, sections } = exportScope(list, sectionId);
+  if (list==="someday" && sectionId==="all") entries.push(...[...records.values()].filter(e=>!e.trashedAt && ["incubating","archived"].includes(e.list)));
   const files = [], rows = [];
   for (const entry of entries) {
     const attachments = [];
@@ -1322,7 +1329,7 @@ async function exportListArchive(list, sectionId) {
       files.push(blob);
       attachments.push({ name: file.name, size: blob.size, type: blob.type || file.type || "" });
     }
-    const { attachments: _files, inboxDeliveryId, placementRevision, ...record } = entry;
+    const { attachments: _files, inboxDeliveryId, placementRevision, materialRequest, ...record } = entry;
     rows.push({ entry: record, files: attachments });
   }
   const archive = HubListArchive.create({
@@ -1333,12 +1340,15 @@ async function exportListArchive(list, sectionId) {
 }
 
 const archiveId = id => typeof id === "string" && /^[a-z0-9._-]{1,128}$/i.test(id) && id !== "." && id !== "..";
-const archiveStrings = ["text", "created", "device", "source", "who", "outcome", "nextStep",
+const archiveStrings = ["description", "text", "created", "device", "source", "who", "outcome", "nextStep",
   "decomposition", "completionCriteria", "discussionNotes", "noteCreatedAt", "completedAt"];
 
 function importRecord(entry, list) {
   const record = { id: entry.id, list, text: "", tags: [], sectionId: archiveId(entry.sectionId) ? entry.sectionId : null };
   for (const field of archiveStrings) if (typeof entry[field] === "string") record[field] = entry[field];
+  for (const key of ["originSection","projectSection","knowledgeFolderId"]) if (archiveId(entry[key])) record[key]=entry[key];
+  if (entry.materialsCopied===true) record.materialsCopied=true;
+  if (list==="someday" && record.knowledgeFolderId && ["incubating","archived"].includes(entry.list)) record.list=entry.list;
   if (Array.isArray(entry.tags)) record.tags = entry.tags.filter(tag => typeof tag === "string");
   if (list === "done" && typeof entry.completedFrom?.list === "string" && Object.hasOwn(lists, entry.completedFrom.list)) {
     const { list, sectionId } = entry.completedFrom;
@@ -1378,7 +1388,7 @@ async function importList(file) {
   if (typeof list !== "string" || !Object.hasOwn(lists, list)) throw invalid();
   const ids = new Set();
   const rows = archive.records.map(({ entry, files }) => {
-    if (!archiveId(entry?.id) || ids.has(entry.id) || entry.list !== list) throw invalid();
+    if (!archiveId(entry?.id) || ids.has(entry.id) || (entry.list !== list && !(list==="someday" && ["incubating","archived"].includes(entry.list) && archiveId(entry.knowledgeFolderId)))) throw invalid();
     ids.add(entry.id);
     return { record: importRecord(entry, list), files };
   });
@@ -1422,6 +1432,7 @@ async function importList(file) {
     for (const { record, files } of rows) {
       if (records.has(record.id)) continue;
       record.sectionId = validSection(list, mapped.get(record.sectionId));
+      if (record.originSection && mapped.has(record.originSection)) record.originSection=mapped.get(record.originSection);
       const attachments = [];
       const base = `attachments/${record.id}/import-${newId()}`;
       let written = false;
@@ -1787,9 +1798,10 @@ hub.inbox.onItem(async (item, { id: deliveryId, type }) => {
 hub.inbox.trash.watch(() => void refreshTrash());
 hub.apps.onOpen(async action => {
   await ready;
+  if (action.sourceApp==="knowledge" && action.open!=="trash") return run(()=>projectAction(action));
   if(action.open==="record"){
     const raw=records.get(action.id);
-    if(raw&&!raw.trashedAt){const entry=currentRecord(raw);select(entry.list);edit(entry,null);}
+    if(raw&&!raw.trashedAt && Object.hasOwn(lists,raw.list)){const entry=currentRecord(raw);select(entry.list);edit(entry,null);}
     return;
   }
   if (["trash", "projects", "backlog"].includes(action.open)) select(action.open); });
@@ -1797,3 +1809,12 @@ hub.on("app.visibility", visible => {
   if (visible && isTrash()) void refreshTrash();
   if (!visible && isTrash()) { sharedTrash = []; receivingTrash++; trashLoading = false; render(); }
 });
+
+async function recoverMaterials() {
+  await ready;
+  for (const entry of records.values()) {
+    if (entry.materialRequest && !entry.trashedAt && !saving) await run(()=>linkMaterials(entry.id,entry.materialRequest.target,null,true));
+  }
+}
+void recoverMaterials();
+hub.on("app.visibility", visible=>{ if (visible) { render(); void recoverMaterials(); } });
