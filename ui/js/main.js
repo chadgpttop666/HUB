@@ -1,3 +1,4 @@
+import { measure } from "./performance.js";
 import { createMosaic } from "./mosaic.js";
 import { term, grouped, editLabels, tour, explain, interfaceOptions, appLabels } from "./interface.js";
 /* main.js — оболочка хаба: «Сегодня», строка ввода, разбор корзины, панель приложений, настройки, клавиши. */
@@ -241,7 +242,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) refr
 
 /* ───────── экраны ───────── */
 function showScreen(name) {
-  if(name!=="today"){stopEditing?.();mosaic.reset();}
+  if(name!=="today"){stopEditing?.();mosaic.pause();}
   if (name !== "shell" && host) host.show(null);
   if (name !== "triage") clearTriagePhotos();
   $("#screen-today").hidden = name !== "today";
@@ -296,10 +297,11 @@ function renderApps() {
   H.icons(grid);
 }
 function go(name) {
+  const started = performance.now();
   closeSnoozeMenu();
   if (name === "back") { history.length > 1 ? history.back() : go("today"); return; }
   if (name === "apps") { view = { name: "apps", app: null }; showScreen("apps"); renderApps(); remember(); return; }
-  if (name === "today") { view = { name: "today", app: null }; showScreen("today"); renderToday(); remember(); if (!isPhone()) focusCapture(); }
+  if (name === "today") { view = { name: "today", app: null }; showScreen("today"); renderToday(); remember(); if (!isPhone()) focusCapture(); measure("home",started); }
   else if (name === "triage") startTriage();
   else if (name === "sync") {
     go("settings");
@@ -332,6 +334,7 @@ function phoneCapture() {
 }
 phoneMQ.addEventListener("change", () => { phoneCapture(); if (unlocked && view.name === "today") renderToday(); });
 function openApp(id, action, event) {
+  const started = performance.now();
   if (!host.apps.has(id)) return;
   if (id === "statistics" && action?.open === "categories" && builtIn("statistics") && builtIn("chronos")) {
     id = "chronos";
@@ -349,7 +352,7 @@ function openApp(id, action, event) {
   else host.show(target, action, event, screen);
   $("#appbar-title").textContent = appTitle(id);
   renderRail(); remember();
-  requestAnimationFrame(() => host.focus(target));
+  requestAnimationFrame(() => { host.focus(target); measure("switch",started); });
 }
 /* порядок в меню — свой (настройки → приложения, ↑↓); он же задаёт Alt+1…9 */
 function appsInOrder() {
@@ -468,7 +471,9 @@ const mosaic=createMosaic({state,host:()=>host,builtIn,isPhone,esc,myDay,toast,o
     toast("Перенесено в бэклог");
   },
 });
+window.addEventListener("hub-records-written", ({detail:{ns, keys}}) => mosaic.invalidate(ns, keys));
 function renderToday() {
+  if (locking || !unlocked) return;
   html.toggleAttribute("data-hide-tips", state.settings.showTips === false);
   renderHello();
   const hidden=new Set(Array.isArray(layout().hiddenCards)?layout().hiddenCards:[]);
@@ -516,6 +521,8 @@ function renderToday() {
     if (!el || cardMarkup.get(el) !== markup) {
       template.innerHTML = markup;
       el = template.content.firstElementChild;
+      const body = old?.querySelector(".mw-body");
+      if (compact && body) el.lastElementChild.before(body);
       cardMarkup.set(el, markup);
       H.icons(el);
       if (old === next && old) { old.replaceWith(el); next = el; }
@@ -1614,6 +1621,7 @@ async function reloadApps(updatedId, active = () => unlocked) {
     return a.id === updatedId || (old && (old.source !== a.source || JSON.stringify(old.manifest) !== JSON.stringify(a.manifest)));
   });
   host.apps.clear();
+  mosaic.reset();
   clearSearchIndex();
   host.setApps(list);
   window.dispatchEvent(new Event("hub-search-refresh"));
@@ -1703,6 +1711,7 @@ setInterval(() => {
 async function lockNow() {
   if (!unlocked || locking || passwordOptional) return;
   mosaic.reset();
+  clearTimeout(retryBackup);
   locking = true;
   clearSearchIndex();
   for (const close of preferenceFailures.values()) close();
@@ -1805,7 +1814,7 @@ function receiveDataChanged({ namespaces = [], keys = {} } = {}) {
     queue.tail = queue.tail.then(() => refreshHubData(keys.hub, active)).catch(console.error);
   }
   recordsChanged(namespaces, keys);
-  if(view.name==="today"&&grouped(state.settings))mosaic.schedule();
+  for (const ns of namespaces) mosaic.invalidate(ns, keys[ns]);
   if (namespaces.includes("chronos")) host.activityChanged(keys.chronos);
   if (namespaces.includes("knowledge")) host.knowledgeChanged(keys.knowledge);
   if (namespaces.includes("nine-lists")) host.migrateNotes(() => unlocked);
@@ -1969,6 +1978,7 @@ async function start() {
 let retryBackup;
 function checkAutoBackup() {
   clearTimeout(retryBackup);
+  if (inTauri && unlocked && Date.now() - lastActivity < 5000) { retryBackup = setTimeout(checkAutoBackup, 15000); return; }
   if (inTauri && unlocked) core.autoBackup("due").then(result=>{
     if (result==="deferred" && unlocked) retryBackup=setTimeout(checkAutoBackup,60000);
   }).catch(() => {
@@ -1977,6 +1987,7 @@ function checkAutoBackup() {
 }
 setInterval(checkAutoBackup, 3600000);
 async function enterHub() {
+  const started = performance.now();
   let apps;
   [, desktopKeys, apps] = await Promise.all([
     state.load(),
@@ -1993,7 +2004,7 @@ async function enterHub() {
   }
   refreshShortcuts();
   unlocked = true; lastActivity = Date.now();
-  checkAutoBackup();
+  retryBackup = setTimeout(checkAutoBackup, 30000);
   // При подключении к существующему Хабу имя ещё едет с другого устройства.
   // Пустая строка из кэша не должна создавать встречную правку общих настроек.
   if (typeof state.settings.name !== "string") {
@@ -2043,6 +2054,7 @@ async function enterHub() {
   // Let Today paint before reading encrypted app data or initializing hidden frames.
   requestAnimationFrame(() => setTimeout(() => {
     if (!active()) return;
+    measure("firstHome",started);
     const queued = [...receivedDuringStartup];
     receivedDuringStartup.clear();
     receiveDataChanged({ namespaces: queued.map(([ns]) => ns), keys: Object.fromEntries(queued.map(([ns, keys]) => [ns, keys ? [...keys] : undefined])) });

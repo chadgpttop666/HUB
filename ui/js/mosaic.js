@@ -1,3 +1,4 @@
+import { measure } from "./performance.js";
 import { importNote, visibleNotes } from "./knowledge-import.js";
 import { core } from "./core.js";
 import { dayDate, shiftDay } from "./my-day-data.js";
@@ -33,6 +34,7 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
   let catalog = [],
     config,
     active = false,
+    mounted = false,
     expanded = false,
     epoch = 0,
     timer,
@@ -71,8 +73,39 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
   const row = (body) => `<div class="mw-row">${body}</div>`;
   const note = (text) => `<small>${esc(text)}</small>`;
   const error = (e) => toast(e.message || "Не удалось сохранить", { tone: "danger" });
-  function reset() {
+  const dirty = new Map(), pending = new Map(), repaint = new Set();
+  let searchTimer, scrollTop = 0;
+  function pause() {
     if (!active) return;
+    scrollTop = box.parentElement.scrollTop;
+    active = false;
+    clearInterval(timer);
+    clearTimeout(refreshTimer);
+    clearTimeout(searchTimer);
+    dialog?.close();
+  }
+  function checkDate() {
+    if (dayDate() === today) return;
+    date = today = dayDate();
+    invalidate("chronos");
+    paint();
+    void myDay.load();
+  }
+  function resume() {
+    if (active) return;
+    active = true;
+    box.parentElement.scrollTop = scrollTop;
+    checkDate();
+    timer = setInterval(() => { checkDate(); tick(true); }, 1000);
+  }
+  function reset() {
+    pause();
+    mounted = false;
+    scrollTop = 0;
+    pending.clear();
+    dirty.clear();
+    repaint.clear();
+    config = undefined;
     delete box.dataset.device;
     box.removeAttribute("data-pair");
     active = false;
@@ -122,63 +155,80 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
     const ordered = visible.map((c) => catalog.find((a) => a.key === c.id));
     const pinned = visible.filter((c) => c.pinned);
     box.toggleAttribute("data-pair", pinned.length === 2 && pinned.every((c) => c.size === "11"));
-    if (!active || expanded !== open || box.dataset.device !== key()) {
-      expanded = open;
-      active = true;
-      box.dataset.device = key();
-      clearInterval(timer);
-      timer = setInterval(() => {
-        if (dayDate() !== today) {
-          date = today = dayDate();
-          refresh();
-          void myDay.load();
-        }
-        tick(true);
-      }, 1000);
-    }
+    expanded = open;
+    box.dataset.device = key();
     return [ordered.filter((_, i) => visible[i].pinned), ordered.filter((_, i) => !visible[i].pinned)];
   }
-  function schedule() {
-    clearTimeout(refreshTimer);
-    refreshTimer = setTimeout(refresh, 100);
+  function sources(id) {
+    if (id === "hub:projects") return [lists];
+    if (!builtIn(id)) return [];
+    if (id === "chronos" || id === "statistics") return builtIn(lists) ? ["clock", lists] : ["clock"];
+    return [lists, "knowledge", "calendar", "challenges", "books", "repetition"].includes(id) ? [id] : [];
   }
-  async function refresh() {
+  function invalidate(ns, keys) {
+    if (!mounted) return;
+    const matches = pattern => !keys?.length || keys.some(k => pattern.test(k));
+    const mark = (id, patch) => {
+      const previous = dirty.get(id);
+      dirty.set(id, !patch?.length || previous === null ? null : new Set([...(previous || []), ...patch]));
+    };
+    if ((ns === "chronos" && matches(/^(records|activity-colors)\//)) ||
+        (ns === "statistics" && matches(/^(categories|category-display|activity-categories|assignments)\//)) ||
+        (ns === "repetition" && matches(/^localstorage\/tb-plan$/))) mark("clock");
+    if (ns === "knowledge" && matches(/^(notes|folders|vaults|trash)\/|^localstorage\/active-vault$/)) mark(ns);
+    if (ns === "repetition" && matches(/^localstorage\/tb-log$/)) mark(ns);
+    if (ns === "calendar" && matches(/^events\//) || ns === "books" && matches(/^books\//) ||
+        ns === lists || ns === "challenges") mark(ns, keys);
+    if (dirty.size) schedule();
+  }
+  function schedule() {
     if (!active) return;
-    const version = ++epoch;
-    const jobs = new Map();
-    for (const c of config) {
-      if (c.hidden || (!expanded && !c.pinned)) continue;
-      const id = c.id === "hub:projects" ? lists : c.id;
-      if (!builtIn(id)) continue;
-      if (["statistics", "chronos"].includes(id) && !jobs.has("clock"))
-        jobs.set("clock", chronosCategories(builtIn, undefined, undefined, true));
-      if (["statistics", "chronos"].includes(id) && builtIn(lists) && !jobs.has(lists))
-        jobs.set(lists, core.dump(lists));
-      if (jobs.has(id)) continue;
-      if (id === "knowledge") {
-        jobs.set(
-          id,
-          visibleNotes(true).then((entries) => ({ json: Object.fromEntries(entries) })),
-        );
-        continue;
-      }
-      if (id === "repetition") jobs.set(id, core.dumpKeys(id, ["localstorage/tb-log"]));
-      else if ([lists, "calendar", "challenges", "books"].includes(id))
-        jobs.set(id, core.dump(id, { books: "books", calendar: "events" }[id]));
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(refresh, 60);
+  }
+  async function read(id, patch) {
+    if (id === "clock") return chronosCategories(builtIn, undefined, undefined, true);
+    if (id === "knowledge") return { json: Object.fromEntries(await visibleNotes(true)) };
+    if (id === "repetition") return core.dumpKeys(id, ["localstorage/tb-log"]);
+    const prev = data[id];
+    if (prev?.json && patch && patch.size <= 256) {
+      const delta = await core.dumpKeys(id, [...patch]);
+      // Keep old snapshots immutable for optimistic checks in open forms.
+      const json = Object.assign(Object.create(null), prev.json);
+      const basis = Object.assign(Object.create(null), prev.basis);
+      for (const k of patch) { delete json[k]; delete basis[k]; }
+      return { json: Object.assign(json, delta.json), basis: Object.assign(basis, delta.basis) };
     }
-    const result = {};
-    await Promise.all(
-      [...jobs].map(async ([id, promise]) => {
-        try {
-          result[id] = await promise;
-        } catch {
-          result[id] = { failed: true };
-        }
-      }),
-    );
-    if (version !== epoch || !active) return;
-    data = result;
-    paint();
+    return core.dump(id, { books: "books", calendar: "events" }[id]);
+  }
+  async function load(id) {
+    if (pending.has(id)) return pending.get(id);
+    const version = epoch, start = performance.now(), patch = dirty.get(id);
+    dirty.delete(id);
+    const job = read(id, patch).catch(() => ({failed:true})).then(result => {
+      if (epoch !== version) return;
+      pending.delete(id);
+      if (dirty.has(id)) {
+        // A newer delta must also cover the keys from this abandoned request.
+        if (!patch) dirty.set(id, null);
+        else for (const k of patch) dirty.get(id)?.add(k);
+        schedule();
+        return;
+      }
+      data[id] = result;
+      repaint.add(id);
+      if (active) paint(false);
+      measure("widget." + id, start);
+    });
+    pending.set(id, job);
+    return job;
+  }
+  function refresh() {
+    if (!active) return;
+    for (const pinned of [true, false]) for (const c of config) {
+      if (c.hidden || !!c.pinned !== pinned || (!expanded && !c.pinned)) continue;
+      for (const id of sources(c.id)) if (!data[id] || dirty.has(id)) void load(id);
+    }
   }
   async function write(id, changes, snapshot = data[id]) {
     if (!active || !builtIn(id) || !snapshot?.json) throw Error("Данные недоступны");
@@ -205,7 +255,7 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
     changed([id], { [id]: keys });
     host().statisticsChanged(id, keys);
     await host().refreshData(id, keys);
-    await refresh();
+    refresh();
   }
   function form(title, body, save, submit = "Сохранить") {
     dialog?.close();
@@ -314,6 +364,7 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
   // A bulk move overrides the stored list until an individual edit changes placementRevision.
   function tasks() {
     const db = data[lists]?.json || {};
+    if (data[lists]?.tasks) return data[lists].tasks;
     const rows = values(db, "records")
       .filter((r) => db["records/" + r.id] === r && Object.hasOwn(names, r.list))
       .map((raw) => {
@@ -338,7 +389,9 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
         }
         return r;
       });
-    return rows.sort((a, b) => (a.planOrder || 0) - (b.planOrder || 0));
+    rows.sort((a, b) => (a.planOrder || 0) - (b.planOrder || 0));
+    if (data[lists]) data[lists].tasks = rows;
+    return rows;
   }
   function change(r, patch) {
     return { key: "records/" + r.id, value: { ...r, ...patch, placementRevision: uuid() } };
@@ -629,7 +682,7 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
         .map((n) => String(n).padStart(2, "0"))
         .join(":");
     }
-    if (periodic && new Date().getSeconds() === 0) paint();
+    if (periodic && new Date().getSeconds() === 0) { repaint.add("clock"); repaint.add("calendar"); repaint.add("challenges"); paint(); }
   }
   function start(name, category, taskId) {
     if (!builtIn("chronos")) throw Error("Хронос недоступен");
@@ -791,7 +844,7 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
     }
     return "";
   }
-  function paint() {
+  function paint(force = true) {
     if (!active) return;
     for (const card of box.querySelectorAll("article[data-card]")) {
       const id = card.dataset.card,
@@ -806,6 +859,9 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
         body.className = "mw-body";
         card.lastElementChild.before(body);
       }
+      const deps = sources(id);
+      if (!force && body._size === c.size && deps.length && !deps.some(source => repaint.has(source))) continue;
+      body._size = c.size;
       let html;
       try {
         html = content(id, c.size);
@@ -826,13 +882,16 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
         }
       }
     }
+    repaint.clear();
     tick();
   }
   function mount() {
+    mounted = true;
+    resume();
     if (!box.querySelector(".mw-tools"))
       box.insertAdjacentHTML("beforeend", '<div class="mw-tools">' + btn("edit", "Настроить главную") + "</div>");
-    paint();
-    schedule();
+    paint(false);
+    refresh();
   }
   async function act(action, id) {
     const all = ["task", "done", "earlier", "later", "remove", "carry", "step", "play"].includes(action)
@@ -845,6 +904,7 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
       case "edit":
         return editor();
       case "retry":
+        for (const [source, value] of Object.entries(data)) if (value.failed) dirty.set(source,null);
         return refresh();
       case "new":
         return taskForm();
@@ -997,7 +1057,7 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
             if (!active || session !== host()) return;
             host().knowledgeChanged(keys);
             await host().refreshData("knowledge", keys);
-            await refresh();
+            refresh();
           },
         );
     }
@@ -1033,5 +1093,5 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
         .join("");
     } else for (const item of list.children) item.hidden = !item.textContent.toLowerCase().includes(q);
   });
-  return { prepare, mount, reset, schedule };
+  return { prepare, mount, pause, resume, invalidate, reset };
 }

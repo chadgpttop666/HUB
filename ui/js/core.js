@@ -1,3 +1,4 @@
+import { instrument } from "./performance.js";
 /* core.js — связь оболочки с ядром.
    В Tauri всё идёт в Rust (src-tauri): файлы данных, список приложений, системные уведомления.
    В обычном браузере (npm run dev, тесты) — заглушка: данные в localStorage этой страницы, Blob — в памяти. */
@@ -380,3 +381,4 @@ export async function recordPreview(ns, key) {
   const json = await core.get(ns, key);
   return json instanceof Blob ? { blob: true } : json === undefined ? { del: true } : { json };
 }
+instrument(core);
