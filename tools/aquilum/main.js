@@ -1595,6 +1595,9 @@ hub.apps.onOpen(async action => {
       renderLists();
       if (action.open==="folder-note") makeNote("","",action.id);
       else {
+        // Hidden frames receive the mobile breakpoint change when shown.
+        // Let the layout reset finish before revealing the requested folder.
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
         toggleFiles(true);
         const row=element("note-list").querySelector('[data-folder="'+CSS.escape(action.id)+'"]');
         row?.focus();
