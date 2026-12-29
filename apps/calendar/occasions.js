@@ -242,7 +242,17 @@
   $("occasion-permission").onclick = () => void permissions("notifications");
   $("schedule-tab").onclick = () => switchTab(false);
   $("occasions-tab").onclick = () => switchTab(true);
-  $("occasions-search").oninput = $("occasions-kind").onchange = renderList;
+  let searchTimer;
+  $("occasions-search").oninput = () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(renderList,110);
+  };
+  $("occasions-kind").onchange = renderList;
+  if (hub.resume) {
+    $("occasions-search").value = hub.resume.query;
+    $("occasions-kind").value = hub.resume.kind;
+    if (hub.resume.occasions) switchTab(true);
+  }
   button.addEventListener("click", event => {
     if ($("occasions-panel").hidden) return;
     event.stopImmediatePropagation();
@@ -276,7 +286,7 @@
   });
   hub.apps.onOpen(action => { if (["date", "event", "today"].includes(action.open)) switchTab(false); });
 
-  window.HubOccasions = Object.freeze({ actual, nextDate, normalize, onDate,
+  window.HubOccasions = Object.freeze({ actual, nextDate, normalize, onDate, busy:()=>busy,
     next: first => upcoming(first).find(item => item.date >= first),
     badges: date => onDate(date).map(row => `<button class="hub-btn hub-btn--sm hub-btn--quiet occasion-badge" type="button" data-occasion-id="${row.id}">
       <i data-icon="calendar"></i>${escape([row.title, age(row, date)].filter(Boolean).join(" · "))}</button>`).join("") });

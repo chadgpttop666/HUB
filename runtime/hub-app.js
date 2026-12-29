@@ -18,6 +18,14 @@ document.addEventListener("contextmenu", event => event.preventDefault());
   var session = boot.session;
   var visible = boot.visible !== false;
   var shortcuts = boot.shortcuts || {};
+  var checkpoint, savedScroll = boot.resume?.scroll || 0, restoreScroll = !!boot.resume;
+  if (["calendar","chronos","challenges"].includes(appId)) {
+    window.addEventListener("scroll",function () {
+      // Chromium can send a synthetic scroll to zero after display:none,
+      // before the visibility message reaches this sandbox.
+      if (visible && !restoreScroll && (window.scrollY || document.body?.offsetHeight)) savedScroll = window.scrollY;
+    },{passive:true});
+  }
 
   /* ───────── связь с хабом ───────── */
   var seq = 0, waiting = {};
@@ -66,7 +74,20 @@ document.addEventListener("contextmenu", event => event.preventDefault());
         });
       return;
     }
-    if (m.event === "app.visibility") visible = !!m.payload;
+    if (m.event === "app.suspend") {
+      if (!visible && checkpoint && !pendingOpen && !writes.size && !Object.keys(waiting).length && !document.querySelector("dialog[open]")) {
+        var state = checkpoint();
+        if (state) send("app.suspended",{token:m.payload,view:{state:state,scroll:savedScroll}});
+      }
+      return;
+    }
+    if (m.event === "app.open" || m.event === "today.action") restoreScroll = false;
+    if (m.event === "app.visibility") {
+      visible = !!m.payload;
+      if (visible && restoreScroll) requestAnimationFrame(function () {
+        if (visible && restoreScroll) { restoreScroll = false; window.scrollTo(0,savedScroll); }
+      });
+    }
     if (m.event === "app.shortcuts") shortcuts = m.payload || {};
     if (m.event === "data.patch") receivePatch(m.payload);
     else if (m.event === "theme") applyTheme(m.payload);
@@ -283,6 +304,8 @@ document.addEventListener("contextmenu", event => event.preventDefault());
   /* ───────── hub ───────── */
   var hub = {
     __ready: true,
+    resume: boot.resume?.state,
+    onSuspend: function (read) { checkpoint = read; },
     appId: appId,
     labels: Object.freeze(boot.labels || {}),
     platform: boot.platform || "pc",

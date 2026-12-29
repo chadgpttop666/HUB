@@ -47,7 +47,7 @@ function lastActivity() {
   const latest = historyIndex().latest;
   return canResume(latest) ? latest : undefined;
 }
-let selected = today(), pinned = [];
+let selected = hub.resume?.selected || today(), pinned = [];
 let weekly = false;
 let editing = null, startOnly = false, importBatch = [], busy = false, importBusy = false, loaded = false;
 let displayedTimer, precedingTime = 0;
@@ -142,24 +142,26 @@ function renderJournal() {
   $("journal-date").value = selected;
   $("selected-title").textContent = weekly ? `${dateFormat.format(startOfDay(first))} — ${dateFormat.format(startOfDay(dates.at(-1)))}`
     : selected === today() ? "Сегодня" : dateFormat.format(startOfDay(selected));
-  const content = dates.map(date => {
+  const content = [];
+  for (const date of dates) {
     const start = +startOfDay(date), end = +startOfDay(shiftDay(date, 1));
     if (!days.has(start)) {
       if (days.size >= 62) days.clear();
       days.set(start, recordsInOrder.filter(r => r.startedAt < end && (r.endedAt ?? Infinity) > start));
     }
     const items = days.get(start).filter(r => inRange(r, start, end, now) > 0 || r.endedAt === null && r.startedAt >= start && r.startedAt < end);
-    if (!items.length) return "";
-    const heading = weekly ? `<li class="hub-muted">${dateFormat.format(start)}</li>` : "";
-    return heading + items.map(r => {
+    if (!items.length) continue;
+    if (weekly) content.push({start});
+    for (const r of items) content.push({r,start,end});
+  }
+  $("journal-empty").hidden = content.length > 0;
+  $("journal-empty").textContent = weekly ? "На этой неделе пока нет записей." : "В этот день пока нет записей.";
+  window.HubRows($("log"),content,({r,start,end})=>{
+      if (!r) return `<li class="hub-muted">${dateFormat.format(start)}</li>`;
       const from = r.startedAt < start ? "00:00" : clock.format(r.startedAt);
       const until = r.endedAt === null ? (now >= end ? "24:00" : "идёт") : r.endedAt >= end ? "24:00" : clock.format(r.endedAt);
       return `<li><button class="log-row" type="button" data-record="${esc(r.id)}"><span><strong>${esc(r.name)}</strong><small>${from} — ${until}</small></span><span class="duration">${esc(duration(inRange(r, start, end, now)))}</span></button></li>`;
-    }).join("");
-  }).join("");
-  $("journal-empty").hidden = Boolean(content);
-  $("journal-empty").textContent = weekly ? "На этой неделе пока нет записей." : "В этот день пока нет записей.";
-  $("log").innerHTML = content;
+  });
 }
 $("journal-week").onclick = () => {
   weekly = !weekly;
@@ -467,6 +469,11 @@ const ready = (async () => {
   }
   pinned = readPins(hub.data.peek(pinsKey));
   loaded = true;
+  if (hub.resume?.weekly) $("journal-week").click();
+  if (hub.resume?.expanded) $("journal-more").setAttribute("aria-expanded","true");
+  hub.onSuspend?.(()=>busy || importBusy || $("import").disabled || $("activity").value || bookTarget ? null : {
+    selected, weekly, expanded: $("journal-more").getAttribute("aria-expanded")==="true"
+  });
   H.icons(document.body);
   render();
 })();

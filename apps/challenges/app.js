@@ -13,7 +13,7 @@ const attempt=id=>records.get("attempts/"+id);
 const template=id=>records.get("challenges/"+id);
 const stats=a=>summarize(a,values(a.snapshot.trackingType==="sum"?"entries":"checkins"));
 const period=d=>d.kind==="until"?"до "+d.date:d.count+(d.kind==="hours"?" ч.":" дн.");
-let history=false,busy=false,timer,opened;
+let history=!!hub.resume?.history,busy=false,timer,opened;
 function progress(s){
   return `<div class="progress"><div class="line"><b>${esc(s.label)}</b>${s.label.startsWith("Время")?"":s.percent+"%"}</div>
     <progress aria-label="Прогресс" max="100" value="${s.percent}"></progress></div>`;
@@ -264,5 +264,6 @@ try{
     render();
   });
   for(const key of await hub.data.keys(""))records.set(key,hub.data.peek(key));
+  hub.onSuspend?.(()=>busy ? null : {history});
   render();
 }catch(e){error(e)}

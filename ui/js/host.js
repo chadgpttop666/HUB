@@ -12,6 +12,7 @@ import { calendarAction, reminderAction, confirmAppAlarm, checkedFiles, pickFile
 import { listKnowledgeTrash, changeKnowledgeTrash } from "./knowledge-trash.js";
 import { knowledgeCard, migrateListNotes, publishBookFile, publishBookReview, receiveKnowledgeDelivery, undoKnowledgeDelivery } from "./knowledge-import.js";
 
+const resumable = new Set(["calendar","chronos","challenges"]);
 const SANDBOX = "allow-scripts allow-downloads allow-modals";
 const DELIVERY_DELAY = 4500;   // столько живёт «Отменить» после переноса
 
@@ -38,10 +39,14 @@ export class AppHost {
     this.knowledgeDeliveries = { sent: new Set() };
     this.retracting = new Set();
     this.active = null;
+    this.views = new Map();
+    this.visit = 0;
+    this.inactiveLimit = document.documentElement.dataset.platform === "phone" || navigator.deviceMemory <= 4 ? 1 : 2;
     window.addEventListener("message", e => this.onMessage(e));
   }
 
   setApps(list) {
+    this.views.clear();
     for (const a of list) if (a && a.id && a.manifest) this.apps.set(a.id, a);
   }
   list() { return [...this.apps.values()]; }
@@ -72,8 +77,32 @@ export class AppHost {
     return out;
   }
 
+  // Only opt-in built-ins can release their iframe. Negotiation is cancelled
+  // on any new activity. Editors with a dialog or unfinished write stay live.
+  inactiveFrames() {
+    return [...this.frames].filter(([id,f]) => resumable.has(id) && this.apps.get(id)?.source === "builtin" &&
+      id !== this.active && f.iframe.hidden).sort((a,b)=>(b[1].lastVisit || 0)-(a[1].lastVisit || 0)).slice(this.inactiveLimit);
+  }
+  canSuspend(id,f) {
+    return f.runtimeReady && f.loaded && !f.flush && !f.pendingAction && !f.pendingFiles &&
+      !f.refreshAfterLoad && !f.patches.size && !f.hydrating && !f.sent.size &&
+      !this.state.deliveries.some(d=>d.appId===id && !this.state.accepted(d));
+  }
+  trimFrames() {
+    for (const [id,f] of this.inactiveFrames()) {
+      if (!this.canSuspend(id,f)) continue;
+      const token = randomToken();
+      this.post(id,"app.suspend",token);
+      f.suspend = token;
+    }
+  }
+
   ensure(id) {
-    if (this.frames.has(id)) return this.frames.get(id);
+    if (this.frames.has(id)) {
+      const current = this.frames.get(id);
+      current.suspend = null;
+      return current;
+    }
     const app = this.apps.get(id);
     if (!app) throw new Error(`нет приложения ${id}`);
     const iframe = document.createElement("iframe");
@@ -93,6 +122,7 @@ export class AppHost {
   reload(id) {
     const f = this.frames.get(id);
     if (!f) return;
+    f.suspend = null;
     return this.load(id, f).catch(e => {
       if (this.frames.get(id) !== f) return;
       console.error(e);
@@ -114,6 +144,9 @@ export class AppHost {
   }
 
   async flushBeforeLock() {
+    clearTimeout(this.trimTimer);
+    this.views.clear();
+    for (const frame of this.frames.values()) frame.suspend = null;
     const results = await Promise.all([...this.frames].map(async ([id, frame]) => {
       // Дожидаемся и обработчиков страницы, и уже принятых оболочкой записей.
       const ok = !frame.runtimeReady || await new Promise(resolve => {
@@ -129,6 +162,8 @@ export class AppHost {
 
   /* замок: страницы приложений держат расшифрованные данные в памяти — убрать их целиком */
   reset() {
+    clearTimeout(this.trimTimer);
+    this.views.clear();
     clearTimeout(this.backgroundTimer);
     clearTimeout(this.chronosWidgetTimer);
     for (const id of this.frames.keys()) this.remove(id);
@@ -148,8 +183,13 @@ export class AppHost {
       if (previous.loaded) this.post(this.active, "app.visibility", false);
     }
     this.active = id;
+    if (changed) {
+      clearTimeout(this.trimTimer);
+      this.trimTimer = setTimeout(()=>this.trimFrames(), 1800);
+    }
     if (!id) return;
     const f = this.ensure(id);
+    f.lastVisit = ++this.visit;
     f.statisticsScreen = statisticsScreen;
     f.iframe.hidden = false;
     if (changed && f.loaded) this.post(id, "app.visibility", true);
@@ -168,6 +208,7 @@ export class AppHost {
 
   post(id, event, payload) {
     const f = this.frames.get(id);
+    if (f) f.suspend = null;
     if (f && f.iframe.contentWindow) f.iframe.contentWindow.postMessage({ __hub: 1, session: f.session, event, payload }, "*");
   }
   stopChronosTimer(id) {
@@ -260,6 +301,7 @@ export class AppHost {
   }
 
   enqueue(frame, operation) {
+    frame.suspend = null;
     const job = frame.queue.then(operation);
     frame.queue = job.catch(() => {});
     return job;
@@ -487,6 +529,15 @@ export class AppHost {
       e.source.postMessage({ __hub: 1, session: m.session, reply: m.id, result, error: error ? String(error.message || error) : undefined }, "*");
     };
     const p = m.params || {};
+    const requested = f.suspend;
+    f.suspend = null;
+    if (m.method === "app.suspended") {
+      if (!requested || p.token !== requested || !p.view || !this.canSuspend(id,f) ||
+          !this.inactiveFrames().some(([,frame])=>frame===f)) return;
+      this.views.set(id,p.view);
+      this.remove(id);
+      return;
+    }
     const current = () => {
       if (this.frames.get(id) !== f || f.session !== m.session) throw new Error("Сеанс приложения завершён");
     };

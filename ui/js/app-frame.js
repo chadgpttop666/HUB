@@ -63,7 +63,10 @@ export async function loadFrame(host, id, f) {
   f.patches = new Map();
   f.patchId = 0;
   const boot = { appId: id, session, platform: document.documentElement.dataset.platform || "pc", data: dump.json, deferred: dump.deferred, blobs: dump.blobs, theme: host.getTheme(), shortcuts: host.getShortcuts(), visible: host.active === id, statisticsScreen: f.statisticsScreen, metricWriter: app.manifest.permissions?.metrics === true };
-  if (app.source === "builtin") boot.labels = appLabels(host.state.settings, id);
+  if (app.source === "builtin") {
+    boot.labels = appLabels(host.state.settings, id);
+    boot.resume = host.views?.get(id);
+  }
   boot.streamAttachments = partial && id === "knowledge" && !!core.saveAttachment;
   const network = (app.manifest.permissions && app.manifest.permissions.network) || [];
   const csp = buildCsp(base, appBase, network, ["knowledge", "books"].includes(id) && app.source === "builtin");
@@ -77,7 +80,7 @@ export async function loadFrame(host, id, f) {
     `<script src="${escAttr(base)}_hub/hub-keys.js"></script>` +
     `<script src="${escAttr(base)}_hub/hub-app.js"></script>` +
     `<script src="${escAttr(base)}_hub/hub-ui.js"></script>` +
-    (["calendar", "chronos"].includes(id) && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/activity-colors.js"></script>` : "") +
+    (["calendar", "chronos"].includes(id) && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/activity-colors.js"></script><script src="${escAttr(base)}_hub/windowed-list.js"></script>` : "") +
     (id === "chronos" && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/chronos-time.js"></script>` : "") +
     (id === "books" && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/book-score.js"></script>` : "") +
     (["statistics", "chronos"].includes(id) && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/statistics-model.js"></script>` : "");
@@ -99,6 +102,7 @@ export async function loadFrame(host, id, f) {
   f.iframe.addEventListener("load", () => {
     if (!current()) return;
     f.loaded = true;
+    host.views?.delete(id);
     host.post(id, "app.visibility", host.active === id);
     host.post(id, "app.shortcuts", host.getShortcuts());
     if (f.pendingFiles) {

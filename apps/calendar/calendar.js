@@ -29,6 +29,7 @@ const shortDate = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short"
 const narrow = matchMedia("(max-width: 740px)");
 let selected = today(), preference = "", editId = "";
 let layer = "plan", activities = [], activityDirty = true, activityLoading = false;
+if (hub.resume) ({selected,preference,layer} = hub.resume);
 let editSnapshot, editOccurrence;
 let lastImport = null, preview = [], importing = false, permission = null, importedReminder = "";
 
@@ -90,13 +91,17 @@ function renderDay(days, date) {
   const list = visibleOn(selected, date), now = hm(date);
   let marker = selected === today() && list.some(e => validTime(e.time));
   const line = `<li class="now"><time>${now}</time><span class="now-line"></span></li>`;
-  $("day-list").innerHTML = list.map(e => {
+  const rows = [];
+  for (const e of list) {
     const t = interval(e);
     const show = marker && (!t || mins(now) < t[0]);
     if (show) marker = false;
     const past = t && (selected < today() || selected === today() && t[1] <= mins(now));
-    return (show ? line : "") + row(e, past);
-  }).join("") + (marker ? line : "");
+    if (show) rows.push(null);
+    rows.push({e,past});
+  }
+  if (marker) rows.push(null);
+  window.HubRows($("day-list"),rows,item=>item ? row(item.e,item.past) : line);
   $("day-empty").hidden = list.length > 0;
   $("day-empty").textContent = layer === "fact" || layer === "both" && selected < today() ? "Нет записей Хроноса." : "Событий нет.";
 }
@@ -147,7 +152,7 @@ function render() {
     head.insertAdjacentHTML("afterend", `<div class="occasion-badges occasion-week">${window.HubOccasions.badges(selected)}</div>`);
   }
   const undated = layer === "fact" ? [] : [undefined,null,""].flatMap(key=>[...(dates.get(key) || [])]);
-  $("undated").innerHTML = undated.map(e => row(e)).join("");
+  window.HubRows($("undated"),undated,e=>row(e));
   $("undated-box").hidden = !undated.length;
   H.icons(document.body);
   renderedMinute = Math.floor(+now / 60000);
@@ -556,6 +561,10 @@ const ready = (async () => {
     if (e?.id && typeof e.title === "string") updateEvent(e.id, e);
   }
   lastImport = await hub.data.get("device/calendar-import");
+  hub.onSuspend?.(()=>importing || activityLoading || window.HubOccasions?.busy() ? null : {
+    selected, preference, layer, occasions: !$("occasions-panel").hidden,
+    query: $("occasions-search").value, kind: $("occasions-kind").value
+  });
   render();
 })();
 hub.data.watch?.("events/", async (changes, { source }) => {
