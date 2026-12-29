@@ -4,7 +4,7 @@ import { importNote, visibleNotes } from "./knowledge-import.js";
 import { core } from "./core.js";
 import { dayDate, shiftDay } from "./my-day-data.js";
 import { chronosCategories, homeTotals } from "./statistics-data.js";
-import { range, summarize } from "../apps/challenges/model.js";
+import { range, feed, groups } from "../apps/challenges/model.js";
 
 const lists = "nine-lists";
 const names = {
@@ -803,20 +803,12 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
   }
   function challenges() {
     const db = data.challenges.json;
-    return (
-      values(db, "attempts")
-        .filter((a) => !a.finishedAt && a.endsAt > Date.now())
-        .map((a) => {
-          const [first, last] = range(a),
-            summary = summarize(a, values(db, a.snapshot.trackingType === "sum" ? "entries" : "checkins"));
-          return (
-            row("<span>" + esc(a.snapshot.title) + "</span>" + btn("mark", "Отметить", a.id)) +
-            note("День " + (1 + (Date.parse(last) - Date.parse(first)) / 86400000) + " · " + summary.label) +
-            progress(summary.percent, 100)
-          );
-        })
-        .join("") || note("Нет активных челленджей")
-    );
+    const sections = feed(values(db,"attempts"),[...values(db,"entries"),...values(db,"checkins")]);
+    return Object.entries(sections).map(([id,items]) => items.length ?
+      row(btn("challengeGroup",groups[id]+" · "+items.length,id)) +
+      items.slice(0,4).map(({a,summary:s}) => row("<span>"+esc(a.snapshot.title)+"</span>"+
+        (id==="finish"?btn("challenge","Итог",a.id):btn("mark",s.action[0]==="done"?"Отметить":s.action[1],a.id)))+
+        note(s.label+(s.info?" · "+s.info:""))+progress(s.percent,100)).join("") : "").join("") || note("Нет активных челленджей");
   }
   function mark(id) {
     const snapshot = data.challenges,
@@ -837,7 +829,7 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
         (t.target
           ? input(
               "value",
-              "Результат",
+              (sum?"Сколько добавить":"Всего за день")+" · "+t.unit,
               snapshot.json[k]?.value,
               "number",
               "required step=0.000001 min=" + (sum ? "0.000001" : "0"),
@@ -1187,6 +1179,10 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
         return start(r.text, null, r.id);
       case "recent":
         return start(id);
+      case "challengeGroup":
+        return openApp("challenges",{open:id},"app.open");
+      case "challenge":
+        return openApp("challenges",{open:"feed",id},"app.open");
       case "mark":
         return mark(id);
       case "knowledge":

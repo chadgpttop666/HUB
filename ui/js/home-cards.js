@@ -1,3 +1,4 @@
+import { feed, todayCard } from "../apps/challenges/model.js";
 import { dayDate, shiftDay } from "./my-day-data.js";
 
 const plural = (n, labels) => window.HubUI.plural(n, labels);
@@ -89,12 +90,8 @@ export function header(id, json) {
   }
   if (id === "challenges") {
     const active = rows("attempts").filter(a=>!a.finishedAt).sort((a,b)=>a.endsAt-b.endsAt || a.startedAt-b.startedAt);
-    const running = active.filter(a=>a.endsAt>Date.now()), pending = active.length-running.length;
     const plans = rows("challenges").filter(t=>!active.some(a=>a.challengeId===t.id) && (!t.launched || t.scheduledStart));
-    const first = running[0];
-    return {main:"Активных · "+running.length,note:pending ? "Подвести итог · "+pending : first ?
-      first.snapshot.title+" · "+new Date(first.endsAt).toLocaleString("ru-RU",{day:"numeric",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit",timeZone:first.timeZone}) :
-      "В планах · "+plans.length,action:{label:"К ленте",open:"feed"}};
+    return todayCard(feed(active,[...rows("entries"),...rows("checkins")]),plans.length);
   }
   if (id === "calendar") {
     const today = dayDate(), now = new Date().toTimeString().slice(0,5);

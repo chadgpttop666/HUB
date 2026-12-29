@@ -394,6 +394,8 @@ try {
       if (!json || !(await core.activitySuggestions("отдельного")).includes("Занятие из отдельного окна")) return false;
       const home = await core.historyReport(bounds,true,now);
       const report = await core.historyReport(bounds,false,now);
+      const [order,back] = await core.rankSearch("елка",[["a","Ёлка дома",["b","none"]],["b","Ёлка",[]]]);
+      if (order.join()!=="1,0" || JSON.stringify(back)!=="[[1,0]]") return false;
       const hits = await core.searchCandidates("chronos",[["отдельного","окна"]],[]);
       if (hits["records/r-"+home.facts.current]?.name !== "Занятие из отдельного окна") return false;
       if (Object.keys(await core.searchCandidates("chronos",[["__absent_190__"]],[])).length) return false;

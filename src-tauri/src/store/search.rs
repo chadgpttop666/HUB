@@ -1,11 +1,11 @@
-// Session-only prefilter for Ctrl+K. The shell still owns visibility (including
-// parent folders and conflicts), local calendar dates, links and final ranking.
+// Encrypted Ctrl+K prefilter. The shell checks parent folders, conflicts and local dates.
 use super::{search_fields, Map, Store, Value, LOCKED};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 type Rows = BTreeMap<String, Row>;
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Row {
     text: String,
     value: Value,
@@ -137,7 +137,147 @@ pub(super) struct Search(Mutex<BTreeMap<String, Shard>>);
 struct Shard {
     version: u64,
     rows: Option<Rows>,
+    head: Option<Head>,
+    invalidated: bool,
+    reader: std::sync::Arc<Mutex<()>>,
     dirty: BTreeSet<String>,
+}
+
+// The authenticated head commits a base and at most 256 later edits. Removing
+// the head before a source mutation makes an interrupted publication a miss.
+// The directory stamp also covers writes from pre-index clients.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Head {
+    stamp: u64,
+    digest: [u8; 32],
+    updates: BTreeMap<String, Option<Row>>,
+}
+struct Disk {
+    base: Option<tempfile::NamedTempFile>,
+    marker: tempfile::NamedTempFile,
+    head: Head,
+}
+const MAX_BASE: usize = 48 << 20;
+const MAX_DELTA: usize = 2 << 20;
+impl Store {
+    fn search_path(&self, ns: &str, part: &str) -> std::path::PathBuf {
+        self.root.join(format!(".search-v1-{ns}.{part}"))
+    }
+    fn search_stamp(&self, ns: &str) -> Option<u64> {
+        self.key_base(ns, prefix(ns)?)
+            .ok()?
+            .metadata()
+            .ok()?
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_nanos()
+            .try_into()
+            .ok()
+    }
+    pub(super) fn invalidate_search(&self, ns: &str, key: &str) {
+        if prefix(ns).is_none()
+            || key.split_once('/').map(|x| x.0) != prefix(ns)
+            || !super::search_key(ns, key)
+        {
+            return;
+        }
+        let mut shards = self.search.0.lock().unwrap_or_else(|e| e.into_inner());
+        let shard = shards.entry(ns.into()).or_default();
+        if !shard.invalidated {
+            shard.invalidated = super::remove_if_exists(&self.search_path(ns, "head")).is_ok();
+        }
+    }
+    fn load_search(&self, ns: &str) -> Option<(Rows, Head)> {
+        use super::{Digest, Sha256};
+        let key = self.data_key().ok()?;
+        let read = |part: &str, limit: usize| {
+            let path = self.search_path(ns, part);
+            let meta = path.symlink_metadata().ok()?;
+            if !meta.is_file() || meta.len() > limit as u64 {
+                return None;
+            }
+            std::fs::read(path).ok()
+        };
+        let open = |part: &str, buf: &[u8]| {
+            crate::crypto::open_record(&key, format!("hub/search/v1/{ns}/{part}").as_bytes(), buf)
+                .ok()
+        };
+        let head: Head = serde_json::from_slice(&open("head", &read("head", MAX_DELTA)?)?).ok()?;
+        if self.search_stamp(ns)? != head.stamp || head.updates.len() > 256 {
+            return None;
+        }
+        let bytes = read("base", MAX_BASE)?;
+        if <[u8; 32]>::from(Sha256::digest(&bytes)) != head.digest {
+            return None;
+        }
+        let mut rows: Rows = serde_json::from_slice(&open("base", &bytes)?).ok()?;
+        for (name, row) in &head.updates {
+            if let Some(row) = row {
+                rows.insert(name.clone(), row.clone());
+            } else {
+                rows.remove(name);
+            }
+        }
+        Some((rows, head))
+    }
+    fn stage_search(
+        &self,
+        ns: &str,
+        rows: &Rows,
+        old: Option<Head>,
+        dirty: &BTreeSet<String>,
+    ) -> Option<Disk> {
+        use super::{Digest, Sha256};
+        use std::io::Write;
+        let key = self.data_key().ok()?;
+        let stamp = self.search_stamp(ns)?;
+        let stage = |part: &str, plain: Vec<u8>, limit: usize| {
+            if plain.len() > limit {
+                return None;
+            }
+            let bytes = crate::crypto::seal_record(
+                &key,
+                format!("hub/search/v1/{ns}/{part}").as_bytes(),
+                &plain,
+            );
+            if bytes.len() > limit {
+                return None;
+            }
+            let mut tmp = tempfile::NamedTempFile::new_in(&self.root).ok()?;
+            tmp.write_all(&bytes).ok()?;
+            Some((tmp, Sha256::digest(&bytes).into()))
+        };
+        if let Some(mut head) = old {
+            head.stamp = stamp;
+            for k in dirty {
+                head.updates.insert(k.clone(), rows.get(k).cloned());
+            }
+            if head.updates.len() <= 256 {
+                if let Some((marker, _)) = stage("head", serde_json::to_vec(&head).ok()?, MAX_DELTA)
+                {
+                    return Some(Disk {
+                        base: None,
+                        marker,
+                        head,
+                    });
+                }
+            }
+        }
+        let (file, digest) = stage("base", serde_json::to_vec(rows).ok()?, MAX_BASE)?;
+        let head = Head {
+            stamp,
+            digest,
+            updates: BTreeMap::new(),
+        };
+        let (marker, _) = stage("head", serde_json::to_vec(&head).ok()?, MAX_DELTA)?;
+        Some(Disk {
+            base: Some(file),
+            marker,
+            head,
+        })
+    }
 }
 
 impl Search {
@@ -190,7 +330,22 @@ impl Store {
         let linked: BTreeSet<_> = linked.into_iter().collect();
         // Take ownership under the publication lock, scan outside it. A write
         // during the scan invalidates this generation even for a brand new key.
-        let (version, known, dirty) = {
+        let active = self.key.read().unwrap_or_else(|e| e.into_inner());
+        if active.is_none() || self.session() != session {
+            return Err(LOCKED.into());
+        }
+        let reader = self
+            .search
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(ns.into())
+            .or_default()
+            .reader
+            .clone();
+        drop(active);
+        let _read = reader.lock().unwrap_or_else(|e| e.into_inner());
+        let (version, known, dirty, mut head, invalidated) = {
             let _guard = self.readable_files()?;
             if self.session() != session || !self.is_open() {
                 return Err(LOCKED.into());
@@ -201,10 +356,12 @@ impl Store {
                 shard.version,
                 shard.rows.take(),
                 std::mem::take(&mut shard.dirty),
+                shard.head.take(),
+                shard.invalidated,
             )
         };
         let rows: Rows = if let Some(mut rows) = known {
-            for key in dirty {
+            for key in dirty.iter().cloned() {
                 if let Some(mut value) = self.get_json(ns, &key)? {
                     search_fields(ns, &key, &mut value);
                     let row = if ns == "repetition" {
@@ -219,7 +376,13 @@ impl Store {
             }
             rows
         } else {
-            index_rows(ns, self.search_dump(ns, prefix)?.json)
+            if let Some((rows, h)) = (!invalidated).then(|| self.load_search(ns)).flatten() {
+                head = Some(h);
+                rows
+            } else {
+                head = None;
+                index_rows(ns, self.search_dump(ns, prefix)?.json)
+            }
         };
         let mut result = Map::new();
         let mut legacy = Vec::new();
@@ -262,6 +425,12 @@ impl Store {
         if !legacy.is_empty() {
             result.insert(LEGACY.to_owned(), Value::Array(legacy));
         }
+        let keep = bytes <= 16 * 1024 * 1024 && rows.len() <= 100_000;
+        let disk = if keep && (head.is_none() || !dirty.is_empty()) {
+            self.stage_search(ns, &rows, head.take(), &dirty)
+        } else {
+            None
+        };
         let _guard = self.readable_files()?;
         if self.session() != session || !self.is_open() {
             return Err(LOCKED.into());
@@ -272,19 +441,132 @@ impl Store {
             return Err("Данные поиска изменились".into());
         }
         // Do not retain oversized collections after the query.
-        if bytes <= 16 * 1024 * 1024 && rows.len() <= 100_000 {
+        if keep {
+            if let Some(disk) = disk {
+                if disk
+                    .base
+                    .is_none_or(|file| file.persist(self.search_path(ns, "base")).is_ok())
+                    && disk.marker.persist(self.search_path(ns, "head")).is_ok()
+                {
+                    head = Some(disk.head);
+                    shard.invalidated = false;
+                }
+            }
+            shard.head = head;
             shard.rows = Some(rows);
         }
         Ok(result)
     }
 }
 
+// The caller has already checked ancestor visibility and conflict versions.
+// Return only indices into that exact snapshot, never titles or hidden IDs.
+pub(crate) type SearchNodes = Vec<(String, String, Vec<String>)>;
+pub(crate) type Ranking = (Vec<usize>, Vec<(usize, usize)>);
+impl Store {
+    pub fn rank_search(
+        &self,
+        session: u64,
+        query: String,
+        nodes: SearchNodes,
+    ) -> Result<Ranking, String> {
+        let current = || self.is_open() && self.session() == session;
+        if !current() {
+            return Err(LOCKED.into());
+        }
+        let ids: BTreeMap<_, _> = nodes
+            .iter()
+            .enumerate()
+            .map(|(i, (key, _, _))| (key, i))
+            .collect();
+        let mut order = [Vec::new(), Vec::new(), Vec::new()];
+        let mut reverse = Vec::new();
+        for (i, (_, title, links)) in nodes.iter().enumerate() {
+            let name = title.to_lowercase().replace('ё', "е");
+            let bucket = if name == query {
+                0
+            } else if name.starts_with(&query) {
+                1
+            } else {
+                2
+            };
+            order[bucket].push(i);
+            for target in links {
+                if let Some(&j) = ids.get(target) {
+                    reverse.push((j, i));
+                }
+            }
+        }
+        if !current() {
+            return Err(LOCKED.into());
+        }
+        Ok((order.into_iter().flatten().collect(), reverse))
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::crypto::DataKey;
     use serde_json::json;
 
+    #[test]
+    fn ranking_is_stable_and_links_stay_in_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Store::new(dir.path().into());
+        db.set_key(Some(DataKey::random()));
+        let nodes = vec![
+            (
+                "a".into(),
+                "В лесу ёлка".into(),
+                vec!["b".into(), "hidden".into()],
+            ),
+            ("b".into(), "Ёлка дома".into(), vec![]),
+            ("c".into(), "ёлка".into(), vec![]),
+            ("d".into(), "ёлка зимой".into(), vec![]),
+        ];
+        assert_eq!(
+            db.rank_search(db.session(), "елка".into(), nodes).unwrap(),
+            (vec![2, 1, 3, 0], vec![(1, 0)])
+        );
+    }
+    #[test]
+    fn encrypted_restart_delta_and_corrupt_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Store::new(dir.path().into());
+        let key = DataKey::random();
+        db.set_key(Some(key.clone()));
+        let search = |s: &str| {
+            db.search_candidates(db.session(), "knowledge", vec![vec![s.into()]], vec![])
+                .unwrap()
+        };
+        db.set_json_quiet("knowledge", "notes/a", &json!({"body":"secret_needle"}))
+            .unwrap();
+        assert_eq!(search("secret").len(), 1);
+        let path = db.search_path("knowledge", "base");
+        let base = std::fs::read(&path).unwrap();
+        assert!(!String::from_utf8_lossy(&base).contains("secret_needle"));
+        db.set_json_quiet("knowledge", "notes/a", &json!({"body":"edited"}))
+            .unwrap();
+        assert!(db.load_search("knowledge").is_none());
+        assert_eq!(search("edited").len(), 1);
+        assert_eq!(std::fs::read(&path).unwrap(), base);
+        db.set_key(None);
+        db.set_key(Some(key.clone()));
+        assert_eq!(
+            db.load_search("knowledge").unwrap().0["notes/a"]
+                .text
+                .trim(),
+            "без названия edited"
+        );
+        assert!(search("secret").is_empty());
+        assert_eq!(search("edited").len(), 1);
+        std::fs::write(&path, b"broken").unwrap();
+        db.set_key(Some(key.clone()));
+        assert_eq!(search("edited").len(), 1);
+        db.remove_quiet("knowledge", "notes/a").unwrap();
+        db.set_key(Some(key));
+        assert!(search("edited").is_empty());
+    }
     #[test]
     fn search_sessions_and_edits() {
         let dir = tempfile::tempdir().unwrap();

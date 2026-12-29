@@ -6,9 +6,7 @@ export function day(time, zone) {
   if (!dates.has(zone)) dates.set(zone,new Intl.DateTimeFormat("sv-SE",{timeZone:zone,year:"numeric",month:"2-digit",day:"2-digit"}));
   return dates.get(zone).format(time);
 }
-export function start(template, now=Date.now()) {
-  const {duration} = template;
-  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+export function deadline(duration, now=Date.now()) {
   const end = new Date(now);
   if (duration.kind==="hours") end.setTime(now+duration.count*3600000);
   else {
@@ -17,6 +15,11 @@ export function start(template, now=Date.now()) {
     end.setHours(0,0,0,0);
   }
   if (!(end>now)) throw Error("Выберите новую дату окончания в шаблоне");
+  return +end;
+}
+export function start(template, now=Date.now()) {
+  const end=deadline(template.duration,now);
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   return {id:crypto.randomUUID(), challengeId:template.id, snapshot:structuredClone(template), startedAt:now,
     endsAt:+end, timeZone, status:"active", updatedAt:now, schemaVersion:1};
 }
@@ -28,7 +31,7 @@ export function summarize(a,events,now=Date.now()) {
   const [first,last] = range(a,now);
   const count = 1+Math.round((Date.parse(day(a.endsAt-1,a.timeZone))-Date.parse(first))/dayMs);
   const log = events.filter(e=>e.attemptId===a.id && e.date>=first && e.date<=last);
-  const success = e => e.status!=="miss" && (!target || (type==="limit"?e.value<=target:e.value>=target));
+  const success = e => e.status!=="miss" && (!target || (Number.isFinite(e.value) && (type==="limit"?e.value<=target:e.value>=target)));
   const bad = type!=="sum" && log.some(e=>!success(e));
   let total=count, value=log.filter(success).length, suffix="дн.";
   const continuous=type==="continuous", sum=type==="sum";
@@ -43,9 +46,50 @@ export function summarize(a,events,now=Date.now()) {
   const reached=value>=total;
   const percent=Math.max(0,Math.min(100,Math.floor(value*100/total)));
   const remaining=Math.ceil((a.endsAt-now)/60000);
-  const left=remaining<60?remaining+" мин.":remaining<1440?Math.ceil(remaining/60)+" ч.":Math.ceil(remaining/1440)+" дн.";
-  const label=continuous?"Время · "+percent+"%"+(bad?" · нарушение":""):value.toLocaleString("ru-RU",{maximumFractionDigits:6})+" из "+total+" "+suffix;
-  const status=a.finishedAt ? a.status
-    :now>=a.endsAt?"pending":"active";
-  return {percent,label,log,status,bad,reached,success,left,canPass:continuous?now>=a.endsAt&&!bad:reached};
+  const left=remaining<60?remaining+" мин.":remaining<1440||a.snapshot.duration?.kind==="hours"?Math.ceil(remaining/60)+" ч.":Math.ceil(remaining/1440)+" дн.";
+  const label=continuous?"Прошло "+format(Math.floor(value/3600000))+" из "+format(Math.ceil(total/3600000))+" ч":
+    (sum?"Набрано ":"Выполнено ")+format(value)+" из "+format(total)+" "+suffix;
+  const status=a.finishedAt ? a.status : now>=a.endsAt?"pending":"active";
+  const canPass=continuous?now>=a.endsAt&&!bad:reached&&!bad;
+  const daily=!sum&&!continuous;
+  const today=daily&&log.find(e=>e.date===last);
+  const group=a.finishedAt?"history":status==="pending"||canPass?"finish":daily&&!today?"today":"running";
+  const remainingValue=sum?total-value:target-today?.value;
+  let info=continuous?"Ежедневные отметки не нужны":sum?"":!today?"Сегодня без отметки":
+    today.status==="miss"?"Сегодня пропуск":target?"Сегодня "+format(today.value)+" из "+format(target)+" "+unit:"Сегодня выполнено";
+  if(sum||daily&&target&&today?.status==="done"){
+    const message=remainingValue>0?"Осталось "+format(remainingValue)+" "+unit:
+      type==="limit"&&remainingValue<0?"Лимит превышен на "+format(-remainingValue)+" "+unit:
+      type==="limit"?"Лимит исчерпан":"Цель достигнута";
+    info=[info,message].filter(Boolean).join(" · ");
+  }
+  if(status!=="active"&&!sum) info=bad?"Условие нарушено":continuous&&!a.finishedAt?"Нужно подтвердить итог":"";
+  const action=group==="history"?null:group==="finish"?["view",canPass&&sum?"Завершить":"Подвести итог"]:
+    continuous?["mark","Было нарушение"]:sum?["mark",/^(ч|час|мин)/i.test(unit)?"Добавить время":"Добавить результат"]:
+    today?["mark","Изменить за сегодня"]:target?["mark","Отметить"]:["done","Сделано"];
+  return {percent,label,log,status,bad,reached,success,left,canPass,group,info,action,daily,first,last,value};
+}
+export const format=n=>Number(n).toLocaleString("ru-RU",{maximumFractionDigits:6});
+export const groups={finish:"Подвести итог",today:"На сегодня",running:"В процессе"};
+export function feed(attempts,events,now=Date.now()){
+  const byId=new Map();
+  for(const e of events){
+    if(!byId.has(e.attemptId))byId.set(e.attemptId,[]);
+    byId.get(e.attemptId).push(e);
+  }
+  const sections={finish:[],today:[],running:[]};
+  for(const a of attempts.filter(a=>!a.finishedAt).sort((a,b)=>a.endsAt-b.endsAt||a.startedAt-b.startedAt)){
+    const summary=summarize(a,byId.get(a.id)||[],now);
+    sections[summary.group].push({a,summary});
+  }
+  return sections;
+}
+export function todayCard({finish,today,running},plans){
+  const first=running[0];
+  return {main:"Отметить сегодня — "+today.length+" · Подвести итог — "+finish.length,
+    note:first?first.a.snapshot.title+" · "+first.summary.label:"В планах · "+plans,
+    action:{label:finish.length?"Подвести итог":today.length?"На сегодня":"К ленте",open:finish.length?"finish":today.length?"today":"feed"}};
+}
+export function dateAt(first,offset){
+  return new Date(Date.parse(first)+offset*dayMs).toISOString().slice(0,10);
 }

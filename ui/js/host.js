@@ -12,7 +12,7 @@ import { calendarAction, reminderAction, confirmAppAlarm, checkedFiles, pickFile
 import { listKnowledgeTrash, changeKnowledgeTrash } from "./knowledge-trash.js";
 import { knowledgeCard, migrateListNotes, publishBookFile, publishBookReview, receiveKnowledgeDelivery, undoKnowledgeDelivery } from "./knowledge-import.js";
 
-const resumable = new Set(["calendar","chronos","challenges"]);
+const resumable = new Set(["calendar","chronos","challenges","knowledge"]);
 const SANDBOX = "allow-scripts allow-downloads allow-modals";
 const DELIVERY_DELAY = 4500;   // столько живёт «Отменить» после переноса
 
@@ -40,6 +40,7 @@ export class AppHost {
     this.retracting = new Set();
     this.active = null;
     this.views = new Map();
+    this.syncPatches = new Map();
     this.visit = 0;
     this.inactiveLimit = document.documentElement.dataset.platform === "phone" || navigator.deviceMemory <= 4 ? 1 : 2;
     window.addEventListener("message", e => this.onMessage(e));
@@ -139,6 +140,7 @@ export class AppHost {
     if (f?.ticket) void core.appDocumentClose(f.ticket).catch(() => {});
     if (f) f.iframe.remove();
     this.frames.delete(id);
+    this.syncPatches.delete(id);
     clearTimeout(f?.deliveryTimer);
     if (this.active === id) this.active = null;
   }
@@ -165,6 +167,9 @@ export class AppHost {
     clearTimeout(this.trimTimer);
     this.views.clear();
     clearTimeout(this.backgroundTimer);
+    clearTimeout(this.syncTimer);
+    this.syncTimer=null;
+    this.syncPatches.clear();
     clearTimeout(this.chronosWidgetTimer);
     for (const id of this.frames.keys()) this.remove(id);
     clearTimeout(this.knowledgeDeliveries.deliveryTimer);
@@ -192,6 +197,7 @@ export class AppHost {
     f.lastVisit = ++this.visit;
     f.statisticsScreen = statisticsScreen;
     f.iframe.hidden = false;
+    this.applySyncPatch(id);
     if (changed && f.loaded) this.post(id, "app.visibility", true);
     if (action) {
       if (f.loaded) this.post(id, event, action);
@@ -307,13 +313,54 @@ export class AppHost {
     return job;
   }
 
+  // A full refresh dominates narrower changes. Only sync notifications
+  // are deferred. Calls from local saves still observe the frame queue.
+  syncChanged(id, keys) {
+    if (!this.frames.has(id)) return;
+    if (!keys?.length) this.syncPatches.set(id,null);
+    else if (this.syncPatches.get(id)!==null) {
+      const set=this.syncPatches.get(id)||new Set();
+      for (const key of keys) set.add(key);
+      this.syncPatches.set(id,set);
+    }
+    if (this.active===id) void this.applySyncPatch(id);
+    else this.scheduleSyncPatch();
+  }
+  scheduleSyncPatch() {
+    if (this.syncTimer || this.syncReading || !this.syncPatches.size) return;
+    this.syncTimer=setTimeout(async ()=>{
+      this.syncTimer=null;
+      const next=this.syncPatches.keys().next().value;
+      if (!next) return;
+      this.syncReading=true;
+      try { await this.applySyncPatch(next); }
+      finally { this.syncReading=false; this.scheduleSyncPatch(); }
+    },80);
+  }
+  applySyncPatch(id) {
+    if (!this.syncPatches.has(id)) return;
+    const keys=this.syncPatches.get(id);
+    this.syncPatches.delete(id);
+    return this.refreshData(id,keys && [...keys]);
+  }
+
   refreshData(id, keys) {
     const frame = this.frames.get(id);
     if (!frame) return;
     if (!frame.loaded) { frame.refreshAfterLoad = true; return; }
     if (!frame.watching) return this.reload(id);
     const session = frame.session;
+    const pending=frame.nextRefresh;
+    if (pending && pending.session===session && frame.queue===pending.tail) {
+      if (!keys?.length) pending.keys=null;
+      else if (pending.keys) for (const key of keys) pending.keys.add(key);
+      return pending.done;
+    }
+    const batchRequest={session,keys:keys?.length?new Set(keys):null};
+    frame.nextRefresh=batchRequest;
     const job = this.enqueue(frame, async () => {
+      if (frame.nextRefresh===batchRequest) frame.nextRefresh=null;
+      keys=batchRequest.keys && [...batchRequest.keys];
       if (this.frames.get(id) !== frame || frame.session !== session) return;
       const batches = [];
       if (Array.isArray(keys) && keys.length && core.dumpKeys) {
@@ -333,9 +380,11 @@ export class AppHost {
         this.post(id, "data.patch", { token, patch });
       }
     });
-    return job.catch(error => {
+    batchRequest.tail=frame.queue;
+    batchRequest.done=job.catch(error => {
       if (this.frames.get(id) === frame) this.toast(`Не удалось обновить «${this.name(id)}» — ${error.message || error}`, { tone: "warning" });
     });
+    return batchRequest.done;
   }
 
   /* доставки в приложения */

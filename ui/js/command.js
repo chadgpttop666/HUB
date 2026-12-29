@@ -10,7 +10,8 @@
      openApp(id), openItem(id), capture(text)
      iconHTML(icon)
    } */
-import {collect,find,dateOf,labels,openLinks,visit,candidateQueries,filtered} from "./discovery.js";
+import {measure} from "./performance.js";
+import {ranked,collect,find,dateOf,labels,openLinks,visit,candidateQueries,filtered} from "./discovery.js";
 const H = window.HubUI;
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const LIMIT = 8;
@@ -52,12 +53,18 @@ function matches(all,q,source) {
   const key = source + "/" + q;
   if (cache.has(key)) return cache.get(key);
   const groups = new Map();
+  const ordered=ranked.get(all)===q;
   for (const hit of find(all,q,source)) {
+    if(ordered){
+      if(!groups.has(hit.ns))groups.set(hit.ns,[]);
+      groups.get(hit.ns).push(hit);
+      continue;
+    }
     if (!groups.has(hit.ns)) groups.set(hit.ns,[[],[],[]]);
     const title = norm(hit.title);
     groups.get(hit.ns)[title===q ? 0 : title.startsWith(q) ? 1 : 2].push(hit);
   }
-  for (const [ns,buckets] of groups) groups.set(ns,buckets[0].concat(buckets[1],buckets[2]));
+  if(!ordered) for (const [ns,buckets] of groups) groups.set(ns,buckets[0].concat(buckets[1],buckets[2]));
   if (cache.size>=4) cache.delete(cache.keys().next().value);
   cache.set(key,groups);
   recentResults.set(all,cache);
@@ -148,6 +155,12 @@ export function openCommand(ctx) {
     } finally { input.readOnly = false; }
   }
 
+  let started=performance.now(), first=false, complete=false;
+  function timing(){
+    if(!input.value.trim())return;
+    if(!first&&rows.some(r=>r.key)){measure("searchFirst",started);first=true;}
+    if(all&&!complete){measure("searchComplete",started);complete=true;}
+  }
   function render(jumpTo, keepSelection = false) {
     const selected = keepSelection && rows[active]?.key;
     const focusLinks = selected && list.contains(document.activeElement) && document.activeElement.matches("[data-links]");
@@ -171,6 +184,7 @@ export function openCommand(ctx) {
           ${alt ? `<button class="hub-btn hub-btn--primary" type="button" data-cmd="alt">Искать «${esc(alt)}» ${kbd(["Enter"])}</button>` : ""}
           <button class="hub-btn ${alt ? "hub-btn--quiet" : "hub-btn--primary"}" type="button" data-cmd="inbox">В корзину как мысль ${kbd(["Ctrl", "Enter"])}</button></div></div>`;
       H.icons(list);
+      timing();
       return;
     }
     let html = "";
@@ -216,6 +230,7 @@ export function openCommand(ctx) {
     active = restored < 0 ? Math.min(active, rows.length - 1) : restored;
     if (focusLinks && restored >= 0) list.querySelector(`[data-row="${active}"] [data-links]`)?.focus({preventScroll:true});
     highlight();
+    timing();
   }
   function highlight() {
     list.querySelectorAll("[data-row]").forEach(el => {
@@ -254,7 +269,7 @@ export function openCommand(ctx) {
           }, 45);
         }
       };
-      const data = await collect(ctx.enabled, current, ctx.items(), queries, source, progress);
+      const data = await collect(ctx.enabled, current, ctx.items(), queries, source, progress, query);
       if (current()) {
         if (filtered(data) && query !== input.value) dirty = true;
         else { all = data; loadedScope = source; render(undefined, true); }
@@ -283,6 +298,7 @@ export function openCommand(ctx) {
   }
   window.addEventListener("hub-search-refresh",invalidate);
   input.addEventListener("input", () => {
+    started=performance.now();first=complete=false;
     preview = null;
     pages.clear();
     active = 0;

@@ -28,6 +28,7 @@
     "allow-data-dump-keys",
     "allow-knowledge-note-metadata",
     "allow-search-candidates",
+    "allow-rank-search",
     "allow-activity-suggestions",
     "allow-dashboard",
     "allow-history-report",

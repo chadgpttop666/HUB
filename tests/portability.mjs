@@ -38,6 +38,18 @@ assert.equal(summarize(daily,[{...check,value:0}],daily.endsAt).percent,50);
 daily.snapshot.trackingType="sum";
 assert.equal(summarize(daily,[{...check,value:6.5},{...check,value:3.5}],stamp).canPass,true);
 
+const evening=new Date(2026,11,28,18).getTime();
+const trial=(kind,count)=>start({id,duration:{kind,count},trackingType:"continuous"},evening);
+assert.equal(trial("days",3).endsAt,new Date(2026,11,31).getTime());
+assert.equal(trial("hours",72).endsAt,new Date(2026,11,31,18).getTime());
+assert.equal(summarize(daily,[{...check,value:6.5},{...check,value:3.5}],stamp).group,"finish");
+daily.snapshot.trackingType="limit";
+assert.equal(summarize(daily,[],stamp).group,"today");
+assert.equal(summarize(daily,[{...check,value:0}],stamp).group,"running");
+assert.equal(summarize(daily,[{...check,value:null}],stamp).percent,0);
+assert.equal(summarize(daily,[{...check,status:"miss"}],stamp).bad,true);
+assert.match(summarize(daily,[check],stamp).info,/превышен на 2/);
+
 const db=new Map();
 globalThis.window={hub:{data:{
   keys:async p=>[...db.keys()].filter(k=>k.startsWith(p)),peek:k=>db.get(k),get:async k=>db.get(k)

@@ -17,6 +17,7 @@ mod batch;
 mod dashboard;
 mod history;
 mod search;
+pub(crate) use search::{SearchNodes, Ranking};
 mod summary;
 pub(crate) use summary::Chart;
 
@@ -629,6 +630,7 @@ impl Store {
         let _g = self.readable_files()?;
         self.file_epoch.fetch_add(1, Ordering::Release);
         self.invalidate_disk_history(ns, key);
+        self.invalidate_search(ns, key);
         self.dashboard.mark(ns, key);
         self.history.mark(ns, key);
         self.search.mark(ns, key);
@@ -654,6 +656,7 @@ impl Store {
         let _g = self.readable_files()?;
         self.file_epoch.fetch_add(1, Ordering::Release);
         self.invalidate_disk_history(ns, key);
+        self.invalidate_search(ns, key);
         self.dashboard.mark(ns, key);
         self.history.mark(ns, key);
         self.search.mark(ns, key);
@@ -727,6 +730,7 @@ impl Store {
         let _g = self.readable_files()?;
         self.file_epoch.fetch_add(1, Ordering::Release);
         self.invalidate_disk_history(ns, key);
+        self.invalidate_search(ns, key);
         self.dashboard.mark(ns, key);
         self.history.mark(ns, key);
         self.search.mark(ns, key);
@@ -907,20 +911,50 @@ impl Store {
     }
 
     pub fn dump_keys(&self, ns: &str, keys: &[String]) -> Result<Dump, String> {
-        let _mutation = self.mutation_guard();
-        self.data_key()?;
-        let mut out = Dump::default();
-        let revisions = self.revisions.lock().unwrap_or_else(|e| e.into_inner());
-        for key in keys {
-            if let Some(value) = self.get_json(ns, key)? {
-                out.json.insert(key.clone(), value);
-            } else if let Some(stat) = self.stat(ns, key)?.filter(|s| s.kind == "blob") {
-                out.blobs.insert(key.clone(), serde_json::json!({ "type": stat.mime.unwrap_or_default(), "size": stat.size }));
+        // Sync patches can include hundreds of notes. Decrypt outside the
+        // write queue, then pair them with clocks only at a stable generation.
+        let session = self.session();
+        let stamp = || (self.file_epoch.load(Ordering::Acquire), self.batch_epoch.load(Ordering::Acquire));
+        let (data_key, before) = {
+            let _files = self.readable_files()?;
+            (self.data_key()?, stamp())
+        };
+        let scan = || {
+            let mut out = Dump::default();
+            for key in keys {
+                if self.session() != session { return Err(LOCKED.to_owned()); }
+                let base = self.key_base(ns, key)?;
+                let path = with_ext(&base, ".json");
+                match fs::read(&path) {
+                    Ok(bytes) => {
+                        let plain = crypto::open_record(&data_key, &record_context(ns, key, "json"), &bytes)?;
+                        let value = serde_json::from_slice(&plain).map_err(|e| format!("{}: {e}", path.display()))?;
+                        out.json.insert(key.clone(), value);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        if let Some(meta) = blob_meta(&base, ns, key, &data_key)? {
+                            out.blobs.insert(key.clone(), serde_json::json!({"type":meta.mime,"size":meta.size}));
+                        }
+                    }
+                    Err(e) => return Err(format!("{}: {e}", path.display())),
+                }
             }
-            if let Some(revision) = revisions.namespaces.get(ns).and_then(|map| map.get(key)) {
-                out.basis.insert(key.clone(), revision.clock());
+            Ok(out)
+        };
+        let optimistic = scan();
+        let _mutation = self.mutation_guard();
+        let _files = self.readable_files()?;
+        if self.session() != session { return Err(LOCKED.into()); }
+        let mut out = if stamp() == before { optimistic? } else { scan()? };
+        let revisions = self.revisions.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(map) = revisions.namespaces.get(ns) {
+            for key in keys {
+                if let Some(revision) = map.get(key) {
+                    out.basis.insert(key.clone(), revision.clock());
+                }
             }
         }
+        if self.session() != session { return Err(LOCKED.into()); }
         Ok(out)
     }
 

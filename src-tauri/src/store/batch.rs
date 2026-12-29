@@ -142,7 +142,7 @@ impl Store {
             let bytes = fs::read(&marker).map_err(|e| e.to_string())?;
             let plain = crypto::open_record(&self.data_key()?, CONTEXT, &bytes)?;
             let manifest: Manifest = serde_json::from_slice(&plain).map_err(|_| INVALID)?;
-            for file in &manifest.files { self.invalidate_disk_history(&manifest.ns, &file.key); }
+            for file in &manifest.files { self.invalidate_disk_history(&manifest.ns, &file.key); self.invalidate_search(&manifest.ns, &file.key); }
             manifest.rollback(self, &dir)?;
             self.history.clear();
             self.batch_epoch.fetch_add(1, Ordering::Release);
@@ -263,7 +263,7 @@ impl Store {
         let result = if active.is_none() || self.session() != session {
             Err(LOCKED.to_owned())
         } else {
-            for (name, _, _) in &prepared { self.invalidate_disk_history(&ns, name); }
+            for (name, _, _) in &prepared { self.invalidate_disk_history(&ns, name); self.invalidate_search(&ns, name); }
             manifest.publish(self, &dir)
         };
         self.batch_epoch.fetch_add(1, Ordering::Release);

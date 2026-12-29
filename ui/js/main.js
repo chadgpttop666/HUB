@@ -1916,7 +1916,7 @@ function receiveDataChanged({ namespaces = [], keys = {} } = {}) {
     if (!host.frames.has(ns)) continue;
     const shown = view.name === "app" && host.active === ns;
     const watching = host.frames.get(ns).watching;
-    void host.refreshData(ns, keys[ns]);
+    host.syncChanged(ns, keys[ns]);
     if (shown && !watching) toast(`Пришли изменения с другого устройства — «${host.name(ns)}» обновлено`, { icon: "refresh-cw" });
   }
 }

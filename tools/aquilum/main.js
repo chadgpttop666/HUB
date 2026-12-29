@@ -1,6 +1,6 @@
 import { h, render } from "preact";
 import { readVersions, checkpoint } from "./note-history.js";
-import { noteIdFromPath, setGraphNotes, wikiTargets } from "./graph-gateway.js";
+import { nodeData, noteIdFromPath, setGraphNotes, wikiTargets } from "./graph-gateway.js";
 import { Compartment, EditorState, Prec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { syntaxHighlighting } from "@codemirror/language";
@@ -20,16 +20,16 @@ import { noteStarterTemplate } from "../src/modules/templates/starter";
 import { applyPlaceholders } from "../src/modules/templates/placeholders";
 import { attachmentByTarget, attachmentTarget, attachmentUrl, deleteAttachment, downloadAttachment, forgetAttachmentUrls, isBook, isImage, listAttachments, readAttachment, saveAttachment } from "./attachments.js";
 import { showImagePreview } from "./image-controls.js";
-import { openReader, closeReader } from "./reader.js";
-import { openPdf } from "./pdf-reader.js";
+let reader;
+
 import { excelBlocks, insertExcelBlock, openExcel } from "./excel-view.js";
-import { archive, safeName, unpack, prepare } from "./portable.js";
+
 import { toMarkdown, edited, time } from "./metadata.js";
 import { question, decide, properties, treePreferences } from "./properties.js";
 import { refreshProjects, selectProjectFolder, createFolder, planFolders, folderChoices, folderIsHidden, folderPath, folderTrail, initializeFolders, newNoteFolder, openMoveDialog, renderTree, reorderTreeNote, resetFolderSelection, revealFolder } from "./folders.js";
 import { currentVault, initializeVaults, refreshVaults, selectVault, showVaultDialog, vaultAvailable, vaultChoices, vaultName, vaultOf } from "./vaults.js";
 import { closeContextMenu, contextRow, openContextMenu } from "./context-menu.js";
-import { configureDataview, notePath } from "./dataview-gateway.js";
+import { graphData, configureDataview, notePath } from "./dataview-gateway.js";
 import { dataviewTheme } from "../src/components/Editor/extensions/dataview";
 import { findDataviewBlocks } from "../src/components/Editor/extensions/dataview/constructs";
 import { evaluateDataviewQuery } from "../src/components/Editor/extensions/dataview/run";
@@ -45,6 +45,13 @@ const notes = new Map();
 const trash = new Map();
 const drafts = new Map();
 const editorStates = new Map();
+// Hidden iframes report zero dimensions. Capture nested scroll offsets while
+// they still have layout, before the host asks for a suspension checkpoint.
+const offsets=new WeakMap();
+document.addEventListener("scroll",({target})=>{
+  if(hub.visible&&target.clientHeight&&target.clientWidth)
+    offsets.set(target,{top:target.scrollTop,left:target.scrollLeft});
+},true);
 const saves = new Map();
 const saveDelay = 350;
 const prefix = "notes/";
@@ -413,24 +420,23 @@ function noteTargets(note) {
   return cache.targets;
 }
 
-function renderBacklinks(all) {
+let linkRevision=0;
+async function renderBacklinks(all) {
   const note = activeNote();
-  // Same lookup order as findNote, without walking the entire vault for each link.
-  const names = new Map(), paths = new Map();
-  for (const n of all) {
-    const key = n.title.trim().toLocaleLowerCase();
-    if (!names.has(key)) names.set(key, n);
-    const path = notePath(n).replace(/\.md$/i, "").toLocaleLowerCase();
-    if (!paths.has(path)) paths.set(path, n);
+  const revision=++linkRevision;
+  let inbound=[],linked=[];
+  element("backlinks").replaceChildren();
+  element("outgoing").replaceChildren();
+  element("local-map").hidden=true;
+  const index=note?all.findIndex(n=>n.id===activeId):-1;
+  if(index>=0&&all.some(n=>n.body.includes("[["))){
+    try {
+      const result=await graphData(all.map(n=>nodeData(n,notePath(n),noteTargets(n))),index);
+      if(revision!==linkRevision||note!==activeNote())return;
+      inbound=result.incoming.map(i=>all[i]);
+      linked=result.outgoing.map(i=>all[i]);
+    } catch(error){ if(revision!==linkRevision)return; showError(error); }
   }
-  function lookup(target) {
-    const direct = getNote(target);
-    if (visibleInVault(direct)) return direct;
-    const name = target.split("#")[0].replace(/\.md$/i, "").trim().toLocaleLowerCase();
-    return name.includes("/") ? paths.get(name.replace(/^\//, "")) : names.get(name);
-  }
-  const inbound = note ? all.filter(n => n.id !== activeId && noteTargets(n).some(t => lookup(t)?.id === activeId)) : [];
-  const linked = [...new Set(noteTargets(note).map(lookup).filter(n => n && n.id !== activeId))];
   element("backlinks").replaceChildren(...inbound.map(n => {
     const result = navButton(n);
     const line = n.body.split("\n").find(t => t.includes("[[") && t.includes(note?.title)) || "";
@@ -541,7 +547,7 @@ function renderGraph() {
     return;
   }
   setGraphNotes([...notes.values()].filter(visibleInVault)
-    .map(note => ({ ...note, folder: folderPath(note.folderId) })));
+    .map(note => ({ ...note, targets:noteTargets(note), folder: folderPath(note.folderId) })));
   render(h(GraphView, {
     key: graphTheme,
     workspacePath: "knowledge",
@@ -678,7 +684,9 @@ function showPdf(id) {
   panel.setAttribute("aria-labelledby", `pdf-tab-${id}`);
   document.querySelector(".knowledge").classList.add("knowledge--pdf");
   renderTabs();
-  pdfView = openPdf(file, panel);
+  void import("./pdf-reader.js").then(({openPdf})=>{
+    if(activePdf===id&&!pdfView)pdfView=openPdf(file,panel);
+  }).catch(showError);
 }
 
 function closeTab(id) {
@@ -853,7 +861,7 @@ function closeNote() {
   view?.destroy();
   view = null;
   activeId = null;
-  closeReader();
+  reader?.closeReader();
   forgetAttachmentUrls();
   if (historyDialog.open) historyDialog.close();
   element("outline-panel").hidden = true;
@@ -1060,6 +1068,7 @@ async function importEntries(entries, folderId, vaultId, manifest) {
   try {
     const folders = planFolders(vaultId,folderId),warnings=[];
     const input=typeof entries==="function"?await entries():entries;
+    const {prepare}=await import("./portable.js");
     const {batch,pending,checks}=await prepare(input,manifest,{
       vaultId,folders,existing:getNote,visible:availableNotes(),decide,warnings
     });
@@ -1209,7 +1218,8 @@ async function openAttachment(file) {
   if (isImage(file)) {
     showImagePreview(await attachmentUrl("knowledge", attachmentTarget(file)), file.name);
   } else if (isBook(file)) {
-    await openReader(file, passage => insertAtEnd(file.noteId, passage.split("\n").map(line => `> ${line}`).join("\n")));
+    reader ??= await import("./reader.js");
+    await reader.openReader(file, passage => insertAtEnd(file.noteId, passage.split("\n").map(line => `> ${line}`).join("\n")));
   } else if (/\.pdf$/i.test(file.name)) {
     const id = file.base.split("/").at(-1);
     pdfTabs.set(id, file);
@@ -1379,6 +1389,7 @@ async function exportNote(note = activeNote()) {
   if (!note) return;
   await flushNote(note.id);
   note=notes.get(note.id);
+  const {safeName}=await import("./portable.js");
   const warnings=[],text=toMarkdown(note,note.body,warnings);
   if(await consent(warnings,false))await hub.files.save(safeName(note.title)+".md", new Blob([text], { type: "text/markdown;charset=utf-8" }));
 }
@@ -1387,6 +1398,7 @@ async function exportVault(){
   if(!await consent([],true))return;
   await Promise.all(availableNotes().map(n=>flushNote(n.id)));
   if(vault!==currentVault())throw Error("Хранилище изменилось");
+  const {archive,safeName}=await import("./portable.js");
   const files=await archive(availableNotes(),folderChoices(),findNote,warnings);
   if(warnings.length&&!await question("Исходные свойства",warnings.join("\n"),[["","Отмена"],["ok","Выгрузить"]]))return;
   await hub.files.save(safeName(vaultName())+".zip",files);
@@ -1395,6 +1407,7 @@ async function importZip(){
   const vault=currentVault(),folder=newNoteFolder();
   const [file]=await hub.files.pick({accept:".zip",multiple:false});
   if(!file)return;
+  const {unpack}=await import("./portable.js");
   const {entries,manifest}=await unpack(file);
   await importEntries(entries,folder,vault,manifest);
 }
@@ -1545,7 +1558,11 @@ async function start() {
   });
   element("open-books-app").onclick = () => void hub.apps.open("books").catch(showError);
   element("history-close").addEventListener("click", () => historyDialog.close());
-  element("search").addEventListener("input", renderLists);
+  let searchTimer;
+  element("search").addEventListener("input", ()=>{
+    clearTimeout(searchTimer);
+    searchTimer=setTimeout(renderLists,120);
+  });
   graphButton.addEventListener("click", () => showGraph(graphPanel.hidden));
   graphOptions.addEventListener("click", () => {
     graphOptions.setAttribute("aria-expanded", String(graphOptions.getAttribute("aria-expanded") !== "true"));
@@ -1579,6 +1596,30 @@ async function start() {
   window.addEventListener("pagehide", () => { flushDrafts(); pdfView?.save(); });
   workspaceChanged();
   await refreshTreeFiles();
+  const resume=hub.resume;
+  if(resume?.vault===currentVault()){
+    element("search").value=resume.search;
+    renderLists();
+    const editor=view;
+    if(editor&&resume.id===activeId){
+      const size=editor.state.doc.length;
+      editor.dispatch({selection:{anchor:Math.min(size,resume.anchor),head:Math.min(size,resume.head)}});
+    }
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      if(resume.vault!==currentVault()||view!==editor)return;
+      if(editor&&activeId===resume.id)editor.scrollDOM.scrollTop=resume.scroll;
+      element("note-list").scrollTop=resume.tree;
+      element("note-tabs").scrollLeft=resume.tabs;
+    }));
+  }
+  hub.onSuspend?.(()=>{
+    if(drafts.size||importing||attachingTo||pendingTrash.size||pdfTabs.size||!graphPanel.hidden||
+      [...saves.values()].some(j=>j.error||j.pending||j.writing||j.conflict))return null;
+    const selection=view?.state.selection.main;
+    return {vault:currentVault(),id:activeId,search:element("search").value,tree:offsets.get(element("note-list"))?.top||0,
+      scroll:offsets.get(view?.scrollDOM)?.top||0,tabs:offsets.get(element("note-tabs"))?.left||0,
+      anchor:selection?.anchor||0,head:selection?.head||0};
+  });
   document.querySelector(".knowledge").inert = false;
 }
 const ready = start();

@@ -1,5 +1,5 @@
 import { iso, time } from "./metadata.js";
-import binary from "./dataview-binary.js";
+
 import { parseFrontmatter } from "../src/modules/docs/frontmatter";
 import { editorMarkdownSupport } from "../src/components/Editor/extensions/markdownConfig";
 import { wikiTargets } from "./graph-gateway.js";
@@ -49,8 +49,7 @@ function metadata(note) {
 }
 
 export async function runDataviewQuery(_workspace, _document, query) {
-  engine ??= WebAssembly.instantiate(Uint8Array.from(atob(binary), char => char.charCodeAt(0)));
-  const { instance } = await engine;
+  const { instance } = await loadEngine();
   const notes = readNotes().map(note => {
     const { tags, links } = metadata(note);
     return {
@@ -76,4 +75,19 @@ export function dataviewErrorMessage(error) {
 
 export async function toggleTaskInFile(_workspace, target, line) {
   await toggle(target, line);
+}
+
+function loadEngine(){
+  return engine ??= import("./dataview-binary.js").then(({default:binary})=>
+    WebAssembly.instantiate(Uint8Array.from(atob(binary), c=>c.charCodeAt(0))));
+}
+
+export async function graphData(notes,active){
+  const {instance} = await loadEngine();
+  const bytes=encoder.encode(JSON.stringify([notes,active]));
+  const {memory,input_buffer,graph,output_length}=instance.exports;
+  const input=input_buffer(bytes.length);
+  new Uint8Array(memory.buffer,input,bytes.length).set(bytes);
+  const output=graph();
+  return JSON.parse(decoder.decode(new Uint8Array(memory.buffer,output,output_length())));
 }

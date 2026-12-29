@@ -51,3 +51,18 @@ dialog header { margin-bottom:var(--space-4); flex-wrap:nowrap }
   .pair { grid-template-columns:1fr }
   .hub-empty { padding:var(--space-4) }
 }
+.choice,.summary { border-radius:var(--radius-md); padding:var(--space-3); background:var(--surface-sunken) }
+.choice:hover,.choice:focus-visible { background:var(--accent-soft) }
+.summary { display:grid; gap:var(--space-2); border-inline-start:3px solid var(--accent) }
+.quick { display:flex; flex-wrap:wrap; gap:4px }
+.quick button { padding-inline:8px }
+.dates .log { min-height:48px }
+section article { content-visibility:auto; contain-intrinsic-size:auto 120px }
+@media(max-width:1000px){ article .badge { display:none } }
+@media(max-width:540px){
+  .quick button { min-height:40px }
+  article .actions .hub-btn { min-height:42px; min-width:0 }
+  article .actions [aria-label] { flex-shrink:0 }
+}
+article .actions:has([data-act=undo]):has([data-act=view]) { flex-wrap:wrap }
+article .actions:has([data-act=undo]):has([data-act=view]) .badge { display:none }

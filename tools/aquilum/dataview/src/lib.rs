@@ -118,3 +118,53 @@ pub extern "C" fn evaluate_query() -> *const u8 {
 pub extern "C" fn output_length() -> usize {
     OUTPUT.with(|output| output.borrow().len())
 }
+
+// Markdown parsing stays in the editor. Only visible notes, normalized
+// paths and the link targets of each revision cross the WASM boundary.
+#[derive(Deserialize)]
+struct Node(String, String, String, Vec<(String, String)>);
+
+fn relations(nodes: &[Node], active: Option<usize>) -> serde_json::Value {
+    use std::collections::{HashMap, HashSet};
+    let (mut ids, mut names, mut paths) = (HashMap::new(), HashMap::new(), HashMap::new());
+    for (i, Node(id, title, path, _)) in nodes.iter().enumerate() {
+        ids.insert(id, i);
+        names.entry(title).or_insert(i);
+        paths.entry(path).or_insert(i);
+    }
+    let mut degrees = vec![0usize; nodes.len()];
+    let (mut edges, mut incoming, mut outgoing) = (Vec::new(), Vec::new(), Vec::new());
+    let mut seen = HashSet::new();
+    for (i, Node(_, _, _, links)) in nodes.iter().enumerate() {
+        let mut own = HashSet::new();
+        for (raw, name) in links {
+            let Some(&j) = ids.get(raw).or_else(|| if name.contains('/') { paths.get(name) } else { names.get(name) }) else { continue };
+            if i == j || !own.insert(j) { continue; }
+            if Some(i) == active { outgoing.push(j); }
+            if Some(j) == active { incoming.push(i); }
+            if active.is_none() && seen.insert((i.min(j), i.max(j))) {
+                edges.extend([i, j]);
+                degrees[i] += 1;
+                degrees[j] += 1;
+            }
+        }
+    }
+    if active.is_some() {
+        serde_json::json!({"incoming":incoming,"outgoing":outgoing})
+    } else {
+        serde_json::json!({"degrees":degrees,"edges":edges})
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn graph() -> *const u8 {
+    let result = INPUT.with(|input| {
+        serde_json::from_slice::<(Vec<Node>,Option<usize>)>(&input.borrow())
+            .map(|(nodes, active)| relations(&nodes, active)).unwrap_or_default()
+    });
+    OUTPUT.with(|output| {
+        let mut output = output.borrow_mut();
+        *output = serde_json::to_vec(&result).unwrap_or_default();
+        output.as_ptr()
+    })
+}

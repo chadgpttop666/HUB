@@ -1,4 +1,4 @@
-// Индекс принадлежит только текущему сеансу. На диск не записывается.
+// Оболочка хранит только данные сеанса. Встроенное ядро ведёт зашифрованный индекс.
 import {core} from "./core.js";
 export const labels={books:"Книги",knowledge:"Заметки",repetition:"Повторение",calendar:"Календарь",chronos:"Хронос","nine-lists":"9 списков",statistics:"Статистика",day:"Мой день"};
 labels.inbox="Записи · Корзина";
@@ -71,6 +71,7 @@ function yieldToUI() {
 
 const nativeSources = new Set(["chronos","calendar","nine-lists","knowledge","repetition"]);
 const partial = new WeakSet(), scoped = new WeakSet();
+export const ranked = new WeakMap();
 export const filtered = rows => partial.has(rows);
 
 // A zero-word alternative (tag/date only) needs the entire source. Unicode
@@ -82,7 +83,7 @@ export function candidateQueries(raw, alternate) {
   return queries.every(words=>words.length) ? queries : null;
 }
 
-export async function collect(enabled,active,items=[],queries=null,scope="",progress=null){
+export async function collect(enabled,active,items=[],queries=null,scope="",progress=null,query=""){
   const all = new Map(), data = {}, staged = new Map(), epoch = generation;
   const current = active;
   active = () => generation === epoch && current();
@@ -264,6 +265,26 @@ export async function collect(enabled,active,items=[],queries=null,scope="",prog
     if (!narrowed.has(ns)) index.set(ns, rows);
     changedKeys.delete(ns);
     for (const [key, row] of rows) all.set(key, row);
+  }
+  if(core.rankSearch&&all.size){
+    const rows=[...all.values()];
+    const q=norm(query.trim());
+    const [order,reverse]=await core.rankSearch(q,rows.map(r=>[r.key,r.title,[...(r.links||[])]]));
+    if(!active())return new Map();
+    const result=new Map(order.map(i=>[rows[i].key,rows[i]]));
+    const cloned=new Set();
+    for(const [to,from] of reverse){
+      const key=rows[to].key;
+      if(!cloned.has(key)){
+        result.set(key,{...rows[to],links:new Set(rows[to].links)});
+        cloned.add(key);
+      }
+      result.get(key).links.add(rows[from].key);
+    }
+    if(partial.has(all))partial.add(result);
+    if(scoped.has(all))scoped.add(result);
+    ranked.set(result,q);
+    return result;
   }
   const cloned = new Set();
   for (const row of all.values()) {

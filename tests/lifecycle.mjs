@@ -99,6 +99,43 @@ try {
   await page.waitForTimeout(200);
   await open("chronos");
   await clock.locator("#record-dialog[open]").waitFor();
+  // Merge two notifications for the same key while editing another note.
+  await page.evaluate(async ()=>{
+    const {core}=window.__hubShell;
+    for(const [id,title,body] of [["a","Первая","[[b]]"],["b","Вторая","[[Первая]]\n"+"Список дел\n".repeat(160)]])
+      await core.set("knowledge","notes/"+id,{id,title,body,vaultId:"default",createdAt:Date.now(),updatedAt:Date.now()});
+  });
+  const notes=app("knowledge");
+  await open("knowledge",{open:"note",id:"a"});
+  await notes.locator("#title").waitFor();
+  await open("knowledge",{open:"note",id:"b"});
+  await notes.locator("#backlinks button").filter({hasText:"Первая"}).waitFor({state:"attached"});
+  await notes.locator("#title").fill("Вторая правка");
+  await page.evaluate(async ()=>{
+    const {core,host}=window.__hubShell;
+    const record=await core.get("knowledge","notes/a");
+    await core.set("knowledge","notes/a",{...record,title:"После синхронизации"});
+    host.syncChanged("knowledge",["notes/a"]);
+    host.syncChanged("knowledge",["notes/a"]);
+  });
+  await notes.locator("#backlinks button").filter({hasText:"После синхронизации"}).waitFor({state:"attached"});
+  await notes.locator("#status[data-saved]").waitFor({state:"attached"});
+  await notes.locator(".cm-scroller").first().evaluate(el=>{el.scrollTop=500;});
+  await page.waitForTimeout(170);
+  await open("challenges");
+  await open("calendar");
+  await trim();
+  await page.waitForFunction(()=>window.__hubShell.host.views.has("knowledge"));
+  await open("knowledge");
+  await notes.locator("#title").waitFor();
+  assert.equal(await notes.locator("#title").inputValue(),"Вторая правка");
+  assert.equal(await notes.locator("#note-tabs [role=tab]").count(),2);
+  await notes.locator(".cm-scroller").first().evaluate(el=>new Promise(resolve=>{
+    let n=0;
+    function inspect(){if(el.scrollTop>400||++n>90)resolve();else requestAnimationFrame(inspect);}
+    inspect();
+  }));
+  assert(await notes.locator(".cm-scroller").first().evaluate(el=>el.scrollTop>400));
   await page.evaluate(()=>{void window.__hubShell.lockNow();});
   await page.waitForSelector(".hub-lock");
   assert.equal(await page.evaluate(()=>window.__hubShell.host.views.size),0);

@@ -2796,26 +2796,31 @@ await test("Челленджи: четыре механики, исправле�
   try{
     for(const [type,title,rule] of [['daily','Неделя чтения','Читать хотя бы 20 минут'],['continuous','Три дня без соцсетей','Отключить ленты и уведомления'],['sum','Глубокая работа','Десять часов без отвлечений'],['limit','Время у экрана','До 60 минут в день']]){
      await f.locator('[data-act=create]').click();
+     eq(await f.locator('[data-act=choose]').count(),4);
+     await f.locator('[data-act=choose][data-id='+type+']').click();
      await f.locator('[name=title]').fill(title);await f.locator('[name=rule]').fill(rule);
-     await f.locator('[name=trackingType]').selectOption(type);
      if(type==='sum'||type==='limit'){await f.locator('[name=target]').fill(type==='sum'?'10':'60');await f.locator('[name=unit]').fill(type==='sum'?'ч':'мин.');}
      if(type==='limit')await f.locator('[name=when]').selectOption("idea");
      if(type==='continuous'){await f.locator('[name=kind]').selectOption("hours");await f.locator('[name=count]').fill('72');}
      await f.locator('[type=submit]').click();
      await f.getByText(title,{exact:true}).waitFor();
     }
-    await f.getByText("Отметить",{exact:true}).click();
-    await f.locator('[type=submit]').click();
-    await f.getByText('Добавить результат',{exact:true}).click();
+    await f.locator('#today [data-act=done]').click();
+    await f.locator('#running [data-act=undo]').click();
+    await f.locator('#today [data-act=done]').click();
+    await f.getByText('Добавить время',{exact:true}).click();
     await f.locator('[name=value]').fill('6.5');await f.locator('[type=submit]').click();
-    await f.getByText('6,5 из 10 ч').waitFor();
+    await f.locator('article').getByText('6,5 из 10 ч').waitFor();
     await box.setViewportSize({width:390,height:844});
     const row=name=>f.locator('article').filter({hasText:name});
     const dlg=f.locator("dialog[open]");
     await f.locator('[data-act=start]').click();
+    await dlg.locator('[type=submit]').click();
     await row("Время у экрана").locator('[data-act=mark]').click();
     await dlg.locator('[name=value]').fill('62');await dlg.locator('[type=submit]').click();
-    await dlg.locator('[data-act=correct]').click();
+    await dlg.getByText(/Лимит превышен на 2/).waitFor();
+    await dlg.locator('[data-act=onDate]').click();
+    eq(await dlg.locator('[name=value]').inputValue(),"62");
     await dlg.locator('[name=value]').fill('0');await dlg.locator('[type=submit]').click();
     await row("Время у экрана").getByText("1 из 7 дн.").waitFor();
     await row("Глубокая работа").locator('[data-act=mark]').click();
@@ -2824,6 +2829,7 @@ await test("Челленджи: четыре механики, исправле�
     await f.locator('[data-act=history]').click();
     await row("Глубокая работа").locator('.name').click();
     await dlg.locator('[data-act=repeat]').click();
+    await dlg.locator('[type=submit]').click();
     await row("Глубокая работа").getByText("0 из 10 ч").waitFor();
     await row("Три дня").locator('.name').click();
     await dlg.locator('[data-act=mark]').click();await dlg.locator('[type=submit]').click();
