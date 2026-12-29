@@ -225,11 +225,12 @@ try {
     await core.set("knowledge","notes/other",{title:"Другая запись"});
     await core.set("hub","connections/knowledge/other",{tags:["ёлка"]});
     await core.set("knowledge","notes/private",{title:"Ёлка личная",private:true});
-    const prefixes = {knowledge:"notes",chronos:"records",calendar:"events","nine-lists":"records"};
+    const prefixes = {knowledge:"notes",chronos:"records",calendar:"events","nine-lists":"records",repetition:"localstorage"};
     window.calls = [];
     core.searchCandidates = async (ns,queries,linked) => {
       window.calls.push([ns,queries]);
       const {json} = await core.dump(ns,prefixes[ns],true);
+      if (ns==="chronos" && !window.releaseSlow) await new Promise(resolve=>{ window.releaseSlow = resolve; });
       if (ns==="knowledge" && queries[0][0]==="история") await new Promise(resolve=>{ window.releaseQuery = resolve; });
       return Object.fromEntries(Object.entries(json).filter(([key,value])=>linked.includes(key) ||
         queries.some(words=>words.every(word=>JSON.stringify(value).toLowerCase().replace(/ё/g,"е").includes(word)))));
@@ -245,8 +246,16 @@ try {
   await page.waitForFunction(()=>document.querySelector("#cmd-list [data-title]")?.textContent==="Ёлка");
   assert.deepEqual(new Set(await titles()),new Set(["Ёлка","История","Другая запись"]));
   await page.selectOption(".cmd-filter select", "");
-  await page.waitForFunction(()=>window.calls.some(([ns])=>ns==="chronos"));
-  await page.waitForFunction(()=>document.querySelector("#cmd-list [data-title]")?.textContent==="Ёлка");
+  await page.waitForFunction(()=>!!window.releaseSlow);
+  await page.waitForFunction(()=>document.querySelector('#cmd-list[aria-busy="true"] [data-title]')?.textContent==="Ёлка");
+  assert.deepEqual(new Set(await titles()),new Set(["Ёлка","История","Другая запись"]));
+  await page.keyboard.press("ArrowDown");
+  const selected = page.locator('#cmd-list [aria-selected="true"] [data-title]');
+  assert.equal(await selected.textContent(),"История");
+  await page.evaluate(()=>window.releaseSlow());
+  await page.locator('#cmd-list[aria-busy="false"]').waitFor();
+  assert.equal(await selected.textContent(),"История");
+  console.log("Проверены ранняя выдача, приватность и выбор при задержке Хроноса");
   await controls.first().click();
   await page.fill(".discovery-form [name=lookup]","кант");
   await page.getByText("+ Повторение · Кант новый").waitFor();

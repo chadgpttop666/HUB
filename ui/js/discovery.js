@@ -69,7 +69,7 @@ function yieldToUI() {
   return globalThis.scheduler?.yield?.() ?? new Promise(resolve => void setTimeout(resolve, 0));
 }
 
-const nativeSources = new Set(["chronos","calendar","nine-lists","knowledge"]);
+const nativeSources = new Set(["chronos","calendar","nine-lists","knowledge","repetition"]);
 const partial = new WeakSet(), scoped = new WeakSet();
 export const filtered = rows => partial.has(rows);
 
@@ -82,7 +82,7 @@ export function candidateQueries(raw, alternate) {
   return queries.every(words=>words.length) ? queries : null;
 }
 
-export async function collect(enabled,active,items=[],queries=null,scope=""){
+export async function collect(enabled,active,items=[],queries=null,scope="",progress=null){
   const all = new Map(), data = {}, staged = new Map(), epoch = generation;
   const current = active;
   active = () => generation === epoch && current();
@@ -91,9 +91,8 @@ export async function collect(enabled,active,items=[],queries=null,scope=""){
   if (scope) scoped.add(all);
   const groups = core.searchKeys?.();
   const read = (ns, prefix, search) => core.dump(ns, prefix, search, false, groups);
-  const connections = read("hub", "connections", false);
-  await Promise.all(Object.entries(sources).map(async ([ns, prefixes]) => {
-    if (ns !== "hub" && ((scope && ns !== scope) || !enabled(ns))) return;
+  async function readSource(ns) {
+    const prefixes = sources[ns];
     const records = data[ns] = Object.create(null);
     if (ns !== "hub") {
       const known = index.get(ns);
@@ -119,29 +118,30 @@ export async function collect(enabled,active,items=[],queries=null,scope=""){
     await Promise.all(prefixes.map(async prefix => {
       if (ns === "hub" && scope && scope !== "day" && prefix.startsWith("day/")) return;
       if (narrow && prefix === prefixes[0]) {
-        const {json} = await connections;
-        if (!active()) return;
+        const json = data.hub;
         const base = "connections/" + ns + "/";
         const linked = Object.keys(json).filter(k=>k.startsWith(base) && json[k]?.tags?.length)
-          .map(k=>prefix + "/" + k.slice(base.length));
+          .map(k=>ns === "repetition" ? k.slice(base.length) : prefix + "/" + k.slice(base.length));
         const hits = await core.searchCandidates(ns,queries,linked);
         if (active()) Object.assign(records,hits);
         return;
       }
       const editable = ns === "hub" && prefix === "connections";
-      const { json, basis } = await (editable ? connections : read(ns, prefix, true));
+      const { json, basis } = await read(ns, prefix, !editable);
       if (!active()) return;
       if (editable) versions = basis || {};
       Object.assign(records, json);
     }));
-  }));
+  }
+  // Check visibility and link versions before publishing any source.
+  await readSource("hub");
   if (!active()) return all;
   // Перед повторным использованием сверяем версии редактируемых связей и
   // список конфликтов, даже если уведомление из другого окна ещё не пришло.
   const signature = JSON.stringify([versions, Object.entries(data.hub).filter(([k]) => /^(connections|conflicts)\//.test(k))]);
   if (index.size && metadata !== signature) {
     clearSearchIndex();
-    return collect(enabled, current, items, queries, scope);
+    return collect(enabled, current, items, queries, scope, progress);
   }
   metadata = signature;
   const conflicts=new Set(Object.entries(data.hub||{}).filter(([k])=>k.startsWith("conflicts/")).map(([,v])=>ref(v?.ns,v?.key)));
@@ -162,9 +162,9 @@ export async function collect(enabled,active,items=[],queries=null,scope=""){
       text:norm([title,asText(text),asText(v.author),...tags].join(" ")),action:{open:actions[ns],id:ns==="chronos"&&"r-"+v.id===id?v.id:id,...ex}});
   }
   if (!scope || scope === "inbox") for (const item of items) add("inbox",item.id,item,item.text,"","inbox/"+item.id);
-  let scanned = 0;
-  for (const [ns, json] of Object.entries(data)) {
-    if (ns === "repetition") continue;
+  async function processSource(ns) {
+    let scanned = 0;
+    const json = data[ns];
     for (const path in json) {
       if (++scanned % 1000 === 0) {
         await yieldToUI();
@@ -197,7 +197,8 @@ export async function collect(enabled,active,items=[],queries=null,scope=""){
       else if(!tail)add(ns,id,v,v.title||v.text||v.name,v.note||v.description||v.review,path);
     }
   }
-  if (data.repetition && active()) {
+  async function processRepetition() {
+    let scanned = 0;
     const json = data.repetition;
     function unpack(value){
       if(typeof value!=="string")return value;
@@ -226,6 +227,35 @@ export async function collect(enabled,active,items=[],queries=null,scope=""){
       if(v)add("repetition",id,v,v.title,[v.body,v.text,v.description,...(Array.isArray(v.questions)?v.questions.flatMap(q=>[q?.q,q?.a]):[])].filter(Boolean).join(" "),path);
     }
   }
+  // Keep the preview separate from the complete index and link graph.
+  // Never publish a partial namespace (e.g. notes before trash and folders).
+  const preview = new Map();
+  function publish(rows) {
+    if (!progress || !active()) return;
+    const before = preview.size;
+    for (const row of find(rows, progress.query)) preview.set(row.key, row);
+    if (preview.size !== before) {
+      const snapshot = new Map(preview);
+      partial.add(snapshot);
+      progress.update(snapshot);
+    }
+  }
+  await processSource("hub");
+  if (!active()) return new Map();
+  publish(all);
+  await Promise.all(Object.keys(sources).map(async ns => {
+    if (ns === "hub" || (scope && ns !== scope) || !enabled(ns)) return;
+    // In browser mode each storage read runs synchronously. Yield between
+    // namespaces. Native commands already run on separate workers.
+    if (groups && !index.has(ns)) await yieldToUI();
+    if (!active()) return;
+    await readSource(ns);
+    if (!active()) return;
+    if (ns === "repetition") await processRepetition();
+    else await processSource(ns);
+    delete data[ns];
+    if (active()) publish(staged.get(ns));
+  }));
   if(!active())return new Map();
   // Обратные связи принадлежат конкретной выдаче. В индексе храним только прямые.
   for (const ns of Object.keys(sources)) {

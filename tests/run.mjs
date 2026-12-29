@@ -3723,6 +3723,18 @@ await test("9 списков: 512 старых записей, подразде�
     await app.getByText("512 записей", { exact: true }).waitFor();
     eq(await app.locator(".lists-record").count(), 100);
     assert(!await app.locator("#sidebar").isVisible(), "нет пустой панели");
+    await row(legacy.text).evaluate(element => { window.savedListRow = element; });
+    await box.evaluate(()=>window.__hubShell.go("today"));
+    await box.evaluate(()=>window.__hubShell.openApp("nine-lists"));
+    assert(await row(legacy.text).evaluate(element => element === window.savedListRow), "возврат сохраняет строку");
+    await app.locator("#lists-search").fill("Старая запись 000");
+    await app.locator("#lists-search").fill("Старая запись 00");
+    eq(await app.locator(".lists-record").count(), 15);
+    await row(legacy.text).evaluate(element => { window.searchRow = element; });
+    await app.locator("#lists-search").fill("Старая запись 000");
+    assert(await row(legacy.text).evaluate(element => element === window.searchRow), "уточнение запроса сохраняет строку");
+    await app.locator("#lists-search").fill("");
+    eq(await app.locator(".lists-record").count(), 100);
     const height = await row(legacy.text).evaluate(element => element.getBoundingClientRect().height);
     assert(height >= 38 && height <= 42, `однострочная запись имеет высоту ${height}px`);
     await app.getByRole("button", { name: "Создать подраздел", exact: true }).click();

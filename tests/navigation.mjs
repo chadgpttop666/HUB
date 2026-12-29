@@ -28,6 +28,9 @@ export async function navigation(page, baseline, soak) {
     document.querySelector(next).click();
     await paint();
     const button = document.querySelector(next);
+    const screen = document.querySelector("#screen-today");
+    screen.scrollTop = Math.min(120,screen.scrollHeight - screen.clientHeight);
+    const scroll = screen.scrollTop;
     for (let i=0; i<30; i++) {
       const t = performance.now();
       openApp("calendar");
@@ -42,10 +45,11 @@ export async function navigation(page, baseline, soak) {
     const retained = button === document.querySelector(next);
     const before = {...reads}; window.sourceReads = reads;
     await core.set("chronos","records/r-test",{id:"test",name:"Точечная правка",startedAt:Date.now()-1000,endedAt:null});
-    return {times, switches, reads:before, retained, heap:performance.memory?.usedJSHeapSize};
+    return {times, switches, reads:before, retained, scroll, afterScroll:screen.scrollTop, heap:performance.memory?.usedJSHeapSize};
   });
   console.log("navigation",result.reads,result.retained,result.heap);
   if (!baseline) {
+    assert.equal(result.scroll,result.afterScroll,"Прокрутка главной должна сохраниться");
     assert(result.retained, "Выбранный день и DOM календаря должны сохраниться");
     assert.equal(result.reads["dump/calendar"] || 0,0);
     assert.equal(result.reads["dump/nine-lists"] || 0,0);

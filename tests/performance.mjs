@@ -94,6 +94,10 @@ try {
       await page.fill("#cmd-q","Материал 9876");
       await page.locator("#cmd-list [data-title]").filter({hasText:"Запись 9876"}).first().waitFor();
       sample(i%2 ? "firstNotes" : "firstGlobal", performance.now()-first);
+      if (!(i%2)) {
+        await page.locator('#cmd-list[aria-busy="false"] [data-title]').filter({hasText:"Запись 9876"}).first().waitFor();
+        sample("completeGlobal",performance.now()-first);
+      }
       const frame = await page.evaluate(()=>window.homeFrame);
       assert(frame > 0);
       sample("homeFrame", frame);

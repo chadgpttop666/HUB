@@ -95,10 +95,10 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
     paint();
     void myDay.load();
   }
-  function resume() {
+  function resume(restoreScroll = true) {
     if (active) return;
     active = true;
-    box.parentElement.scrollTop = scrollTop;
+    if (restoreScroll) box.parentElement.scrollTop = scrollTop;
     checkDate();
     timer = setInterval(() => { checkDate(); tick(true); }, 1000);
   }
@@ -931,6 +931,15 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
     repaint.clear();
     tick();
   }
+  function restore() {
+    // When leaving an app, Today still owns its layout and scroll position.
+    // A read that finished during pause must update its header first.
+    if (!mounted || repaint.size || dayDate() !== today) return false;
+    resume(false);
+    tick();
+    refresh();
+    return true;
+  }
   function mount() {
     const first = !mounted;
     mounted = true;
@@ -1161,5 +1170,5 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
       }, 120);
     } else for (const item of list.children) item.hidden = !item.textContent.toLowerCase().includes(q);
   });
-  return { prepare, classic, mount, pause, resume, invalidate, reset };
+  return { prepare, classic, mount, pause, resume, restore, invalidate, reset };
 }

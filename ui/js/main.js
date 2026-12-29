@@ -51,6 +51,7 @@ const builtIn = id => host?.apps.get(id)?.source === "builtin";
 const showAchievement = (kind, parent) => celebrate(kind, { enabled: state.settings.celebrations !== false, parent });
 const rules=createRules({enabled:builtIn,openApp,toast,refresh:key=>host.refreshData("nine-lists",[key])});
 let dayReady = false;
+let homeValidUntil = 0;
 const myDay = createMyDay({
   reviewLabel:()=>term(state.settings,"review"),
   builtIn,
@@ -60,6 +61,7 @@ const myDay = createMyDay({
   changed: () => {
     if (!unlocked || locking) return;
     dayReady = true;
+    homeValidUntil = 0;
     const {main, note, progress} = myDay.card();
     state.setCard("_day", {date:dayDate(),main,note,progress}, false);
     if (view.name === "today") renderToday();
@@ -284,8 +286,10 @@ function renderTitlebar() {
   const place = view.name === "app" ? appTitle(view.app) : view.name === "settings" ? "Настройки" : view.name === "triage" ? triageTitle() : view.name === "apps" ? "Приложения" : "";
   $("#titlebar-place").textContent = place ? ` · ${place}` : "";
   const local = state.local || {};
-  html.dataset.rail = local.rail ? "on" : "off";
-  html.dataset.top = local.top ? "on" : "off";
+  for (const key of ["rail","top"]) {
+    const value = local[key] ? "on" : "off";
+    if (html.dataset[key] !== value) html.dataset[key] = value;
+  }
   document.querySelectorAll("[data-panel]").forEach(b => b.setAttribute("aria-pressed", String(!!local[b.dataset.panel])));
 }
 function renderNavbar() {
@@ -319,7 +323,16 @@ function go(name) {
   closeSnoozeMenu();
   if (name === "back") { history.length > 1 ? history.back() : go("today"); return; }
   if (name === "apps") { view = { name: "apps", app: null }; showScreen("apps"); renderApps(); remember(); return; }
-  if (name === "today") { view = { name: "today", app: null }; showScreen("today"); renderToday(); remember(); if (!isPhone()) focusCapture(); measure("home",started); }
+  if (name === "today") {
+    const returning = view.name === "app" && unlocked && !locking && Date.now() < homeValidUntil;
+    view = { name: "today", app: null };
+    showScreen("today");
+    if (returning && mosaic.restore()) renderSyncPills();
+    else renderToday();
+    remember();
+    if (!isPhone()) focusCapture();
+    measure("home",started);
+  }
   else if (name === "triage") startTriage();
   else if (name === "sync") {
     go("settings");
@@ -350,7 +363,7 @@ function phoneCapture() {
   else if (!send.textContent.trim()) send.textContent = "В корзину";
   document.querySelectorAll(".hub-card").forEach(c => c.classList.toggle("hub-card--compact", isPhone()));
 }
-phoneMQ.addEventListener("change", () => { phoneCapture(); if (unlocked && view.name === "today") renderToday(); });
+phoneMQ.addEventListener("change", () => { homeValidUntil = 0; phoneCapture(); if (unlocked && view.name === "today") renderToday(); });
 function openApp(id, action, event) {
   const started = performance.now();
   if (!host.apps.has(id)) return;
@@ -368,7 +381,8 @@ function openApp(id, action, event) {
   if (target === "repetition" && !action) host.show(target, { open: "library" }, "app.open");
   else if (target === "statistics" && !action) host.show(target, { open: "dashboard" }, "app.open");
   else host.show(target, action, event, screen);
-  $("#appbar-title").textContent = appTitle(id);
+  const title = appTitle(id);
+  if ($("#appbar-title").textContent !== title) $("#appbar-title").textContent = title;
   renderRail(); remember();
   requestAnimationFrame(() => { host.focus(target); measure("switch",started); });
 }
@@ -497,6 +511,9 @@ const mosaic=createMosaic({state,host:()=>host,builtIn,isPhone,esc,myDay,toast,o
 window.addEventListener("hub-records-written", ({detail:{ns, keys}}) => mosaic.invalidate(ns, keys));
 function renderToday() {
   if (locking || !unlocked) return;
+  // The next minute or a snoozed item can change a card without a write.
+  const now = Date.now();
+  homeValidUntil = Math.min(now - now % 60000 + 60000, state.nextSnoozeEnd(now) ?? Infinity);
   html.toggleAttribute("data-hide-tips", state.settings.showTips === false);
   renderHello();
   const hidden=new Set(Array.isArray(layout().hiddenCards)?layout().hiddenCards:[]);
@@ -599,7 +616,8 @@ function renderRail() {
   const n = state.visibleCount();
   const cur = (name, app) => (view.name === name && (!app || view.app === app) ? ' aria-current="page"' : "");
   const settings = layout();
-  html.dataset.railSide = settings.railSide === "right" ? "right" : "left";
+  const side = settings.railSide === "right" ? "right" : "left";
+  if (html.dataset.railSide !== side) html.dataset.railSide = side;
   const groups = {
     today: `<button class="hub-rail__item" type="button" data-go="today" title="Сегодня" aria-label="Сегодня"><i data-icon="house"></i></button>`,
     inbox: `<button class="hub-rail__item" type="button" data-go="triage" title="${esc(layoutName("railOrder","inbox","Корзина"))}" aria-label="${esc(layoutName("railOrder","inbox","Корзина"))}${n ? `, ${n}` : ""}"><i data-icon="inbox"></i>${n ? `<span class="hub-rail__badge">${n > 99 ? "99+" : n}</span>` : ""}</button>`,
@@ -1659,6 +1677,7 @@ async function reloadApps(updatedId, active = () => unlocked) {
   });
   invalidateHistory();
   host.apps.clear();
+  homeValidUntil = 0;
   mosaic.reset();
   clearSearchIndex();
   host.setApps(list);
@@ -1688,6 +1707,7 @@ document.addEventListener("mouseover", e => {
 /* ───────── изменения данных ───────── */
 state.addEventListener("change", e => {
   const what = e.detail;
+  homeValidUntil = 0;
   if (unlocked && ["inbox", "inbox-metrics", "deliveries"].includes(what)) {
     host?.statisticsChanged("hub", [what === "inbox-metrics" ? "inbox-metrics/" : `${what}/`]);
   }
@@ -1748,6 +1768,7 @@ setInterval(() => {
 
 async function lockNow() {
   if (!unlocked || locking || passwordOptional) return;
+  homeValidUntil = 0;
   mosaic.reset();
   clearTimeout(retryBackup);
   locking = true;
@@ -1905,9 +1926,11 @@ async function refreshHubData(keys, active) {
   const full = !keys?.length || keys.some(key => key === "inbox" || key === "deliveries");
   const touched = pattern => full || keys.some(key => pattern.test(key));
   if (!full && keys.every(key => key.startsWith("app-reminders/"))) return;
+  homeValidUntil = 0;
   if (full) await state.load(active);
   else await state.loadChanges(keys, active);
   if (!active()) return;
+  homeValidUntil = 0;
   if (touched(/^day\//)) void refreshMyDay();
   host.statisticsChanged("hub", keys);
   if (touched(/^themes\//)) {

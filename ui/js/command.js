@@ -84,6 +84,7 @@ function search(ctx, raw, all, source="") {
       const rows = bySource.get(ns);
       if (!rows) continue;
       groups.push({ title, rows, format: r => ({
+        key: r.key,
         icon: ns === "inbox" ? "inbox" : "search",
         html: mark(short(r.title), q),
         meta: short([dateOf(r.date), ...r.tags.map(t => "#" + t)].filter(Boolean).join(" "), 35),
@@ -123,7 +124,7 @@ export function openCommand(ctx) {
     input.focus();
   };
   const pages = new Map();
-  let all, loadedScope="", pending=false, dirty=false, timer;
+  let all, preview, loadedScope="", pending=false, dirty=false, timer;
   let rows = [], active = 0, groupStarts = [], alt = null;
 
   const done = fn => {
@@ -147,10 +148,12 @@ export function openCommand(ctx) {
     } finally { input.readOnly = false; }
   }
 
-  function render(jumpTo) {
+  function render(jumpTo, keepSelection = false) {
+    const selected = keepSelection && rows[active]?.key;
+    const focusLinks = selected && list.contains(document.activeElement) && document.activeElement.matches("[data-links]");
     input.removeAttribute("aria-activedescendant");
     const q = input.value;
-    const groups = search(ctx, q, all, scope.value);
+    const groups = search(ctx, q, all || preview, scope.value);
     rows = []; groupStarts = []; alt = null;
     list.setAttribute("aria-busy", String((pending || !!timer) && !all));
     input.setAttribute("aria-expanded", String(groups.length > 0));
@@ -209,7 +212,9 @@ export function openCommand(ctx) {
     }
     list.innerHTML = html;
     H.icons(list);
-    active = Math.min(active, rows.length - 1);
+    const restored = selected ? rows.findIndex(r=>r.key===selected) : -1;
+    active = restored < 0 ? Math.min(active, rows.length - 1) : restored;
+    if (focusLinks && restored >= 0) list.querySelector(`[data-row="${active}"] [data-links]`)?.focus({preventScroll:true});
     highlight();
   }
   function highlight() {
@@ -229,15 +234,30 @@ export function openCommand(ctx) {
     pending=true;
     const query = input.value;
     const queries = candidateQueries(query,switchLayout(query.trim()));
+    let live = true, previewTimer, latestHits;
+    const current = () => live && !dirty && dlg.open && ctx.active();
     try{
-      const current = () => !dirty && dlg.open && ctx.active();
       await ctx.ready();
       if (!current()) return;
       const source = scope.value;
-      const data = await collect(ctx.enabled, current, ctx.items(), queries, source);
+      const progress = source ? null : {
+        query: query.trim(),
+        update(hits) {
+          if (!current() || query !== input.value) return;
+          latestHits = hits;
+          // Coalesce fast sources. A quick search needs only the final paint.
+          previewTimer ??= setTimeout(() => {
+            previewTimer = undefined;
+            if (!current() || query !== input.value) return;
+            preview = latestHits;
+            render(undefined, true);
+          }, 45);
+        }
+      };
+      const data = await collect(ctx.enabled, current, ctx.items(), queries, source, progress);
       if (current()) {
         if (filtered(data) && query !== input.value) dirty = true;
-        else { all = data; loadedScope = source; active = 0; render(); }
+        else { all = data; loadedScope = source; render(undefined, true); }
       }
     } catch {
       if (dlg.open && !dirty) {
@@ -245,6 +265,9 @@ export function openCommand(ctx) {
         failure.hidden = false;
       }
     } finally {
+      clearTimeout(previewTimer);
+      live = false;
+      preview = null;
       pending = false;
       if (dirty && dlg.open) { dirty = false; if (!timer) void load(); }
       if (!all && dlg.open) render();
@@ -252,7 +275,7 @@ export function openCommand(ctx) {
   }
   function invalidate(){
     if(!dlg.open)return;
-    all = null;
+    all = preview = null;
     pages.clear();
     active = 0;
     if (pending) dirty = true; else void load();
@@ -260,6 +283,7 @@ export function openCommand(ctx) {
   }
   window.addEventListener("hub-search-refresh",invalidate);
   input.addEventListener("input", () => {
+    preview = null;
     pages.clear();
     active = 0;
     failure.hidden = true;
@@ -306,7 +330,7 @@ export function openCommand(ctx) {
     const row = e.target.closest("[data-row]");
     if (row && Number(row.dataset.row) !== active) { active = Number(row.dataset.row); highlight(); }
   });
-  dlg.addEventListener("close", () => {clearTimeout(timer);window.removeEventListener("hub-search-refresh",invalidate);all=null;rows=[];input.value="";list.replaceChildren();dlg.remove();});
+  dlg.addEventListener("close", () => {clearTimeout(timer);window.removeEventListener("hub-search-refresh",invalidate);all=preview=null;rows=[];input.value="";list.replaceChildren();dlg.remove();});
   dlg.addEventListener("click", e => { if (e.target === dlg) dlg.close(); });
   render();
   dlg.showModal();

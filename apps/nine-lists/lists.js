@@ -252,12 +252,22 @@ function recordHTML(entry, searching) {
   </li>`;
 }
 
+// Source records are replaced on save or sync. Moving a row or renaming
+// its section can change the searchable labels without changing the source.
+const searchText = new WeakMap();
 function matchesSearch(entry, words, includeSection = false) {
-  const values = [titleOf(entry), entry.who, entry.outcome, entry.nextStep, lists[entry.list]?.title,
+  const raw = !isTrash() && records.get(entry.id);
+  const title = lists[entry.list]?.title;
+  const section = includeSection ? findSection(entry.list, entry.sectionId)?.name : "";
+  const cached = raw && searchText.get(raw);
+  if (cached && cached.title === title && cached.section === section) return searchMatches(cached.text, words);
+  const values = [titleOf(entry), entry.who, entry.outcome, entry.nextStep, title,
     entry.decomposition, entry.completionCriteria, entry.discussionNotes,
     entry.trashOrigin === "knowledge" ? "Заметки" : "",
-    includeSection ? findSection(entry.list, entry.sectionId)?.name : "", ...(entry.tags || []), ...(entry.attachments || []).map(file => file.name)];
-  return searchMatches(normalizeSearch(values.join(" ")), words);
+    section, ...(entry.tags || []), ...(entry.attachments || []).map(file => file.name)];
+  const text = normalizeSearch(values.join(" "));
+  if (raw) searchText.set(raw, {title, section, text});
+  return searchMatches(text, words);
 }
 
 function sorted(rows, sorting, list = selected) {
@@ -346,7 +356,42 @@ function overviewHTML(sections, groups, words) {
     </div>`;
 }
 
+const rowMarkup = new WeakMap();
+function renderRows(rows, searching) {
+  const container = $("records");
+  const existing = new Map(Array.from(container.children, node => [node.dataset.id, node]));
+  const wanted = new Set(rows.map(entry => entry.id));
+  for (const node of [...container.children]) if (!wanted.has(node.dataset.id)) node.remove();
+  let next = container.firstElementChild;
+  const template = document.createElement("template");
+  for (const entry of rows) {
+    const markup = recordHTML(entry, searching);
+    let node = existing.get(entry.id);
+    if (!node || rowMarkup.get(node) !== markup) {
+      template.innerHTML = markup;
+      const replacement = template.content.firstElementChild;
+      if (node) {
+        if (node === next) next = replacement;
+        node.replaceWith(replacement);
+      }
+      node = replacement;
+      rowMarkup.set(node, markup);
+    }
+    if (node !== next) container.insertBefore(node, next);
+    const check = choosing && node.querySelector("[data-select-record]");
+    if (check) check.checked = checked.has(entry.id);
+    next = node.nextElementSibling;
+  }
+  while (next) {
+    const old = next;
+    next = next.nextElementSibling;
+    old.remove();
+  }
+}
+
+let pendingRender = false;
 function render() {
+  pendingRender = false;
   clearDrag();
   const focus = document.activeElement;
   const focusedRow = focus?.closest("[data-id]");
@@ -431,8 +476,10 @@ function render() {
   $("empty-action").textContent = query.length ? "Сбросить поиск" : "Добавить запись";
   $("empty-action").dataset.action = query.length ? "clear-query" : "add";
   $("empty-action").hidden = !query.length && !canAdd;
-  $("records").innerHTML = overview || projectWorkspace ? "" : byMonth ? completedGroups(rows, localWords.length > 0)
-    : rows.slice(0, limit).map(entry => recordHTML(entry, searching)).join("");
+  if (overview || projectWorkspace) $("records").replaceChildren();
+  else if (byMonth) $("records").innerHTML = completedGroups(rows, localWords.length > 0);
+  else if (isTrash()) $("records").innerHTML = rows.slice(0, limit).map(entry => recordHTML(entry, searching)).join("");
+  else renderRows(rows.slice(0, limit), searching);
   $("more").hidden = byMonth || rows.length <= limit;
   $("more").textContent = `Показать ещё ${Math.min(pageSize, Math.max(0, rows.length - limit))}`;
   $("add-row").hidden = !canAdd || !rows.length || overview || choosing;
@@ -441,7 +488,7 @@ function render() {
   $("project-workspace-return").hidden = selected !== "projects" || !manageProjectList || searching;
   projects.render(projectWorkspace ? sorted([...listEntries], sortingFor(selected)) : [], projectWorkspace);
 
-  if (focus?.isConnected) return;
+  if (focus?.isConnected && focus === document.activeElement) return;
   if (focusedRow) focusRecord(focusedRow.dataset.id, focus.dataset.action || "edit");
   else if (focusedSection) visibleSectionButton(focusedSection)?.focus({ preventScroll: true });
   else if (focusedMonth !== undefined) $("records").querySelector(`[data-month="${focusedMonth}"]`)?.focus({ preventScroll: true });
@@ -1775,7 +1822,10 @@ hub.data.watch("", async (changes, { source }) => {
     } else continue;
     changed = true;
   }
-  if (changed) render();
+  if (changed) {
+    if (hub.visible) render();
+    else pendingRender = true;
+  }
 });
 hub.inbox.onItem(async (item, { id: deliveryId, type }) => {
   await ready;
@@ -1824,4 +1874,8 @@ async function recoverMaterials() {
   }
 }
 void recoverMaterials();
-hub.on("app.visibility", visible=>{ if (visible) { render(); void recoverMaterials(); } });
+hub.on("app.visibility", visible => {
+  if (!visible) return;
+  if (pendingRender || selected === "projects") render();
+  void recoverMaterials();
+});
