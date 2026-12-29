@@ -1680,6 +1680,11 @@ await test("большая база Повторения: повторный в�
             if (command === "hub_status") return { setupDone: true, unlocked: true, platform: "pc" };
             if (command === "sync_status") return { state: "off" };
             if (command === "data_dump") return { json: args.ns === "repetition" ? structuredClone(seed) : {}, blobs: {}, basis: { ...basis } };
+            if (command === "dashboard" && args.ns === "repetition") {
+              const due = records.filter(r=>r.questions.length).length;
+              return {json:{},review:{active:due>0,topics:true,count:records.length,due:[due,due],
+                total:0,remembered:0,streak:0,answers:0,correct:0}};
+            }
             if (command === "apps_list") return [{
               id: "repetition", source: "builtin", manifest: { name: "Повторение", card: true },
             }];
