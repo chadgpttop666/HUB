@@ -48,6 +48,16 @@ function lastActivity() {
   return canResume(latest) ? latest : undefined;
 }
 let selected = hub.resume?.selected || today(), pinned = [];
+function suggest(query) {
+  const snapshot = historyIndex();
+  if (snapshot.pins !== pinned) {
+    snapshot.pins = pinned;
+    snapshot.lookup = window.HubActivitySuggestions.index(snapshot.ordered,pinned);
+  }
+  return snapshot.lookup(query);
+}
+const suggestions = [$("activity"), $("quick-input"), $("record-form").elements.name]
+  .map(input => window.HubActivitySuggestions.bind(input,suggest));
 let weekly = false;
 let editing = null, startOnly = false, importBatch = [], busy = false, importBusy = false, loaded = false;
 let displayedTimer, precedingTime = 0;
@@ -486,12 +496,14 @@ hub.data.watch(prefix, async (changes, { source }) => {
     else applyRecord(change.key, change.value);
   }
   render();
+  for (const box of suggestions) box.update();
 });
 hub.data.watch(pinsKey, async (_, { source }) => {
   if (source !== "external") return;
   await ready;
   pinned = readPins(hub.data.peek(pinsKey));
   if (quick.open) renderQuick(active(), lastActivity());
+  for (const box of suggestions) box.update();
 });
 hub.today.onAction(() => { selected = today(); render(); });
 hub.apps.onOpen(async action => {

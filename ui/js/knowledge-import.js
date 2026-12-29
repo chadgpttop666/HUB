@@ -5,13 +5,17 @@ const ns = "knowledge", lists = "nine-lists";
 const chunkSize = 4 * 1024 * 1024;
 const activeVaultKey = "localstorage/active-vault";
 
-export async function visibleNotes(full=false) {
+export async function visibleNotes(full=false, snapshot=null) {
+  if (snapshot) return filterNotes(snapshot,snapshot,snapshot,snapshot,snapshot[activeVaultKey]);
   const [notes, { json: vaults }, { json: folders }, { json: trash }, saved] = await Promise.all([
     full ? core.dump(ns,"notes").then(d=>d.json) : core.knowledgeNoteMetadata(), core.dump(ns, "vaults"), core.dump(ns, "folders"),
     core.dump(ns, "trash"), core.get(ns, activeVaultKey),
   ]);
+  return filterNotes(notes,vaults,folders,trash,saved);
+}
+function filterNotes(notes,vaults,folders,trash,saved) {
   const trashed = id => typeof trash[`trash/${id}`]?.trashedAt === "string" && trash[`trash/${id}`].id === id;
-  const available = ["default", ...Object.keys(vaults).sort().map(key => key.slice("vaults/".length)).filter(id => id !== "default")]
+  const available = ["default", ...Object.keys(vaults).filter(key=>key.startsWith("vaults/")).sort().map(key => key.slice("vaults/".length)).filter(id => id !== "default")]
     .filter(id => {
       const vault = vaults[`vaults/${id}`];
       const valid = vault?.id === id && typeof vault.name === "string" && vault.name.trim();

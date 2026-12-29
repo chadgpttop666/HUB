@@ -409,6 +409,10 @@ try {
       await pc.switchWindow(chronosWindow);
       await pc.until(async () => document.querySelector("#pinned")?.textContent.includes("Закреплено в главном окне"),
         5000, "закрепления обновляются и в отдельном окне");
+      assert(await pc.js(async () => {
+        const hits = await window.__TAURI__.core.invoke("activity_suggestions", {query:"отдельного"});
+        return hits.includes("Занятие из отдельного окна") && hits.length <= 5;
+      }), "быстрое окно получает только подходящие названия");
     } finally { await pc.switchWindow(main); }
   });
 
@@ -424,6 +428,12 @@ try {
       await pc.switchWindow(chronosWindow);
       await pc.until(async () => document.querySelector("#pinned")?.textContent.includes("Закреплено в главном окне"),
         5000, "закрепления доступны без пароля");
+      assert(await pc.js(async () => {
+        try {
+          const hits = await window.__TAURI__.core.invoke("activity_suggestions", {query:"отдельного"});
+          return !hits.length;
+        } catch { return true; }
+      }), "подсказки из истории недоступны под замком");
       await pc.js(async () => {
         document.querySelector("#quick-input").value = "Занятие без пароля";
         document.querySelector("#quick-form").requestSubmit(document.querySelector("#quick-start"));

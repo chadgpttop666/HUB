@@ -1,0 +1,13 @@
+.activity-options {
+  position:fixed; z-index:10000; overflow:auto; overscroll-behavior:contain;
+  background:var(--surface); color:var(--text); border:1px solid var(--line);
+  border-radius:var(--radius-md); box-shadow:0 6px 24px #0003;
+}
+.activity-options[hidden] { display:none; }
+.activity-options [role=option] {
+  display:flex; align-items:center; min-height:44px; cursor:pointer;
+  padding:var(--space-2) var(--space-3); overflow-wrap:anywhere; text-align:start;
+}
+.activity-options [role=option]:hover, .activity-options [aria-selected=true] {
+  background:var(--accent-soft); box-shadow:inset 3px 0 var(--accent);
+}

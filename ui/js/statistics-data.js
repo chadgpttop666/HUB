@@ -48,11 +48,35 @@ function dayBounds(dates) {
   return [...dates, shiftDay(dates.at(-1),1)].map(date=>+new Date(date+"T00:00"));
 }
 
-async function nativeDays(builtIn, dates) {
+async function nativeDays(builtIn, dates, settings, reviews, compare=false) {
   if (!core.historyReport || !builtIn("chronos")) return null;
   const bounds = dayBounds(dates);
   if (bounds[0] < 0 || !bounds.every(Number.isSafeInteger)) return null;
-  return (await core.historyReport(bounds,false,Date.now())).facts;
+  const [{json:stats},{json:repetition}] = await Promise.all([settings,reviews]);
+  const now = new Date();
+  const M = window.HubStatisticsModel;
+  let chart;
+  if (!Object.keys(stats).some(k => k.startsWith(M.legacyAssignments))) {
+    const allowed = ["blocks", ...diaryEntries([],repetition[planKey]).blocks.map(b => b.id)];
+    const assignments = Object.create(null);
+    for (const [k,v] of Object.entries(stats)) {
+      if (k.startsWith("categories/") && typeof v === "string" && v.trim()) allowed.push(k.slice(11));
+      if (k.startsWith(M.namedAssignments) && v && typeof v === "object") {
+        for (const [name,id] of Object.entries(v)) if (M.activityKey(name) === k) assignments[name] = typeof id === "string" ? id : "";
+      }
+    }
+    const previous = +new Date(shiftDay(dates[0],-dates.length)+"T00:00");
+    let stop = bounds[0];
+    if (+now < bounds.at(-1)) {
+      const elapsed = bounds.slice(1).filter(t=>t<=+now).length;
+      const through = new Date(previous);
+      through.setDate(through.getDate()+elapsed);
+      through.setHours(now.getHours(),now.getMinutes(),now.getSeconds(),now.getMilliseconds());
+      stop = Math.min(stop,+through);
+    }
+    chart = {allowed,assignments,previous:compare && previous < stop ? [previous,stop] : null};
+  }
+  return (await core.historyReport(bounds,false,+now,chart)).facts;
 }
 
 export function invalidateHistory() { homeHistory = fullHistory = undefined; }
@@ -137,15 +161,21 @@ export async function chronosTodayCard(builtIn, now = Date.now()) {
     timer: current?.id ?? null, action: { label: "Открыть", open: "journal" } };
 }
 
+function calendarRange(builtIn, dates) {
+  return builtIn("calendar") && core.dashboard
+    ? core.dashboard("calendar",dates) : readData(builtIn,"calendar");
+}
+
 export async function statisticsReport(first, after, builtIn, state, withTopics = false) {
   const { validDate, occursOn, interval } = window.HubCalendar;
   const dates = reportDates(first, after), start = Date.parse(first);
   const read = (app, keys) => readData(builtIn, app, keys);
-  const [{ json: calendar }, { json: repetition }, { json: lists }, { json: knowledge }, { json: day }, { json: books }, activity, { json: statistics }, facts] = await Promise.all([
-    read("calendar"), read("repetition", repetitionKeys), read("nine-lists"),
+  const settings = read("statistics"), reviewData = read("repetition", repetitionKeys);
+  const [{ json: calendar, occurrences }, { json: repetition }, { json: lists }, { json: knowledge }, { json: day }, { json: books }, activity, { json: statistics }, facts] = await Promise.all([
+    calendarRange(builtIn,dates), reviewData, read("nine-lists"),
     builtIn("knowledge") ? core.dump("knowledge", "notes") : { json: {} },
     core.dump("hub", "day"),
-    read("books"), readChronosActivity(builtIn), read("statistics"), nativeDays(builtIn,dates),
+    read("books"), readChronosActivity(builtIn), settings, nativeDays(builtIn,dates,settings,reviewData, true),
   ]);
 
   const plans = [];
@@ -154,8 +184,8 @@ export async function statisticsReport(first, after, builtIn, state, withTopics 
     const match = interval({ time: event.time, endTime: event.endTime });
     const minutes = match ? match[1] - match[0] : null;
     const repeats = event.repeat && typeof event.repeat === "object";
-    for (const date of repeats ? dates : [event.date]) {
-      if (date < first || date >= after || !occursOn(event, date)) continue;
+    for (const date of occurrences?.[key] ?? (repeats ? dates : [event.date])) {
+      if (date < first || date >= after || (!occurrences && !occursOn(event, date))) continue;
       plans.push({ date, title: event.title, note: typeof event.note === "string" ? event.note : "",
         time: match ? event.time : "", minutes, category: event.category });
     }
@@ -189,7 +219,7 @@ export async function statisticsReport(first, after, builtIn, state, withTopics 
   const inbox = inboxReport(dates, state, lists, knowledge);
   const myDay = dayModel(day, plan, activity, statistics);
   const diary = buildDiary(dates, plan, statistics, activity, facts);
-  return { plans, reviews, ...diaryEntries(dates, plan), inbox,
+  return { plans, reviews, ...(facts?.grouped && {chart:{at:facts.at,days:facts.days,totals:facts.totals,comparison:facts.comparison}}), ...diaryEntries(dates, plan), inbox,
     studyDays: diary.days.map(row => ({
       date: row.date, minutes: row.cells.some((cell, index) => diary.columns[index].type === "blocks" && cell.text !== "—")
         ? row.study / 60000 : null,
@@ -341,7 +371,7 @@ function taskReport(dates, lists) {
 export async function dayReviewSources(date, builtIn) {
   const next = shiftDay(date, 1);
   const [{ json: lists }, { json: calendar }, records] = await Promise.all([
-    readData(builtIn, "nine-lists"), readData(builtIn, "calendar"), readChronosActivity(builtIn),
+    readData(builtIn, "nine-lists"), calendarRange(builtIn,[next]), readChronosActivity(builtIn),
   ]);
   const { occursOn } = window.HubCalendar;
   const all = listRecords(lists), title = record => record.text || record.title || "Без названия";
@@ -445,10 +475,9 @@ export async function chronosCategories(builtIn, first, after, includeTask = fal
 
 export async function statisticsDiary(first, after, builtIn) {
   const dates = reportDates(first, after, 31);
+  const reviewData = readData(builtIn, "repetition", [planKey]), settings = readData(builtIn, "statistics");
   const [{ json: repetition }, { json: statistics }, facts] = await Promise.all([
-    readData(builtIn, "repetition", [planKey]),
-    readData(builtIn, "statistics"),
-    nativeDays(builtIn,dates),
+    reviewData, settings, nativeDays(builtIn,dates,settings,reviewData),
   ]);
   const legacy = Object.keys(statistics).some(k=>k.startsWith("assignments/"));
   const records = !facts || legacy ? await readChronosActivity(builtIn) : [];
@@ -473,13 +502,13 @@ function buildDiary(dates, plan, statistics, records, facts) {
   let oldest = diarySince;
   if (facts) {
     for (const [name,at] of Object.entries(facts.oldest)) {
-      if (!studyColumns.has(categoryFor(activityName(name)))) continue;
+      if (!studyColumns.has(facts.grouped ? name : categoryFor(activityName(name)))) continue;
       const date = localDate(new Date(at));
       if (!oldest || date < oldest) oldest = date;
     }
     for (const [i,day] of days.entries()) {
       for (const [name,ms] of Object.entries(facts.days[i])) {
-        const category = categoryFor(activityName(name));
+        const category = facts.grouped ? name : categoryFor(activityName(name));
         if (studyColumns.has(category)) day.tracked.set(category,(day.tracked.get(category)||0)+ms);
       }
     }

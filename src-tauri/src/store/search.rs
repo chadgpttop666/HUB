@@ -62,7 +62,7 @@ fn unpack(value: Value) -> Value {
 }
 
 // Matches encodeURIComponent(encodeURIComponent(id)) in discovery.js.
-fn card_key(id: &str) -> String {
+pub(super) fn card_key(id: &str) -> String {
     use std::fmt::Write;
     let mut path = String::from(CARD);
     for b in id.bytes() {

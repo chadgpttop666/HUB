@@ -236,3 +236,118 @@ mod tests {
         assert_eq!(facts["previous"], 22);
     }
 }
+
+// The shell resolves assignment keys and supplies local civil boundaries.
+// Send aggregated categories instead of a potentially large list of names.
+fn group_days(facts: &mut Value, assignments: &BTreeMap<String, String>, allowed: &[String]) {
+    let Some(days) = facts["days"].as_array() else {
+        return;
+    };
+    let allowed: std::collections::BTreeSet<_> = allowed.iter().map(String::as_str).collect();
+    let category = |raw: &str| {
+        let name = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        if let Some(id) = assignments.get(&name) {
+            if allowed.contains(id.as_str()) {
+                return id.clone();
+            }
+            return "unassigned".into();
+        }
+        match name.to_lowercase().replace('ё', "е").as_str() {
+            "учусь" | "учеба" | "учебный блок" | "учебные блоки" | "занимаюсь учебой" => {
+                "blocks".into()
+            }
+            _ => "unassigned".into(),
+        }
+    };
+    let mut grouped = Vec::new();
+    let mut totals = Vec::new();
+    for day in days {
+        let mut values = BTreeMap::<String, u64>::new();
+        for (name, ms) in day.as_object().into_iter().flatten() {
+            *values.entry(category(name)).or_default() += ms.as_u64().unwrap_or_default();
+        }
+        totals.push(values.values().sum::<u64>());
+        grouped.push(values);
+    }
+    let mut oldest = BTreeMap::<String, u64>::new();
+    for (name, at) in facts["oldest"].as_object().into_iter().flatten() {
+        if let Some(at) = at.as_u64() {
+            let first = oldest.entry(category(name)).or_insert(at);
+            *first = (*first).min(at);
+        }
+    }
+    facts["days"] = json!(grouped);
+    facts["oldest"] = json!(oldest);
+    facts["totals"] = json!(totals);
+    facts["grouped"] = json!(true);
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct Chart {
+    assignments: BTreeMap<String, String>,
+    allowed: Vec<String>,
+    previous: Option<[u64; 2]>,
+}
+
+impl Store {
+    pub fn chart_report(&self, bounds: &[u64], now: u64, chart: Chart) -> Result<Value, String> {
+        let session = self.session();
+        let generation = self.history.snapshot().0;
+        let mut result = self.history_report(bounds, false, now)?;
+        let facts = &mut result["facts"];
+        // The shell's NFC normalization is significant for decomposed names.
+        // Fall back to the original lookup when normalization might differ.
+        if facts.is_object()
+            && !facts["oldest"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .any(|(s, _)| {
+                    s.chars()
+                        .any(|c| !c.is_ascii() && !('А'..='я').contains(&c) && c != 'Ё' && c != 'ё')
+                })
+        {
+            group_days(facts, &chart.assignments, &chart.allowed);
+            if let Some(previous) = chart.previous {
+                if previous[0] < previous[1] && previous[1] <= bounds[0] {
+                    let prior = self.history_report(&previous, false, now)?;
+                    if let Some(past) = prior["facts"]["days"][0].as_object() {
+                        let baseline = past.values().filter_map(Value::as_u64).sum::<u64>();
+                        let total = facts["totals"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_u64)
+                            .sum::<u64>();
+                        facts["comparison"] = json!({"baseline":baseline,"until":previous[1],
+                            "deltaMinutes":(total/60000) as i64-(baseline/60000) as i64});
+                    }
+                }
+            }
+        }
+        if self.session() != session || !self.is_open() {
+            return Err(LOCKED.into());
+        }
+        if self.history.snapshot().0 != generation {
+            return Ok(json!({"facts":null}));
+        }
+        Ok(result)
+    }
+}
+
+#[test]
+fn categories_match_diary_and_chart_totals() {
+    let mut facts =
+        json!({"days":[{"Учёба":10,"А":7,"Б":3,"В":20},{"Чтение":4}],"oldest":{"А":20,"Б":11}});
+    group_days(
+        &mut facts,
+        &BTreeMap::from([("А".into(), "work".into()), ("Б".into(), "work".into())]),
+        &["work".into()],
+    );
+    assert_eq!(
+        facts["days"][0],
+        json!({"blocks":10,"work":10,"unassigned":20})
+    );
+    assert_eq!(facts["oldest"]["work"], 11);
+    assert_eq!(facts["totals"], json!([40, 4]));
+}

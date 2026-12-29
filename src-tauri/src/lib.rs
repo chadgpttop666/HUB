@@ -87,14 +87,43 @@ async fn search_candidates(window: WebviewWindow, ns: String, queries: Vec<Vec<S
 }
 
 #[tauri::command]
-async fn history_report(window: WebviewWindow, bounds: Vec<u64>, home: bool, now: u64) -> Result<serde_json::Value, String> {
+async fn dashboard(window: WebviewWindow, ns: String, dates: Vec<String>) -> Result<Value, String> {
+    trusted_shell(&window)?;
+    let app = window.app_handle().clone();
+    let session = app.state::<Store>().session();
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Store>().dashboard(session, &ns, &dates)
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn activity_suggestions(window: WebviewWindow, query: String) -> Result<Vec<String>, String> {
+    #[cfg(desktop)]
+    let popup = window.label() == desktop::CHRONOS_POPUP;
+    #[cfg(not(desktop))]
+    let popup = false;
+    if !popup { trusted_shell(&window)?; }
+    let app = window.app_handle().clone();
+    let session = app.state::<Store>().session();
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Store>().activity_suggestions(session, &query)
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn history_report(window: WebviewWindow, bounds: Vec<u64>, home: bool, now: u64, chart: Option<store::Chart>) -> Result<serde_json::Value, String> {
     trusted_shell(&window)?;
     let app = window.app_handle().clone();
     let session = app.state::<Store>().session();
     tauri::async_runtime::spawn_blocking(move || {
         let store = app.state::<Store>();
         if session != store.session() { return Err("Сеанс завершён".into()); }
-        store.history_report(&bounds, home, now)
+        let result = match chart {
+            Some(options) if !home => store.chart_report(&bounds, now, options),
+            _ => store.history_report(&bounds, home, now),
+        }?;
+        if session != store.session() { return Err("Сеанс завершён".into()); }
+        Ok(result)
     }).await.map_err(|error| error.to_string())?
 }
 
@@ -906,6 +935,8 @@ pub fn run() {
             data_dump,
             data_dump_keys,
             knowledge_note_metadata,
+            dashboard,
+            activity_suggestions,
             history_report,
             search_candidates,
             data_get,

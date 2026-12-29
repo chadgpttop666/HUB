@@ -120,24 +120,47 @@ function combinedPlan(event, date, now) {
   return slot[0] < minute ? { ...event, displayInterval: [minute, slot[1]] } : event;
 }
 
-function activityForDay(entries, date, now) {
-  const day = parseIso(date);
-  day.setHours(0, 0, 0, 0);
-  const dayStart = +day;
-  day.setDate(day.getDate() + 1);
-  day.setHours(0, 0, 0, 0);
-  const dayEnd = +day;
+// Display coordinates are wall-clock minutes from the chosen local hour.
+// Keep actual dates and occurrence IDs independent from these coordinates.
+function screenDate(date, time, hour) {
+  return hour && validTime(time) && mins(time) < hour * 60 ? iso(addDays(parseIso(date), -1)) : date;
+}
+
+function displayDay(date, hour, layer, now, byDay, entries) {
+  const offset = hour * 60;
+  const rows = [];
+  if (layer !== "fact") {
+    for (let i = 0; i <= (hour ? 1 : 0); i++) {
+      const actual = iso(addDays(parseIso(date), i));
+      for (const raw of byDay(actual)) {
+        const e = layer === "both" ? combinedPlan(raw, actual, now) : raw;
+        if (!e) continue;
+        const slot = interval(e);
+        if (!slot) { if (!i) rows.push(e); continue; }
+        const shift = i * 1440 - offset;
+        const start = Math.max(0, slot[0] + shift), end = Math.min(1440, slot[1] + shift);
+        if (start < end) rows.push({...e, displayInterval: [start, end]});
+      }
+    }
+  }
+  if (layer !== "plan") rows.push(...activityForDay(entries, date, +now, hour));
+  return rows.sort((a,b) => (interval(a)?.[0] ?? 1440) - (interval(b)?.[0] ?? 1440));
+}
+
+function activityForDay(entries, date, now, hour = 0) {
+  const day = parseIso(date), next = addDays(day, 1);
+  const dayStart = day.setHours(hour, 0, 0, 0), dayEnd = next.setHours(hour, 0, 0, 0);
   const minute = time => {
     const d = new Date(time);
-    return d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60;
+    return (iso(d) === date ? 0 : 1440) + (d.getHours() - hour) * 60 + d.getMinutes() + d.getSeconds() / 60;
   };
   return entries.flatMap(entry => {
     const start = Math.max(entry.startedAt, dayStart), end = Math.min(entry.endedAt ?? now, dayEnd, now);
     if (end <= start) return [];
-    const first = minute(start), last = end === dayEnd ? 1440 : minute(end);
+    const first = start === dayStart ? 0 : minute(start), last = end === dayEnd ? 1440 : minute(end);
     return [{
-      factId: entry.id, title: entry.name, category: "personal", date, color: entry.color,
-      time: hm(new Date(start)), endTime: end === dayEnd ? "24:00" : hm(new Date(end)),
+      factId: entry.id, title: entry.name, category: "personal", date: iso(new Date(start)), color: entry.color,
+      time: hm(new Date(start)), endTime: !hour && end === dayEnd ? "24:00" : hm(new Date(end)),
       live: entry.endedAt === null && end < dayEnd,
       displayInterval: [first, Math.min(1440, Math.max(first + 1 / 60, last))],
     }];

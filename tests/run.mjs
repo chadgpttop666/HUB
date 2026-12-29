@@ -2120,6 +2120,87 @@ await test("Hub API 2: права, устойчивые ID, обновления
   } finally { await api.close(); }
 });
 
+await test("1.13 — подсказки из истории и граница суток в календаре", async () => {
+  const box = await browser.newPage({viewport:{width:390,height:844},hasTouch:true,timezoneId:"Europe/Berlin"});
+  box.setDefaultTimeout(6000);
+  try {
+    await box.clock.setFixedTime(new Date("2026-12-28T02:00:00+01:00"));
+    await box.addInitScript(() => {
+      if (top !== window) return;
+      localStorage.setItem("hubdev-keys","time-test");
+      localStorage.setItem("hubdev-device-entry","time-test");
+    });
+    await box.goto(URL0);
+    await box.waitForFunction(()=>window.__hubShell?.unlocked && window.__hubShell.host?.apps.has("calendar"));
+    await box.evaluate(async () => {
+      const {core} = window.__hubShell;
+      for (let i=0;i<10;i++) {
+        const name = ["Чтение Хайека","Чтение Ротбарда","чтение  Хайека"][i] || "Архив " + i;
+        await core.set("chronos","records/r-" + i,{id:String(i),name,startedAt:1700000000000+i*5000,endedAt:1700000002000+i*5000});
+      }
+      await core.set("chronos","settings/pinned",["Чтение Хайека"]);
+      await core.set("chronos","records/r-cross",{id:"cross",name:"Ночной таймер",
+        startedAt:Date.parse("2026-12-27T23:30:00+01:00"),endedAt:Date.parse("2026-12-28T01:00:00+01:00")});
+      await core.set("calendar","events/night",{id:"night",title:"Ранний рейс",date:"2026-12-28",time:"01:30",
+        reminder:{kind:"normal",minutes:5,at:Date.parse("2026-12-28T01:25:00+01:00")}});
+      await core.set("calendar","events/split",{id:"split",title:"Граница",date:"2026-12-27",time:"08:30",endTime:"09:30"});
+      await window.__hubShell.openApp("chronos");
+    });
+    const journal=box.frameLocator("iframe[data-app=chronos]");
+    const input=journal.locator("#activity"), options=journal.locator(".activity-options:visible [role=option]");
+    await input.fill("чте");
+    await options.nth(1).waitFor();
+    eq(await options.count(),2);
+    await input.fill("хай");
+    await options.first().waitFor();
+    await options.first().tap();
+    eq(await input.inputValue(),"Чтение Хайека");
+    await input.fill("чтение  р");
+    await options.first().waitFor();
+    await input.press("ArrowDown");
+    await input.press("Enter");
+    eq(await input.inputValue(),"Чтение Ротбарда");
+    await input.fill("архив");
+    await options.nth(4).waitFor();
+    eq(await options.count(),5);
+    await input.press("Escape");
+    eq(await options.count(),0);
+    await input.fill("ЧТЕ");
+    await options.first().waitFor();
+    await input.press("Tab");
+    eq(await input.inputValue(),"Чтение Хайека");
+    eq(await box.evaluate(async()=>Object.keys((await window.__hubShell.core.dump("chronos","records")).json).length),11);
+    await box.evaluate(()=>window.__hubShell.openApp("calendar"));
+    const cal=box.frameLocator("iframe[data-app=calendar]");
+    const origin=cal.locator("#day-origin");
+    await cal.locator('#day-list [data-event="night"]').waitFor();
+    eq(await origin.inputValue(),"");
+    await origin.selectOption("9");
+    await cal.locator('#day-picker [data-date="2026-12-27"][aria-current="date"]').waitFor();
+    await cal.locator("#day-list .night-divider").waitFor();
+    await cal.locator('#day-list [data-event="night"]').click();
+    eq(await cal.locator('#event-form [name="date"]').inputValue(),"2026-12-28");
+    await box.keyboard.press("Escape");
+    await cal.locator("#calendar-layer").selectOption("fact");
+    await cal.locator('#day-list [data-activity="cross"]').waitFor();
+    eq(await cal.locator('#day-list [data-activity="cross"]').count(),1);
+    assert((await cal.locator("#day-list").innerText()).includes("23:30–01:00"),"единый интервал");
+    await cal.locator("#calendar-layer").selectOption("both");
+    await cal.locator('[data-view="week"]').click();
+    await cal.locator('[data-column="2026-12-27"] .week-now').waitFor();
+    await cal.locator("#calendar-layer").selectOption("plan");
+    await cal.locator('#week-view [data-event="split"]').first().waitFor();
+    eq(await cal.locator('#week-view [data-event="split"]').count(),2);
+    for(const hour of ["0","23","9"]) {
+      await origin.selectOption(hour);
+      await cal.locator(".week-hours time:first-child").filter({hasText:hour.padStart(2,"0")+":00"}).waitFor();
+    }
+    eq(await box.evaluate(async()=> (await window.__hubShell.core.get("calendar","events/night")).reminder.at),Date.parse("2026-12-28T01:25:00+01:00"));
+    eq(await box.evaluate(()=>window.__hubShell.core.get("calendar","settings/day-start")),9);
+  } finally { await box.close(); }
+});
+
+
 await test("Хронос: импорт без дублей, таймер, статистика и план/факт в календаре", async () => {
   const c = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: "Asia/Yekaterinburg", locale: "ru-RU" });
   const chronos = await c.newPage();
@@ -2157,7 +2238,7 @@ await test("Хронос: импорт без дублей, таймер, ста
     await pickHistory();
     await app.getByText("Добавится 0. Уже есть 2. Пропущено 0.").waitFor();
     await app.getByRole("button", { name: "Отмена" }).click();
-    await app.getByRole("textbox", { name: "Название занятия" }).fill("Пишу доклад");
+    await app.getByRole("combobox", { name: "Название занятия" }).fill("Пишу доклад");
     await app.getByRole("button", { name: "Следующее", exact: true }).click();
     await app.getByRole("heading", { name: "Пишу доклад" }).waitFor();
     await chronos.clock.setFixedTime(new Date("2026-12-01T07:25:00Z"));
@@ -2223,7 +2304,7 @@ await test("Хронос: импорт без дублей, таймер, ста
     await cal.locator("#calendar-layer").press("Control+Alt+j");
     const quick = app.locator("#quick-dialog[open]");
     await quick.waitFor();
-    const pinName = quick.getByRole("textbox", { name: "Название занятия" });
+    const pinName = quick.getByRole("combobox", { name: "Название занятия" });
     for (const name of ["Разрабатываю Хронос", "Учусь"]) {
       await pinName.fill(name);
       await quick.getByRole("button", { name: "Закрепить", exact: true }).click();

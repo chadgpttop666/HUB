@@ -81,7 +81,7 @@ export async function loadFrame(host, id, f) {
     `<script src="${escAttr(base)}_hub/hub-app.js"></script>` +
     `<script src="${escAttr(base)}_hub/hub-ui.js"></script>` +
     (["calendar", "chronos"].includes(id) && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/activity-colors.js"></script><script src="${escAttr(base)}_hub/windowed-list.js"></script>` : "") +
-    (id === "chronos" && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/chronos-time.js"></script>` : "") +
+    (id === "chronos" && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/chronos-time.js"></script><link rel="stylesheet" href="${escAttr(base)}_hub/activity-suggestions.css"><script src="${escAttr(base)}_hub/activity-suggestions.js"></script>` : "") +
     (id === "books" && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/book-score.js"></script>` : "") +
     (["statistics", "chronos"].includes(id) && app.source === "builtin" ? `<script src="${escAttr(base)}_hub/statistics-model.js"></script>` : "");
   const frameHtml = injectPrelude(html, prelude);

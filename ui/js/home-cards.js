@@ -26,7 +26,6 @@ export function repetitionCard(json, now = Date.now()) {
   const decay = -(Array.isArray(weights) && weights.length === 21 && weights.every(Number.isFinite) ? weights[20] : 0.1542);
   const factor = Math.pow(.9, 1 / decay) - 1;
   const topics = settings.mode !== "questions";
-  const labels = topics ? ["тема","темы","тем"] : ["вопрос","вопроса","вопросов"];
   let active = false;
   function due(day) {
     let count = 0;
@@ -44,20 +43,25 @@ export function repetitionCard(json, now = Date.now()) {
     return count;
   }
   const n = due(today);
-  if (!active) return {main:records.size ? "Нет вопросов к повторению" : "База пуста",
-    note:records.size ? "записей в базе: "+records.size : "добавьте первую запись", action:{label:"Открыть",open:"base"}};
-  if (!n) {
-    const tomorrow = due(shiftDay(today,1));
-    return {main:"Всё повторено",note:tomorrow ? "завтра — "+plural(tomorrow,labels) : "завтра ничего",done:true};
-  }
   const days = new Set(log.map(row => row[0]));
   for (const [date,count] of Object.entries(meta.legacyByDay || {})) if (count) days.add(Date.parse(date)/86400000);
   let d = Date.parse(today)/86400000, streak = 0;
   if (!days.has(d)) d--;
   while (days.has(d--)) streak++;
-  const percent = Math.round(100 * log.filter(row => row[2] === 1).length / (log.length || 1));
+  return reviewHeader({active,topics,count:records.size,due:[n,n ? 0 : due(shiftDay(today,1))],
+    total:log.length, remembered:log.filter(row => row[2] === 1).length, streak});
+}
+
+export function reviewHeader({active,topics,count,due:[n,tomorrow],streak,total,remembered}) {
+  const labels = topics ? ["тема","темы","тем"] : ["вопрос","вопроса","вопросов"];
+  if (!active) return {main:count ? "Нет вопросов к повторению" : "База пуста",
+    note:count ? "записей в базе: "+count : "добавьте первую запись", action:{label:"Открыть",open:"base"}};
+  if (!n) {
+    return {main:"Всё повторено",note:tomorrow ? "завтра — "+plural(tomorrow,labels) : "завтра ничего",done:true};
+  }
+  const percent = Math.round(100 * remembered / (total || 1));
   return {main:plural(n,labels)+" к повторению",
-    note:streak ? `серия ${streak} дн. · помню ${percent}%` : log.length ? `помню ${percent}%` : "первая сессия",
+    note:streak ? `серия ${streak} дн. · помню ${percent}%` : total ? `помню ${percent}%` : "первая сессия",
     action:{label:"Начать",open:"rep"}};
 }
 

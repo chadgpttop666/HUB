@@ -63,11 +63,23 @@ function buildCategories(blocks) {
   }
 }
 
+// Keep detail rows for the ledger and export. Use precomputed daily series
+// only while they match the displayed period and there is no moving timer.
+function currentChart() {
+  if (activityDirty || dataDirty || loading || reportPeriod !== range().key || !report?.chart ||
+      records.some(r=>r.endedAt === null)) return null;
+  return report.chart;
+}
 function makeDays({ start, after }, plans, reviews) {
   const days = new Map();
   for (let d = start; d < after; d = nextDate(d, 1)) {
     const date = dateKey(d);
     days.set(date, { date, start: +d, after: +nextDate(d, 1), plan: 0, actual: 0, answers: 0, tracked: new Map(), activities: new Map() });
+  }
+  const chart = currentChart();
+  if (chart) for (const [index,day] of [...days.values()].entries()) {
+    day.actual = chart.totals[index];
+    day.tracked = new Map(Object.entries(chart.days[index]));
   }
   for (const plan of plans) days.get(plan.date).plan += (plan.minutes || 0) * minute;
   for (const review of reviews) days.get(review.date).answers = review.answers;
@@ -85,9 +97,9 @@ function makeDays({ start, after }, plans, reviews) {
     for (let position = from; position < to;) {
       const day = days.get(dateKey(new Date(position)));
       const end = Math.min(to, day.after);
-      day.actual += end - position;
+      if (!chart) day.actual += end - position;
       day.activities.set(name, (day.activities.get(name) || 0) + end - position);
-      day.tracked.set(category, (day.tracked.get(category) || 0) + end - position);
+      if (!chart) day.tracked.set(category, (day.tracked.get(category) || 0) + end - position);
       position = end;
     }
   }
@@ -361,13 +373,15 @@ function renderTrend(days,total){
     through.setHours(now.getHours(),now.getMinutes(),now.getSeconds(),now.getMilliseconds());
     stop=Math.min(stop,+through);
   }
-  let baseline = 0;
-  for (const part of window.HubStatisticsModel.intervals(records, +previous, stop, +now)) {
+  const comparison = currentChart()?.comparison;
+  const match = comparison?.until === stop;
+  let baseline = match ? comparison.baseline : 0;
+  if (!match) for (const part of window.HubStatisticsModel.intervals(records, +previous, stop, +now)) {
     baseline += part.end - part.start;
   }
   const title=$("trend-title"), note=$("trend-note"), chart=$("trend-days");
   const periodName={day:"вчера",week:"неделей ранее",month:"30 днями ранее"}[period];
-  const difference=Math.floor(total/minute)-Math.floor(baseline/minute);
+  const difference=match ? comparison.deltaMinutes : Math.floor(total/minute)-Math.floor(baseline/minute);
   const peak=Math.max(...days.map(day=>day.actual));
   if(now<start){
     title.textContent="Период ещё не начался";
@@ -721,13 +735,13 @@ $("export-form").onsubmit = e => {
   $("export-dialog").close();
 };
 
-hub.on("stats.activity-changed", () => { resetDiaryHistory(); activityDirty = true; void refresh(); });
+hub.on("stats.activity-changed", () => { resetDiaryHistory(); activityDirty = true; if (report) delete report.chart; void refresh(); });
 hub.on("stats.report-changed", () => { resetDiaryHistory(); dataDirty = true; void refresh(); });
 hub.on("app.visibility", visible => { if (visible) { render(); void refresh(); } });
 hub.data.watch(categoryDisplayKey, render);
-hub.data.watch("categories/", () => { void loadCategories().then(render).catch(showError); });
-hub.data.watch(legacyAssignments, render);
-hub.data.watch(namedAssignments, render);
+hub.data.watch("categories/", () => { if (report) delete report.chart; void loadCategories().then(render).catch(showError); });
+hub.data.watch(legacyAssignments, () => { if (report) delete report.chart; render(); });
+hub.data.watch(namedAssignments, () => { if (report) delete report.chart; render(); });
 setInterval(() => { if (hub.visible && records.some(record => record.endedAt === null)) render(); }, 60000);
 H.icons(document.body);
 void loadCategories().then(() => { showScreen(hub.stats.initialScreen === "overview" ? "overview" : "dashboard"); }).catch(showError);

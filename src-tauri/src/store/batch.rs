@@ -279,6 +279,7 @@ impl Store {
         let mut saved = Vec::new();
         let mut names = Vec::new();
         for (name, change, _) in prepared {
+            self.dashboard.mark(&ns, &name);
             self.history.mark(&ns, &name);
             self.search.mark(&ns, &name);
             saved.push(change.map(|c| {

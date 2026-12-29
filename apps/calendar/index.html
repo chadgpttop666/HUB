@@ -33,7 +33,7 @@
     </div>
   </div>
   <div class="calendar-toolbar">
-    <select class="hub-input" id="calendar-layer" aria-label="Что показать в календаре">
+    <select class="hub-input" id="calendar-layer" disabled aria-label="Что показать в календаре">
       <option value="plan">События</option><option value="fact">Хронос</option><option value="both">Вместе</option>
     </select>
     <div class="hub-segmented" aria-label="Что показать в календаре">
@@ -41,6 +41,10 @@
       <button type="button" data-layer="fact">Хронос</button>
       <button type="button" data-layer="both" aria-pressed="true">Вместе</button>
     </div>
+    <label class="day-origin">Начинать день с
+      <select class="hub-input" id="day-origin" disabled aria-describedby="day-origin-help"><option value="">Авто</option></select>
+    </label>
+    <span class="hub-hint" id="day-origin-help"></span>
     <p id="activity-error" class="hub-hint hub-hint--error" role="status" hidden></p>
   </div>
   <section id="day-view" hidden>

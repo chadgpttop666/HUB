@@ -6,6 +6,7 @@ const H = window.HubUI;
 const $ = id => document.getElementById(id);
 const { canResume } = window.HubChronosTime;
 const pin = $("pin-window"), input = $("quick-input"), dialog = $("start-dialog");
+const suggestions = window.HubActivitySuggestions.bind(input,query => T.core.invoke("activity_suggestions",{query}));
 const buttons = [...document.querySelectorAll("[data-action]")];
 const sameName = (a, b) => a.toLocaleLowerCase("ru") === b?.toLocaleLowerCase("ru");
 let view = { pins: [] }, busy = false, refreshing = false, dirty = false, loaded = false, editedId, renderedPins;
@@ -172,8 +173,8 @@ async function loadTheme() {
 
 H.icons(document.body);
 const refreshTheme = () => void loadTheme().catch(console.warn);
-T.event.listen("hub://chronos-store", () => { void refresh(); refreshTheme(); });
-T.event.listen("hub://data-changed", ({ payload }) => { if (payload?.namespaces?.includes("chronos")) void refresh(); });
+T.event.listen("hub://chronos-store", () => { suggestions.close(); input.value = ""; void refresh(); refreshTheme(); });
+T.event.listen("hub://data-changed", ({ payload }) => { if (payload?.namespaces?.includes("chronos")) { suggestions.close(); void refresh(); } });
 T.event.listen("hub://chronos-shown", () => { if (!dialog.open) input.focus(); if (!loaded) void refresh(); });
 window.addEventListener("storage", event => { if (["hub:theme", "hub:theme-phase", "hub:theme-schedule"].includes(event.key)) refreshTheme(); });
 setInterval(tick, 1000);

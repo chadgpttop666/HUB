@@ -1,4 +1,4 @@
-import { header, repetitionCard } from "./home-cards.js";
+import { header, repetitionCard, reviewHeader } from "./home-cards.js";
 import { measure } from "./performance.js";
 import { importNote, visibleNotes } from "./knowledge-import.js";
 import { core } from "./core.js";
@@ -92,6 +92,8 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
     if (dayDate() === today) return;
     date = today = dayDate();
     invalidate("chronos");
+    invalidate("calendar");
+    invalidate("repetition");
     paint();
     void myDay.load();
   }
@@ -199,8 +201,29 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
     clearTimeout(refreshTimer);
     refreshTimer = setTimeout(refresh, 60);
   }
+  function calendarDays() {
+    const monday = shiftDay(date, -((new Date(date + "T12:00").getDay() + 6) % 7));
+    return Array.from({length:7},(_,i) => shiftDay(monday,i));
+  }
+  function selectDay(next) {
+    date = next;
+    if (core.dashboard && !calendarDays().every(d => data.calendar?.days?.includes(d))) invalidate("calendar");
+    paint();
+  }
   async function read(id, patch) {
     if (id === "clock") return chronosCategories(builtIn, undefined, undefined, true);
+    if (core.dashboard) {
+      const days = id === "calendar" ? [...calendarDays(),today,shiftDay(today,1)] : [];
+      if (id === "repetition") {
+        const reviewDay = dayDate(new Date(Date.now() - 4 * 3600000));
+        days.push(reviewDay,shiftDay(reviewDay,1),today);
+      }
+      const snapshot = await core.dashboard(id,days);
+      if (id === "knowledge") return {json:Object.fromEntries(await visibleNotes(false,snapshot.json))};
+      if (snapshot.review) return {...snapshot,card:reviewHeader(snapshot.review)};
+      if (id === "repetition") return {card:repetitionCard(snapshot.json),json:{"localstorage/tb-log":snapshot.json["localstorage/tb-log"] || []}};
+      return {...snapshot,days};
+    }
     if (id === "knowledge") return { json: Object.fromEntries(await visibleNotes()) };
     if (id === "repetition") {
       const [cards, stats] = await Promise.all([core.dump(id,"localstorage",true), core.dumpKeys(id,["localstorage/tb-log","localstorage/tb-meta"])]);
@@ -627,13 +650,14 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
     );
   }
   function calendar(size) {
+    const {occurrences,days} = data.calendar;
+    const week = calendarDays();
+    if (days && !week.every(d => days.includes(d))) return note("Загружаем неделю…");
     const all = values(data.calendar.json, "events");
     const events = (d) =>
       all
-        .filter((e) => window.HubCalendar.occursOn(e, d))
+        .filter((e) => occurrences ? occurrences["events/"+e.id]?.includes(d) : window.HubCalendar.occursOn(e, d))
         .sort((a, b) => (a.time || "99").localeCompare(b.time || "99"));
-    const monday = shiftDay(date, -((new Date(date + "T12:00").getDay() + 6) % 7));
-    const week = Array.from({ length: 7 }, (_, i) => shiftDay(monday, i));
     const day = events(date),
       now = Date.now();
     const future = day.filter((e) => date !== today || !e.time || +new Date(date + "T" + e.time) >= now);
@@ -666,7 +690,7 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
   function eventForm(id) {
     const snapshot = data.calendar,
       e = snapshot.json["events/" + id];
-    if (e?.repeat || e?.reminder || e?.sourceApp) return openApp("calendar", { open: "event", id }, "app.open");
+    if (e?.repeat || e?.reminder || e?.sourceApp) return openApp("calendar", { open: "event", id, date }, "app.open");
     form(
       e ? "Изменить событие" : "Новое событие",
       input("title", "Название", e?.title, "text", "required maxlength=180") +
@@ -888,6 +912,10 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
       case "challenges":
         return challenges();
       case "repetition": {
+        if (db.review) {
+          const {answers,correct} = db.review;
+          return note("Ответов сегодня · " + answers + (answers ? " · Помню " + Math.round(100 * correct / answers) + "%" : ""));
+        }
         const log = db.json["localstorage/tb-log"] || [];
         const answers = log.filter((e) => e?.[0] === Date.parse(today) / 86400000 && [0, 1].includes(e[2]));
         return note(
@@ -1115,8 +1143,7 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
       case "next":
       case "today":
       case "date":
-        date = action === "today" ? today : action === "date" ? id : shiftDay(date, action === "prev" ? -1 : 1);
-        paint();
+        selectDay(action === "today" ? today : action === "date" ? id : shiftDay(date, action === "prev" ? -1 : 1));
         return;
       case "event":
         return eventForm(id);
@@ -1128,8 +1155,8 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
         return transfer(state.visibleItems().find((i) => i.id === id));
       case "stop":
         return host().stopChronosTimer(id);
-      case "start":
-        return form(
+      case "start": {
+        const dlg = form(
           "Начать занятие",
           input("name", "Занятие", "", "text", "required maxlength=180") +
             (builtIn("statistics")
@@ -1141,6 +1168,21 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
           (f) => start(f.get("name"), f.get("category")),
           "Старт",
         );
+        let index;
+        const lookup = core.activitySuggestions || (query => {
+          index ??= core.dump("chronos").then(({json}) => window.HubActivitySuggestions.index(
+            values(json,"records"),json["settings/pinned"] || []));
+          return index.then(find => find(query));
+        });
+        const hints = window.HubActivitySuggestions.bind(dlg.querySelector('[name="name"]'), lookup);
+        const changed = ({detail}) => { if (detail.ns === "chronos") { index = null; hints.close(); } };
+        window.addEventListener("hub-records-written",changed);
+        dlg.addEventListener("close",() => {
+          window.removeEventListener("hub-records-written",changed);
+          hints.dispose();
+        },{once:true});
+        return dlg;
+      }
       case "play":
         return start(r.text, null, r.id);
       case "recent":
@@ -1185,9 +1227,8 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
   });
   box.addEventListener("change", (e) => {
     if (active && e.target.matches("[data-plan]") && window.HubCalendar.validDate(e.target.value)) {
-      date = e.target.value;
       e.target.blur();
-      paint();
+      selectDay(e.target.value);
     }
   });
   box.addEventListener("input", (e) => {

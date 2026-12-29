@@ -45,12 +45,36 @@ async function remove(event) {
 const byDay = date => [...(dates.get(date) || []), ...repeating].filter(e => occursOn(e, date))
   .map(e => e.repeat ? { ...e, date, occurrence: date } : e)
   .sort((a, b) => (a.time || "99").localeCompare(b.time || "99"));
+const origin = $("day-origin"), originKey = "settings/day-start";
+let startHour = null;
+const dateAt = (date, time) => screenDate(date, time, startHour || 0);
+const screenToday = () => dateAt(today(), hm(new Date()));
+const screenMinute = now => (mins(hm(now)) + 1440 - (startHour || 0) * 60) % 1440;
+const midnightLabel = date => "00:00 · " + dateLabel(iso(addDays(parseIso(date), 1))) + " · +1 день";
+for (let hour = 0; hour < 24; hour++) origin.add(new Option(pad(hour) + ":00", String(hour)));
+function setOrigin(value, initial = false) {
+  const follow = initial ? !hub.resume : selected === screenToday();
+  startHour = Number.isInteger(value) && value >= 0 && value <= 23 ? value : null;
+  origin.value = startHour === null ? "" : String(startHour);
+  const clock = pad(startHour) + ":00";
+  $("day-origin-help").textContent = startHour === null ? "" :
+    "С " + clock + " выбранного дня до " + clock + " следующего дня";
+  if (follow) selected = screenToday();
+}
+origin.onchange = async () => {
+  const value = origin.value === "" ? "auto" : Number(origin.value);
+  origin.disabled = true;
+  try { await hub.data.set(originKey, value); setOrigin(value); render(); }
+  catch (error) { origin.value = startHour === null ? "" : String(startHour); H.toast(error.message, {tone:"danger"}); }
+  finally { origin.disabled = false; }
+};
+hub.data.watch(originKey, (changes, {source}) => {
+  if (source !== "local") for (const change of changes) if (change.key === originKey) {
+    setOrigin(change.value); layoutChanged();
+  }
+});
 function visibleOn(date, now) {
-  const plan = layer === "fact" ? [] : byDay(date);
-  if (layer === "plan") return plan;
-  const fact = activityForDay(activities, date, +now);
-  const future = layer === "both" ? plan.map(e => combinedPlan(e, date, now)).filter(Boolean) : [];
-  return [...future, ...fact].sort((a, b) => (interval(a)?.[0] ?? 1440) - (interval(b)?.[0] ?? 1440));
+  return displayDay(date, startHour || 0, layer, now, byDay, activities);
 }
 const weekDates = () => Array.from({ length: 7 }, (_, i) => addDays(monday(parseIso(selected)), i));
 const view = () => preference || (narrow.matches || hub.platform === "phone" ? "day" : "week");
@@ -67,7 +91,7 @@ function dayButtons(days, compact) {
     const date = iso(d);
     const occasions = window.HubOccasions?.onDate(date).length;
     const label = weekdays[i] + " " + d.getDate() + " · " + dateLabel(date) + (occasions ? ` · Памятные даты: ${occasions}` : "");
-    return `<button type="button" data-date="${date}" aria-pressed="${date === selected}" ${date === today() ? 'aria-current="date"' : ""} aria-label="${escape(label)}"><span>${weekdays[i]}</span>${compact ? " " + d.getDate() : ` <strong>${d.getDate()}</strong>`}${occasions ? '<span class="occasion-mark" aria-hidden="true"></span>' : ""}</button>`;
+    return `<button type="button" data-date="${date}" aria-pressed="${date === selected}" ${date === screenToday() ? 'aria-current="date"' : ""} aria-label="${escape(label)}"><span>${weekdays[i]}</span>${compact ? " " + d.getDate() : ` <strong>${d.getDate()}</strong>`}${occasions ? '<span class="occasion-mark" aria-hidden="true"></span>' : ""}</button>`;
   }).join("");
 }
 function eventAttrs(e) {
@@ -89,41 +113,40 @@ function renderDay(days, date) {
   $("day-occasions").innerHTML = window.HubOccasions?.badges(selected) || "";
   $("day-occasions").hidden = !$("day-occasions").childElementCount;
   const list = visibleOn(selected, date), now = hm(date);
-  let marker = selected === today() && list.some(e => validTime(e.time));
-  const line = `<li class="now"><time>${now}</time><span class="now-line"></span></li>`;
-  const rows = [];
-  for (const e of list) {
+  const minute = screenMinute(date), current = screenToday();
+  const rows = list.map(e => {
     const t = interval(e);
-    const show = marker && (!t || mins(now) < t[0]);
-    if (show) marker = false;
-    const past = t && (selected < today() || selected === today() && t[1] <= mins(now));
-    if (show) rows.push(null);
-    rows.push({e,past});
-  }
-  if (marker) rows.push(null);
-  window.HubRows($("day-list"),rows,item=>item ? row(item.e,item.past) : line);
+    return {e, at:t?.[0] ?? 1440, past:t && (selected < current || selected === current && t[1] <= minute)};
+  });
+  if (selected === current && rows.some(r => r.at < 1440)) rows.push({at:minute, html:
+    `<li class="now"><time>${now}</time><span class="now-line"></span></li>`});
+  if (startHour && rows.length) rows.unshift({at:1440 - startHour * 60, html:
+    `<li class="night-divider">${midnightLabel(selected)}</li>`});
+  rows.sort((a,b) => a.at - b.at);
+  window.HubRows($("day-list"),rows,item=>item.html || row(item.e,item.past));
   $("day-empty").hidden = list.length > 0;
-  $("day-empty").textContent = layer === "fact" || layer === "both" && selected < today() ? "Нет записей Хроноса." : "Событий нет.";
+  $("day-empty").textContent = layer === "fact" || layer === "both" && selected < current ? "Нет записей Хроноса." : "Событий нет.";
 }
 
 function renderWeek(days, date) {
   const lists = days.map(d => visibleOn(iso(d), date));
   const blocks = lists.map(list => layoutIntervals(list.filter(e => validTime(e.time))));
   const timed = blocks.flat();
-  const first = Math.min(8, ...timed.map(b => Math.floor(b.start / 60)));
-  const last = Math.max(20, ...timed.map(b => Math.ceil(b.end / 60)));
+  const first = startHour !== null ? 0 : Math.min(8, ...timed.map(b => Math.floor(b.start / 60)));
+  const last = startHour !== null ? 24 : Math.max(20, ...timed.map(b => Math.ceil(b.end / 60)));
   const grid = $("week-view");
   const untimed = lists.map(list => list.filter(e => !validTime(e.time)));
-  const hours = Array.from({ length: last - first }, (_, i) => `<time>${pad(first + i)}:00</time>`).join("");
+  const hours = Array.from({ length: last - first }, (_, i) => `<time>${pad((first + i + (startHour || 0)) % 24)}:00</time>`).join("");
   grid.innerHTML = `<div class="week-board" style="--hour-count:${last - first}">
     <div class="week-days"><span></span>${dayButtons(days, true)}</div>
     ${untimed.some(list => list.length) ? `<div class="week-all-day"><div class="hub-muted">Без времени</div>${untimed.map(list =>
       `<div>${list.map(e => `<button ${eventAttrs(e)} style="${colorStyle(e)}" title="${escape(e.title)}">${escape(e.title)}</button>`).join("")}</div>`).join("")}</div>` : ""}
     <div class="week-body"><div class="week-hours">${hours}</div>
     ${days.map((d, i) => {
-      const current = iso(d) === today(), minute = mins(hm(new Date()));
-      return `<div class="week-column" role="group" aria-label="${escape(dateLabel(iso(d)))}" ${current ? "data-current" : ""}>${
-        blocks[i].map(({ event: e, start, end, lane, lanes }) => {
+      const current = iso(d) === screenToday(), minute = screenMinute(date);
+      return `<div class="week-column" data-column="${iso(d)}" data-first="${first}" role="group" aria-label="${escape(dateLabel(iso(d)))}" ${current ? "data-current" : ""}>${
+        startHour ? `<span class="week-midnight" style="top:calc(var(--hour) * ${24 - startHour})" title="${midnightLabel(iso(d))}">${shortDate.format(addDays(d, 1))} · +1</span>` : ""
+      }${blocks[i].map(({ event: e, start, end, lane, lanes }) => {
           const span = 100 / lanes;
           return `<button ${eventAttrs(e).replace('class="event-button"', `class="event-button week-event${end - start < 45 ? " short" : ""}"`)}
             style="${colorStyle(e)}top:calc(var(--hour) * ${(start - first * 60) / 60});height:calc(var(--hour) * ${(end - start) / 60});left:calc(${lane * span}% + 2px);width:calc(${span}% - 4px)"
@@ -174,7 +197,7 @@ function card() {
 }
 
 function choose(date) { selected = date; render(); }
-$("today-btn").onclick = () => choose(today());
+$("today-btn").onclick = () => choose(screenToday());
 $("prev").onclick = () => choose(iso(addDays(parseIso(selected), -7)));
 $("next").onclick = () => choose(iso(addDays(parseIso(selected), 7)));
 function layoutChanged() {
@@ -183,7 +206,7 @@ function layoutChanged() {
 }
 narrow.addEventListener("change", layoutChanged);
 hub.data.watch(activityColors.prefix, layoutChanged);
-hub.today.onAction(() => choose(today()));
+hub.today.onAction(() => choose(screenToday()));
 async function refreshActivity() {
   if (!hub.visible || layer === "plan" || !activityDirty || activityLoading) return;
   activityLoading = true;
@@ -209,6 +232,16 @@ hub.on("app.visibility", visible => {
 });
 document.addEventListener("click", e => {
   const button = e.target.closest("button");
+  if (!button && e.target.matches(".week-column")) {
+    const column = e.target, rect = column.getBoundingClientRect();
+    const hour = parseFloat(getComputedStyle(column).getPropertyValue("--hour"));
+    const minutes = (Number(column.dataset.first) + (startHour || 0)) * 60 + Math.floor((e.clientY - rect.top) / hour * 4) * 15;
+    const day = iso(addDays(parseIso(column.dataset.column), Math.floor(minutes / 1440)));
+    edit();
+    eventForm.date.value = day;
+    eventForm.time.value = pad(Math.floor(minutes / 60) % 24) + ":" + pad(minutes % 60);
+    return;
+  }
   if (!button) return;
   if (button.dataset.view) { preference = button.dataset.view; render(); }
   if (button.dataset.layer) {
@@ -272,6 +305,7 @@ function edit(e, occurrence = "") {
   editSnapshot = e;
   editOccurrence = occurrence;
   $("event-title").textContent = e?.repeat ? "Серия событий" : e ? "Событие" : "Новое событие";
+  if (occurrence) $("event-title").textContent += " · " + dateLabel(occurrence);
   $("event-error").textContent = "";
   $("event-delete").hidden = !e;
   $("event-delete").textContent = e?.repeat ? "Удалить серию" : "Удалить";
@@ -344,7 +378,7 @@ $("event-form").onsubmit = async e => {
     await save(event);
     if (fields.colorScope === "name") await activityColors.set(hub.data, event.title, fields.customColor ? fields.color : undefined);
     $("event-dialog").close();
-    choose(keepRule && editOccurrence ? editOccurrence : event.date || selected);
+    choose(event.date ? dateAt(keepRule && editOccurrence ? editOccurrence : event.date, event.time) : selected);
     const warning = !event.repeat && event.reminder?.at <= Date.now() ? "Время напоминания прошло" : permissionText(event.reminder?.kind);
     if (warning) H.toast(warning, { icon: "bell" });
   } catch (err) { $("event-error").textContent = String(err.message || err); }
@@ -559,12 +593,14 @@ $("import-undo").onclick = async () => {
 };
 
 const ready = (async () => {
+  setOrigin(await hub.data.get(originKey), true);
   const keys = await hub.data.keys("events/");
   for (const key of keys) {
     const e = hub.data.peek(key) ?? await hub.data.get(key);
     if (e?.id && typeof e.title === "string") updateEvent(e.id, e);
   }
   lastImport = await hub.data.get("device/calendar-import");
+  origin.disabled = $("calendar-layer").disabled = false;
   hub.onSuspend?.(()=>importing || activityLoading || window.HubOccasions?.busy() ? null : {
     selected, preference, layer, occasions: !$("occasions-panel").hidden,
     query: $("occasions-search").value, kind: $("occasions-kind").value
@@ -585,7 +621,11 @@ hub.apps?.onOpen(async action => {
   await ready;
   if (action.open === "date" && validDate(action.date)) { choose(action.date); return; }
   const event = action.open === "event" && events.get(action.id);
-  if (event) { choose(event.date || selected); if (!$("event-dialog").open) edit(event); }
+  if (event) {
+    const occurrence = event.repeat && validDate(action.date) && occursOn(event, action.date) ? action.date : "";
+    choose(event.date ? dateAt(occurrence || event.date, event.time) : selected);
+    if (!$("event-dialog").open) edit(event, occurrence);
+  }
 });
 hub.inbox.onItem(async item => {
   await ready;
@@ -600,7 +640,7 @@ hub.inbox.onItem(async item => {
   }
   await save({ id, title: p.title, date: p.date, time: validTime(p.time) ? p.time : "", note: "", category: "personal", inboxId: item.id, created: Date.now(),
     ...(attachments.length ? { attachments } : {}) });
-  choose(p.date || selected);
+  choose(p.date ? dateAt(p.date, p.time) : selected);
   H.toast(p.date ? `${dateLabel(p.date)} · ${p.title}` : `Без даты · ${p.title}`, { icon: "calendar" });
 });
 

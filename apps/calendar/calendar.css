@@ -145,3 +145,12 @@ html[data-calendar-platform="phone"] .calendar-head h1 { display: none; }
   #calendar-layer+.hub-segmented {display:none}
   .calendar .calendar-toolbar {margin-block:8px}
 }
+.day-origin { display:flex; align-items:center; gap:var(--space-2); font-size:var(--font-size-sm); }
+.day-origin select { inline-size:auto; }
+#day-origin-help:empty { display:none; }
+.timeline > li.night-divider, .week-midnight {
+  display:block; border-top:1px dashed var(--accent); color:var(--text-muted);
+  font-size:var(--font-size-xs); padding:var(--space-1);
+}
+.week-midnight { position:absolute; inline-size:100%; pointer-events:none; text-align:center; }
+.week-column { cursor:crosshair; }
