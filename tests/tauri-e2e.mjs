@@ -390,6 +390,8 @@ try {
     assert(await pc.js(async () => {
       const now = Date.now(), bounds = [now-86400000,now+1];
       const {core} = window.__hubShell;
+      const {json} = await core.dashboard("calendar",["2026-12-28"]);
+      if (!json || !(await core.activitySuggestions("отдельного")).includes("Занятие из отдельного окна")) return false;
       const home = await core.historyReport(bounds,true,now);
       const report = await core.historyReport(bounds,false,now);
       const hits = await core.searchCandidates("chronos",[["отдельного","окна"]],[]);

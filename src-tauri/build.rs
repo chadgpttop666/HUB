@@ -5,6 +5,8 @@ fn main() {
         "data_dump_keys",
         "knowledge_note_metadata",
         "search_candidates",
+        "dashboard",
+        "activity_suggestions",
         "history_report",
         "data_get",
         "data_stat",

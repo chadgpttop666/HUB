@@ -17,6 +17,7 @@
     "core:window:allow-set-always-on-top",
     "allow-data-get",
     "allow-chronos-quick-view",
+    "allow-activity-suggestions",
     "allow-chronos-quick-action"
   ]
 }
