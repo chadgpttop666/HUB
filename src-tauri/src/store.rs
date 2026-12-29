@@ -135,6 +135,7 @@ pub struct Dump {
 enum Projection<'a> {
     Full,
     Startup,
+    Manifests,
     Fields(&'a [&'a str]),
     Search { store: &'a Store, session: u64 },
 }
@@ -812,6 +813,10 @@ impl Store {
         Ok(out)
     }
 
+    pub fn app_manifests(&self) -> Result<Dump, String> {
+        self.dump_dir("hub", Some("apps"), Projection::Manifests)
+    }
+
     /// Ключи под конкретным префиксом. Планировщик не читает всю корзину и настройки.
     pub fn dump_prefix(&self, ns: &str, prefix: &str) -> Result<Dump, String> {
         self.dump_dir(ns, Some(prefix), Projection::Full)
@@ -1095,7 +1100,7 @@ fn walk(dir: &Path, ns: &str, prefix: &mut Vec<String>, out: &mut Dump, dkey: &D
         Err(e) if searching && e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(format!("{}: {e}", dir.display())),
     };
-    entries.sort_by_key(|e| e.file_name());
+    entries.sort_by_cached_key(|e| e.file_name());
     for entry in entries {
         projection.check_session()?;
         let name = entry.file_name().to_string_lossy().to_string();
@@ -1106,6 +1111,8 @@ fn walk(dir: &Path, ns: &str, prefix: &mut Vec<String>, out: &mut Dump, dkey: &D
             Err(e) => return Err(e.to_string()),
         };
         if ft.is_dir() {
+            // apps/<id>/manifest is the only file needed by the launcher.
+            if matches!(projection, Projection::Manifests) && prefix.len() >= 2 { continue; }
             if let Some(seg) = decode_segment(&name) {
                 if ns == "hub" && prefix.is_empty() && matches!(projection, Projection::Startup)
                     && !matches!(seg.as_str(), "cards" | "inbox" | "inbox-metrics" | "deliveries" | "conflicts" | "sync-folders" | "themes") {
@@ -1125,6 +1132,7 @@ fn walk(dir: &Path, ns: &str, prefix: &mut Vec<String>, out: &mut Dump, dkey: &D
             continue; // .type, .tmp и чужие файлы
         };
         let Some(seg) = decode_segment(stem) else { continue };
+        if matches!(projection, Projection::Manifests) && (prefix.len() != 2 || seg != "manifest") { continue; }
         let key = if prefix.is_empty() { seg } else { format!("{}/{}", prefix.join("/"), seg) };
         if searching && !search_key(ns, &key) { continue; }
         if !ft.is_file() { return Err(format!("Недопустимый файл данных: {ns}/{key}")); }
@@ -1156,7 +1164,7 @@ fn walk(dir: &Path, ns: &str, prefix: &mut Vec<String>, out: &mut Dump, dkey: &D
                 other => other?,
             };
             match projection {
-                Projection::Full | Projection::Startup => {}
+                Projection::Full | Projection::Startup | Projection::Manifests => {}
                 Projection::Fields(fields) => {
                     let Some(object) = value.as_object_mut() else { continue };
                     object.retain(|name, _| fields.contains(&name.as_str()));
@@ -1351,6 +1359,24 @@ mod tests {
         assert!(dump.basis.contains_key("records/removed"));
         assert!(!dump.basis.contains_key("missing"));
         assert_eq!(s.dump_prefix("app", "records").unwrap().basis, dump.basis);
+    }
+
+    #[test]
+    fn launcher_only_reads_top_level_app_manifests() {
+        let (_dir, s) = store();
+        let k = "apps/example/manifest";
+        let nested = "apps/example/releases/v1/manifest";
+        s.set_json("hub", k, &json!({"id":"example"})).unwrap();
+        s.set_json("hub", "apps/example/state", &json!(true)).unwrap();
+        s.set_json("hub", nested, &json!({})).unwrap();
+        fs::write(s.key_base("hub", nested).unwrap().with_extension("json"), b"broken").unwrap();
+        let apps = s.app_manifests().unwrap();
+        assert_eq!(apps.json.len(), 1);
+        assert_eq!(apps.json[k]["id"], "example");
+        assert!(apps.basis.is_empty() && apps.blobs.is_empty());
+        assert!(s.dump_prefix("hub", "apps").is_err());
+        fs::write(s.key_base("hub", k).unwrap().with_extension("json"), b"broken").unwrap();
+        assert!(s.app_manifests().is_err());
     }
 
     #[test]

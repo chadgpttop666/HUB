@@ -168,7 +168,7 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
     const pinned = visible.filter((c) => c.pinned);
     box.toggleAttribute("data-pair", pinned.length === 2 && pinned.every((c) => c.size === "11"));
     expanded = open;
-    box.dataset.device = key();
+    if (box.dataset.device !== key()) box.dataset.device = key();
     return [ordered.filter((_, i) => visible[i].pinned), ordered.filter((_, i) => !visible[i].pinned)];
   }
   function sources(id) {
@@ -893,7 +893,7 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
       const id = card.dataset.card,
         c = config.find((x) => x.id === id);
       if (!c) continue;
-      card.dataset.size = c.size;
+      if (card.dataset.size !== c.size) card.dataset.size = c.size;
       card.toggleAttribute("data-pinned", !!c.pinned);
       let body = card.querySelector(".mw-body");
       if (card.hidden) {
@@ -947,7 +947,7 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
         firstPaint = undefined;
         if (session === epoch && active) {
           clearTimeout(refreshTimer);
-          refreshTimer = setTimeout(refresh,0);
+          refreshTimer = setTimeout(refresh, 60);
         }
       });
     } else if (firstPaint === undefined) refresh();

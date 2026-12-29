@@ -117,9 +117,13 @@ export function openCommand(ctx) {
   const input = dlg.querySelector("#cmd-q"), list = dlg.querySelector("#cmd-list");
   const failure = dlg.querySelector("[role=alert]");
   const scope=dlg.querySelector(".cmd-filter select");
-  scope.onchange=()=>{ pages.clear(); active=0; render(); input.focus(); };
+  scope.onchange=()=>{
+    if (loadedScope || pending) invalidate();
+    else { pages.clear(); active=0; render(); }
+    input.focus();
+  };
   const pages = new Map();
-  let all, pending=false, dirty=false, timer;
+  let all, loadedScope="", pending=false, dirty=false, timer;
   let rows = [], active = 0, groupStarts = [], alt = null;
 
   const done = fn => {
@@ -229,10 +233,11 @@ export function openCommand(ctx) {
       const current = () => !dirty && dlg.open && ctx.active();
       await ctx.ready();
       if (!current()) return;
-      const data = await collect(ctx.enabled, current, ctx.items(), queries);
+      const source = scope.value;
+      const data = await collect(ctx.enabled, current, ctx.items(), queries, source);
       if (current()) {
         if (filtered(data) && query !== input.value) dirty = true;
-        else { all = data; active = 0; render(); }
+        else { all = data; loadedScope = source; active = 0; render(); }
       }
     } catch {
       if (dlg.open && !dirty) {

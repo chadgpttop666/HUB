@@ -469,6 +469,12 @@ try {
     assert(!readFileSync(join(pc.dataDir, "pending", pend[0])).toString("latin1").includes("секрет"), "на диске не читается");
     await pc.js(async () => { document.querySelector(".shell-lock").click(); return true; });
     await pc.until(has, 3000, "поле пароля", ".hub-lock__form:not([hidden]) input");
+    assert(await pc.js(async password => {
+      const {core} = window.__hubShell;
+      let seen = false;
+      const opened = await core.autoUnlock(password, () => { seen = true; return false; });
+      return seen && !opened && !(await core.status()).unlocked;
+    }, PW), "отменённое подтверждение оставляет профиль закрытым");
     await pc.js(fill, ".hub-lock__form input", PW);
     await pc.until(has, 20000, "«Сегодня» после автоматического входа", "#screen-today:not([hidden])");
     await pc.until(async () => window.__hubShell.state.items.some(i => i.text === "секрет из мини-окна #тайна" && i.tags[0] === "тайна"), 5000, "мысль из мини-окна в корзине");

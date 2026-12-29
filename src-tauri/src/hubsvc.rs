@@ -71,6 +71,7 @@ pub struct Hub {
     pub(crate) phone: std::sync::OnceLock<AppHandle>,
     base: PathBuf,
     setup: Mutex<()>,
+    login: LoginApproval,
     rt: Mutex<Runtime>,
     wake: (Mutex<Wake>, Condvar),
     foreground: AtomicBool,
@@ -177,7 +178,7 @@ pub struct SyncStatus {
 
 impl Hub {
     pub fn new(base: PathBuf) -> Self {
-        Hub { base, #[cfg(target_os = "android")] phone: Default::default(), setup: Mutex::default(), rt: Mutex::new(Runtime::default()), wake: (Mutex::default(), Condvar::new()), foreground: AtomicBool::new(true), busy: AtomicBool::new(false) }
+        Hub { base, #[cfg(target_os = "android")] phone: Default::default(), setup: Mutex::default(), login: LoginApproval::default(), rt: Mutex::new(Runtime::default()), wake: (Mutex::default(), Condvar::new()), foreground: AtomicBool::new(true), busy: AtomicBool::new(false) }
     }
     fn keys_path(&self) -> PathBuf {
         let standard = self.base.join("keys.json");
@@ -599,6 +600,95 @@ async fn derive_password_key(file: KeyFile, password: String) -> Result<DataKey,
         .await.map_err(|err| err.to_string())?
 }
 
+// A password match alone must not open the profile: the user may have
+// changed the input or dismissed the form while Argon2 was running.
+// Only a one-shot reply channel lives in Hub. No password or key is cached.
+#[derive(Default)]
+struct LoginApproval(Mutex<Option<(String, std::sync::mpsc::Sender<bool>)>>);
+
+impl LoginApproval {
+    fn request(&self, notify: impl FnOnce(String) -> Result<(), String>) -> Result<bool, String> {
+        let mut bytes = [0u8; 16];
+        rand::rngs::OsRng.fill_bytes(&mut bytes);
+        let id = URL_SAFE_NO_PAD.encode(bytes);
+        let (send, receive) = std::sync::mpsc::channel();
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some((id.clone(), send));
+        let result = notify(id.clone()).and_then(|_| {
+            receive.recv_timeout(Duration::from_secs(5))
+                .map_err(|_| "Проверка входа завершилась. Войдите ещё раз.".to_string())
+        });
+        self.reply(&id, false);
+        result
+    }
+
+    fn reply(&self, id: &str, accept: bool) -> bool {
+        let mut pending = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.as_ref().is_some_and(|(active, _)| active == id) {
+            if let Some((_, send)) = pending.take() {
+                return send.send(accept).is_ok();
+            }
+        }
+        false
+    }
+}
+
+#[tauri::command]
+pub fn confirm_login(window: tauri::WebviewWindow, hub: State<'_, Hub>, id: String, accept: bool) -> bool {
+    window.label() == "main" && hub.login.reply(&id, accept)
+}
+
+#[tauri::command]
+pub async fn auto_unlock(window: tauri::WebviewWindow, password: String, ready: tauri::ipc::Channel<String>) -> Result<bool, String> {
+    if window.label() != "main" { return Err("Вход доступен только в главном окне".into()); }
+    let app = window.app_handle().clone();
+    let session = app.state::<Store>().session();
+    let kf = app.state::<Hub>().read_keys().ok_or("Хаб ещё не настроен")?;
+    let started = std::time::Instant::now();
+    let key = match derive_password_key(kf.clone(), password).await {
+        Ok(key) => key,
+        Err(e) if e == "Неверный пароль" => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let password_ms = started.elapsed().as_millis();
+    let worker = app.clone();
+    let opened = tauri::async_runtime::spawn_blocking(move || {
+        let hub = worker.state::<Hub>();
+        let store = worker.state::<Store>();
+        if store.is_open() || store.session() != session { return Ok::<bool,String>(false); }
+        if !hub.login.request(|id| ready.send(id).map_err(|err| err.to_string()))? {
+            return Ok(false);
+        }
+        let _setup = hub.setup.lock().unwrap_or_else(|e| e.into_inner());
+        if store.is_open() || store.session() != session || hub.read_keys().as_ref() != Some(&kf) {
+            return Err("Профиль изменился. Войдите ещё раз.".into());
+        }
+        open_verified(&worker, &key, password_ms)?;
+        Ok(true)
+    }).await.map_err(|error| error.to_string())??;
+    #[cfg(windows)]
+    if opened { crate::desktop::maximize_after_unlock(&app); }
+    Ok(opened)
+}
+
+#[cfg(test)]
+#[test]
+fn login_confirmation_is_bound_to_one_attempt() {
+    let gate = LoginApproval::default();
+    assert!(!gate.request(|id| {
+        assert!(!gate.reply("wrong", true));
+        assert!(gate.reply(&id, false));
+        assert!(!gate.reply(&id, true));
+        Ok(())
+    }).unwrap());
+    assert!(gate.request(|id| {
+        assert!(gate.reply(&id, true));
+        assert!(!gate.reply(&id, true));
+        Ok(())
+    }).unwrap());
+    assert!(gate.request(|_| Err("closed".into())).is_err());
+    assert!(gate.0.lock().unwrap().is_none());
+}
+
 #[tauri::command]
 pub async fn unlock(app: AppHandle, hub: State<'_, Hub>, password: Option<String>) -> Result<(), String> {
     let kf = hub.read_keys().ok_or("Хаб ещё не настроен")?;
@@ -610,23 +700,29 @@ pub async fn unlock(app: AppHandle, hub: State<'_, Hub>, password: Option<String
     let key = derive_password_key(kf, password).await?;
     let password_ms = started.elapsed().as_millis();
     let worker = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let hub = worker.state::<Hub>();
-        let store = worker.state::<Store>();
-        let opened = std::time::Instant::now();
-        store.open_with_key(key.clone(), false)?;
-        let runtime = std::time::Instant::now();
-        hub.open_runtime(&store, &key)?;
-        let pending = std::time::Instant::now();
-        hub.opened(&worker, &store);
-        if std::env::var_os("HUB_PERF").is_some() {
-            eprintln!("unlock ms: password={password_ms}, store={}, sync={}, pending={}",
-                (runtime-opened).as_millis(), (pending-runtime).as_millis(), pending.elapsed().as_millis());
-        }
-        Ok::<(), String>(())
-    }).await.map_err(|error| error.to_string())??;
+    tauri::async_runtime::spawn_blocking(move || open_verified(&worker, &key, password_ms))
+        .await.map_err(|error| error.to_string())??;
     #[cfg(windows)]
     crate::desktop::maximize_after_unlock(&app);
+    Ok(())
+}
+
+fn open_verified(worker: &AppHandle, key: &DataKey, password_ms: u128) -> Result<(), String> {
+    let hub = worker.state::<Hub>();
+    let store = worker.state::<Store>();
+    let opened = std::time::Instant::now();
+    store.open_with_key(key.clone(), false)?;
+    let runtime = std::time::Instant::now();
+    if let Err(error) = hub.open_runtime(&store, key) {
+        store.set_key(None);
+        return Err(error);
+    }
+    let pending = std::time::Instant::now();
+    hub.opened(worker, &store);
+    if std::env::var_os("HUB_PERF").is_some() {
+        eprintln!("unlock ms: password={password_ms}, store={}, sync={}, pending={}",
+            (runtime-opened).as_millis(), (pending-runtime).as_millis(), pending.elapsed().as_millis());
+    }
     Ok(())
 }
 
@@ -706,6 +802,8 @@ pub async fn rotate_recovery(hub: State<'_, Hub>, store: State<'_, Store>, passw
 
 #[tauri::command]
 pub fn lock(_app: AppHandle, hub: State<'_, Hub>, store: State<'_, Store>) -> Result<(), String> {
+    let _setup = hub.setup.lock().unwrap_or_else(|e| e.into_inner());
+    hub.login.0.lock().unwrap_or_else(|e| e.into_inner()).take();
     #[cfg(desktop)]
     if let Err(error) = _app.state::<crate::chronos_quick::ChronosQuick>().view(&store) {
         eprintln!("[хаб] снимок Хроноса не сохранён: {error}");

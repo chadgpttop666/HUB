@@ -1869,22 +1869,32 @@ await test("логотип переключается на телефоне, с�
   } finally { await phone.close(); }
 });
 
-await test("вход после ввода пароля без Enter, ответ для прежнего ввода игнорируется", async () => {
+for (const channel of [false, true]) await test((channel ? "одно подтверждение, " : "") + "вход после ввода пароля без Enter, ответ для прежнего ввода игнорируется", async () => {
   const native = await browser.newPage({ viewport: { width: 540, height: 360 } });
   try {
-    await native.addInitScript(() => {
+    await native.addInitScript(channel => {
       window.__checks = [];
       window.__unlocks = [];
       const password = "корректный пароль";
       window.__TAURI__ = { event: { listen: async () => {} }, core: {
+        Channel: channel ? class {} : undefined,
         invoke: async (cmd, args) => {
           if (cmd === "hub_status") return { setupDone: true, unlocked: false, platform: "pc" };
-          if (cmd === "password_matches") {
+          if (cmd === "confirm_login") {
+            if (args.accept) window.__unlocks.push(password);
+            window.__accepted = args.accept;
+            return true;
+          }
+          if (cmd === "password_matches" || cmd === "auto_unlock") {
+            if (channel && cmd !== "auto_unlock") throw Error("лишняя проверка пароля");
             window.__checks.push(args.password);
             if (window.__checks.length === 1) await new Promise(resolve => { window.__resolveCheck = resolve; });
-            return args.password === password;
+            if (!channel || args.password !== password) return args.password === password;
+            args.ready.onmessage("attempt");
+            return window.__accepted;
           }
           if (cmd === "unlock") {
+            if (channel) throw Error("повторная проверка пароля");
             if (args.password !== password) throw "Неверный пароль";
             window.__unlocks.push(args.password);
           }
@@ -1892,7 +1902,7 @@ await test("вход после ввода пароля без Enter, ответ
           if (cmd === "apps_list") return [];
         },
       } };
-    });
+    }, channel);
     await native.goto(URL0);
     await native.locator(".hub-lock__clock").click();
     const input = native.getByRole("textbox", { name: "Пароль" }).or(native.locator(".hub-lock__form input"));

@@ -11,7 +11,7 @@ export function measure(stage, start, bytes) {
 
 export function instrument(core) {
   if (!enabled) return;
-  for (const name of ["dump","dumpKeys","startup","homeHistory","historyReport","knowledgeNoteMetadata","get","unlock","set","batch","remove"]) {
+  for (const name of ["dump","dumpKeys","startup","homeHistory","historyReport","knowledgeNoteMetadata","get","unlock","autoUnlock","set","batch","remove"]) {
     const call = core[name];
     if (!call) continue;
     core[name] = async function(...args) {

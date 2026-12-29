@@ -87,6 +87,15 @@ const tauriCore = {
   setupCreate: password => T.core.invoke("setup_create", { password }),
   setupJoin: (target, password) => T.core.invoke("setup_join", { target: Object.assign({ kind: "drive", token: "", clientId: "", clientSecret: "", path: "" }, target), password }),
   unlock: password => T.core.invoke("unlock", { password }),
+  autoUnlock: typeof T?.core?.Channel === "function" ? async (password, current) => {
+    const ready = new T.core.Channel();
+    ready.onmessage = id => {
+      const accept = current();
+      // On a lost reply the native attempt times out and drops the key.
+      void T.core.invoke("confirm_login",{id,accept}).catch(()=>{});
+    };
+    return T.core.invoke("auto_unlock",{password,ready});
+  } : undefined,
   passwordMatches: password => T.core.invoke("password_matches", { password }),
   unlockWithRecovery: (code, newPassword) => T.core.invoke("unlock_with_recovery", { code, newPassword }),
   changePassword: (oldPassword, newPassword) => T.core.invoke("change_password", { oldPassword, newPassword }),
@@ -204,19 +213,33 @@ function devSaveCapture(item, files) {
 const devCore = {
   async apps() {
     const ids = await (await fetch("apps/index.json")).json();
-    const out = [];
-    for (const id of ids) {
-      try { out.push({ id, source: "builtin", manifest: await (await fetch(`apps/${id}/manifest.json`)).json() }); }
-      catch (e) { console.warn("нет манифеста", id, e); }
+    const manifests = await Promise.all(ids.map(async id => {
+      try { return { id, source: "builtin", manifest: await (await fetch(`apps/${id}/manifest.json`)).json() }; }
+      catch (e) { console.warn("нет манифеста", id, e); return null; }
+    }));
+    return manifests.filter(Boolean);
+  },
+  // Browser storage has no prefix cursor. Enumerate keys once per search,
+  // never reuse the snapshot across queries or profile changes.
+  searchKeys() {
+    devGuard();
+    const groups = new Map();
+    for (let i = 0, n = localStorage.length; i < n; i++) {
+      const key = localStorage.key(i);
+      if (!key?.startsWith(LSP)) continue;
+      const group = key.slice(0, key.indexOf("/", LSP.length) + 1);
+      if (!groups.has(group)) groups.set(group, []);
+      groups.get(group).push(key);
     }
-    return out;
+    return groups;
   },
   async startup(ns) { return this.dump(ns, undefined, false, true); },
-  async dump(ns, prefix, search, startup) {
+  async dump(ns, prefix, search, startup, groups) {
     devGuard();
     const deferred = [], json = Object.create(null), blobMeta = Object.create(null), pre = `${LSP}${ns}:`, match = prefix ? `${pre}${prefix}/` : pre;
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
+    const keys = groups && prefix ? groups.get(pre + prefix.split("/")[0] + "/") || [] : null;
+    for (let i = 0, n = keys ? keys.length : localStorage.length; i < n; i++) {
+      const k = keys ? keys[i] : localStorage.key(i);
       if (!k.startsWith(match)) continue;
       const key = k.slice(pre.length);
       if (startup && ((ns === "knowledge" && key.startsWith("versions/")) ||

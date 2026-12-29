@@ -390,7 +390,14 @@ fn valid_app_id(id: &str) -> bool {
 
 /// Встроенное приложение всегда сохраняет свой идентификатор и источник.
 #[tauri::command]
-async fn apps_list(app: AppHandle, paths: State<'_, Paths>) -> Result<Vec<AppEntry>, String> {
+async fn apps_list(app: AppHandle) -> Result<Vec<AppEntry>, String> {
+    let session = app.state::<Store>().session();
+    tauri::async_runtime::spawn_blocking(move || list_apps(&app, session))
+        .await.map_err(|error| error.to_string())?
+}
+
+fn list_apps(app: &AppHandle, session: u64) -> Result<Vec<AppEntry>, String> {
+    let paths = app.state::<Paths>();
     let resolver = app.asset_resolver();
     let mut out: Vec<AppEntry> = Vec::new();
     for &id in packages::BUILTIN_IDS {
@@ -399,7 +406,7 @@ async fn apps_list(app: AppHandle, paths: State<'_, Paths>) -> Result<Vec<AppEnt
         }
     }
     let store = app.state::<Store>();
-    if !store.is_open() { return Ok(out); }
+    if !store.is_open() || store.session() != session { return Ok(out); }
     for (id, manifest) in packages::installed_apps(&store) {
         if valid_app_id(&id) && !out.iter().any(|a| a.id == id) {
             out.push(AppEntry { id, source: "installed", manifest });
@@ -418,6 +425,7 @@ async fn apps_list(app: AppHandle, paths: State<'_, Paths>) -> Result<Vec<AppEnt
             }
         }
     }
+    if store.session() != session { return Err("Профиль изменился".into()); }
     Ok(out)
 }
 
@@ -965,6 +973,8 @@ pub fn run() {
             hubsvc::setup_create,
             hubsvc::setup_join,
             hubsvc::unlock,
+            hubsvc::auto_unlock,
+            hubsvc::confirm_login,
             hubsvc::password_matches,
             hubsvc::unlock_with_recovery,
             hubsvc::rotate_recovery,

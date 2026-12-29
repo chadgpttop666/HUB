@@ -236,12 +236,17 @@ try {
     };
   });
   await page.keyboard.press("Control+k");
+  await page.selectOption(".cmd-filter select", "knowledge");
   await page.fill("#cmd-q","история");
   await page.waitForFunction(()=>!!window.releaseQuery);
+  assert.deepEqual(await page.evaluate(()=>window.calls.map(([ns])=>ns)), ["knowledge"]);
   await page.fill("#cmd-q","Елка");
   await page.evaluate(()=>window.releaseQuery());
   await page.waitForFunction(()=>document.querySelector("#cmd-list [data-title]")?.textContent==="Ёлка");
   assert.deepEqual(new Set(await titles()),new Set(["Ёлка","История","Другая запись"]));
+  await page.selectOption(".cmd-filter select", "");
+  await page.waitForFunction(()=>window.calls.some(([ns])=>ns==="chronos"));
+  await page.waitForFunction(()=>document.querySelector("#cmd-list [data-title]")?.textContent==="Ёлка");
   await controls.first().click();
   await page.fill(".discovery-form [name=lookup]","кант");
   await page.getByText("+ Повторение · Кант новый").waitFor();

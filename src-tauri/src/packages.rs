@@ -495,7 +495,7 @@ pub fn remove_theme(store: &Store, id: &str) -> Result<(), String> {
 
 /// Установленные приложения: (id, манифест)
 pub fn installed_apps(store: &Store) -> Vec<(String, Value)> {
-    let Ok(d) = store.dump_prefix(NS, "apps") else { return vec![] };
+    let Ok(d) = store.app_manifests() else { return vec![] };
     d.json
         .into_iter()
         .filter_map(|(k, v)| {

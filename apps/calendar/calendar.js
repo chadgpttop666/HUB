@@ -177,8 +177,12 @@ function choose(date) { selected = date; render(); }
 $("today-btn").onclick = () => choose(today());
 $("prev").onclick = () => choose(iso(addDays(parseIso(selected), -7)));
 $("next").onclick = () => choose(iso(addDays(parseIso(selected), 7)));
-narrow.addEventListener("change", render);
-hub.data.watch(activityColors.prefix, render);
+function layoutChanged() {
+  if (hub.visible) render();
+  else renderedMinute = undefined;
+}
+narrow.addEventListener("change", layoutChanged);
+hub.data.watch(activityColors.prefix, layoutChanged);
 hub.today.onAction(() => choose(today()));
 async function refreshActivity() {
   if (!hub.visible || layer === "plan" || !activityDirty || activityLoading) return;
@@ -199,7 +203,7 @@ async function refreshActivity() {
 hub.on("calendar.activity-changed", () => { activityDirty = true; void refreshActivity(); });
 hub.on("app.visibility", visible => {
   if (!visible) return;
-  // Data, layer and width changes already trigger their own render.
+  // A hidden layout change invalidates the minute stamp.
   if (renderedMinute !== Math.floor(Date.now() / 60000)) render();
   void refreshActivity();
 });

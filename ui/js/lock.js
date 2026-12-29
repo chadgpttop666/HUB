@@ -426,7 +426,7 @@ export function runLock() {
       const form = el.querySelector("form"), input = form.querySelector("input");
       const button = form.querySelector(".hub-lock__go");
       const message = form.querySelector(".hub-lock__msg");
-      let lastChecked = "", preserveSelection = false, composing = false, manualRequested = false;
+      let revision = 0, lastChecked = "", preserveSelection = false, composing = false, manualRequested = false;
       if (mode==="pass" && inTauri && document.documentElement.dataset.platform==="phone") {
         core.phone("available").then(ok=>{
           if (!ok || !current()) return;
@@ -467,15 +467,33 @@ export function runLock() {
         if (!current() || !input.value || composing) return;
         if (checking || committing) { if (manual) manualRequested = true; return; }
         manualRequested = false;
-        const pw = input.value;
+        const pw = input.value, checkedRevision = revision;
         if (!manual && pw === lastChecked) return;
         lastChecked = pw;
         checking = true;
         button.setAttribute("aria-busy", "true");
         try {
+          const unchanged = () => current() && !composing && input.value === pw && revision === checkedRevision;
+          if (!manual && core.autoUnlock) {
+            let live = true;
+            let opened;
+            try {
+              opened = await core.autoUnlock(pw, () => {
+                if (!live || !unchanged()) return false;
+                committing = true;
+                input.readOnly = true;
+                return true;
+              });
+            } finally { live = false; }
+            if (opened) { finish(); return; }
+            if (!unchanged()) return;
+            if (manualRequested) error("Неверный пароль", true, /[a-z]/i.test(pw) && !/[а-яё]/i.test(pw));
+            manualRequested = false;
+            return;
+          }
           if (!manual) {
             const valid = await core.passwordMatches(pw);
-            if (!current() || composing || input.value !== pw) return;
+            if (!unchanged()) return;
             manual = manualRequested;
             manualRequested = false;
             if (!valid) {
@@ -502,8 +520,9 @@ export function runLock() {
       }
       form.addEventListener("submit", e => { e.preventDefault(); attempt(true); });
       function onInput() {
+        revision++;
         armIdle();
-        if (input.value !== lastChecked) {
+        if (input.value !== lastChecked || checking) {
           lastChecked = "";
           input.removeAttribute("aria-invalid");
           message.dataset.tone = "";

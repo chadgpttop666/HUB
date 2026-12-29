@@ -103,7 +103,7 @@ pub struct Wrapped {
     pub ct: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
 pub struct Kdf {
     pub alg: String,
     pub m: u32,
@@ -114,7 +114,7 @@ pub struct Kdf {
 
 /// keys.json — лежит на устройстве и (на этапе синхронизации) на Drive, вне crypt:
 /// в нём только запертый ключ данных.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
 pub struct KeyFile {
     pub v: u32,
     pub kdf: Kdf,

@@ -70,7 +70,7 @@ function yieldToUI() {
 }
 
 const nativeSources = new Set(["chronos","calendar","nine-lists","knowledge"]);
-const partial = new WeakSet();
+const partial = new WeakSet(), scoped = new WeakSet();
 export const filtered = rows => partial.has(rows);
 
 // A zero-word alternative (tag/date only) needs the entire source. Unicode
@@ -82,15 +82,18 @@ export function candidateQueries(raw, alternate) {
   return queries.every(words=>words.length) ? queries : null;
 }
 
-export async function collect(enabled,active,items=[],queries=null){
+export async function collect(enabled,active,items=[],queries=null,scope=""){
   const all = new Map(), data = {}, staged = new Map(), epoch = generation;
   const current = active;
   active = () => generation === epoch && current();
   let versions = {};
   const narrowed = new Set();
-  const connections = core.dump("hub", "connections", false);
+  if (scope) scoped.add(all);
+  const groups = core.searchKeys?.();
+  const read = (ns, prefix, search) => core.dump(ns, prefix, search, false, groups);
+  const connections = read("hub", "connections", false);
   await Promise.all(Object.entries(sources).map(async ([ns, prefixes]) => {
-    if (ns !== "hub" && !enabled(ns)) return;
+    if (ns !== "hub" && ((scope && ns !== scope) || !enabled(ns))) return;
     const records = data[ns] = Object.create(null);
     if (ns !== "hub") {
       const known = index.get(ns);
@@ -114,6 +117,7 @@ export async function collect(enabled,active,items=[],queries=null){
       partial.add(all);
     }
     await Promise.all(prefixes.map(async prefix => {
+      if (ns === "hub" && scope && scope !== "day" && prefix.startsWith("day/")) return;
       if (narrow && prefix === prefixes[0]) {
         const {json} = await connections;
         if (!active()) return;
@@ -125,7 +129,7 @@ export async function collect(enabled,active,items=[],queries=null){
         return;
       }
       const editable = ns === "hub" && prefix === "connections";
-      const { json, basis } = await (editable ? connections : core.dump(ns, prefix, true));
+      const { json, basis } = await (editable ? connections : read(ns, prefix, true));
       if (!active()) return;
       if (editable) versions = basis || {};
       Object.assign(records, json);
@@ -137,7 +141,7 @@ export async function collect(enabled,active,items=[],queries=null){
   const signature = JSON.stringify([versions, Object.entries(data.hub).filter(([k]) => /^(connections|conflicts)\//.test(k))]);
   if (index.size && metadata !== signature) {
     clearSearchIndex();
-    return collect(enabled, current, items, queries);
+    return collect(enabled, current, items, queries, scope);
   }
   metadata = signature;
   const conflicts=new Set(Object.entries(data.hub||{}).filter(([k])=>k.startsWith("conflicts/")).map(([,v])=>ref(v?.ns,v?.key)));
@@ -156,7 +160,7 @@ export async function collect(enabled,active,items=[],queries=null){
     target.set(key,{ns,id,key,title:title.trim().slice(0,180),date,tags,links,props,linkConflict,basis:versions[linkKey],
       text:norm([title,asText(text),asText(v.author),...tags].join(" ")),action:{open:actions[ns],id:ns==="chronos"&&"r-"+v.id===id?v.id:id,...ex}});
   }
-  for (const item of items) add("inbox",item.id,item,item.text,"","inbox/"+item.id);
+  if (!scope || scope === "inbox") for (const item of items) add("inbox",item.id,item,item.text,"","inbox/"+item.id);
   let scanned = 0;
   for (const [ns, json] of Object.entries(data)) {
     if (ns === "repetition") continue;
@@ -225,7 +229,7 @@ export async function collect(enabled,active,items=[],queries=null){
   // Обратные связи принадлежат конкретной выдаче. В индексе храним только прямые.
   for (const ns of Object.keys(sources)) {
     const rows = staged.get(ns);
-    if (!rows) { index.delete(ns); continue; }
+    if (!rows) { if (!scope || ns === scope) index.delete(ns); continue; }
     if (!narrowed.has(ns)) index.set(ns, rows);
     changedKeys.delete(ns);
     for (const [key, row] of rows) all.set(key, row);
@@ -263,7 +267,7 @@ export function visit(r,ctx){
   if(r.ns==="inbox")ctx.openItem(r.id);else if(r.ns==="day")ctx.day(r.id,r.action.mode||"review");else ctx.openApp(r.ns,r.action,"app.open");
 }
 export async function openLinks(row,all,ctx) {
-  if (!partial.has(all)) return connections(row,all,ctx);
+  if (!partial.has(all) && !scoped.has(all)) return connections(row,all,ctx);
   // Reverse links and lookup need records outside the current query.
   try {
     await ctx.ready();

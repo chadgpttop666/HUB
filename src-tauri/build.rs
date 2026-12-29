@@ -59,6 +59,8 @@ fn main() {
         "setup_create",
         "setup_join",
         "unlock",
+        "auto_unlock",
+        "confirm_login",
         "password_matches",
         "unlock_with_recovery",
         "rotate_recovery",

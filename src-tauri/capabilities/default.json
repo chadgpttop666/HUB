@@ -79,6 +79,8 @@
     "allow-setup-create",
     "allow-setup-join",
     "allow-unlock",
+    "allow-auto-unlock",
+    "allow-confirm-login",
     "allow-password-matches",
     "allow-unlock-with-recovery",
     "allow-rotate-recovery",

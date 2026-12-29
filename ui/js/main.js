@@ -254,7 +254,7 @@ function showScreen(name) {
   if (name !== "shell" && host) host.show(null);
   if (name !== "triage") clearTriagePhotos();
   const home = $("#screen-today");
-  home.inert = name !== "today";
+  if (home.inert !== (name !== "today")) home.inert = name !== "today";
   home.hidden = name !== "today";
   $("#screen-triage").hidden = name !== "triage";
   $("#screen-shell").hidden = name !== "shell";
@@ -557,7 +557,8 @@ function renderToday() {
       if (old === next && old) { old.replaceWith(el); next = el; }
       else old?.remove();
     }
-    el.hidden = !!expand && extra.includes(card) && !appsExpanded;
+    const collapsed = !!expand && extra.includes(card) && !appsExpanded;
+    if (el.hidden !== collapsed) el.hidden = collapsed;
     el.toggleAttribute("data-wide",Array.isArray(layout().wideCards)&&layout().wideCards.includes(card.key));
     if (el !== next) box.insertBefore(el, next);
     if (card.key === focusedKey && !focused.isConnected) {
@@ -2122,7 +2123,7 @@ async function enterHub() {
   widgetsReady = true;
   void openFromWidget();
   const session = hubDataQueue;
-  const active = () => unlocked && session === hubDataQueue;
+  const active = () => unlocked && !locking && session === hubDataQueue;
   // Let Today paint before reading encrypted app data or initializing hidden frames.
   requestAnimationFrame(() => setTimeout(() => {
     if (!active()) return;
@@ -2134,12 +2135,26 @@ async function enterHub() {
       if (active()) applySyncStatus(status);
     }).catch(() => {});
     void loadCustomPhotos().then(() => { if (active() && selectedTheme().custom) applyTheme(); });
-    void host.refreshChronosCard();
-    void refreshMyDay();
-    host.refreshKnowledgeCard();
-    host.startBackgroundApps();
     host.flushAll();
-    host.migrateNotes(active);
+    host.startBackgroundApps();
+    // Give input and navigation a turn between independent reads. Keep
+    // notifications and outstanding deliveries independent of this queue.
+    const jobs = [
+      () => { void host.refreshChronosCard(); void refreshMyDay(); },
+      () => host.refreshKnowledgeCard(),
+      () => host.migrateNotes(active),
+    ];
+    const deadline = performance.now() + 1800;
+    function next() {
+      if (!active()) return;
+      if (performance.now() < deadline && document.querySelector(".hub-command[open]")) {
+        setTimeout(next, 120);
+        return;
+      }
+      jobs.shift()();
+      if (jobs.length) setTimeout(next, 100);
+    }
+    setTimeout(next, 120);
   }, 0));
 }
 start().catch(e => {

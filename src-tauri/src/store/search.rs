@@ -42,10 +42,11 @@ impl Row {
                 text.push(' ');
             }
         }
-        Self {
-            text: text.to_lowercase().replace('ё', "е"),
-            value,
+        let mut text = text.to_lowercase();
+        if text.contains('ё') {
+            text = text.replace('ё', "е");
         }
+        Self { text, value }
     }
 }
 
