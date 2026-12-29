@@ -678,3 +678,11 @@ html[data-phone-layout] .mw-preview span[data-size] {grid-column:1/-1;grid-row:a
 html[data-phone-layout] #today-cards[data-grouped] .mw-list .mw-actions {justify-content:flex-end;flex:1 0 100%;border-bottom:1px solid var(--line-soft)}
 html[data-phone-layout] #today-cards[data-grouped] .mw-list .mw-row button {min-width:44px}
 html[data-phone-layout] #today-cards[data-grouped] .mw-list {max-height:22rem}
+
+/* Keep layout and scroll position across app switches. The hidden home
+   remains inert and leaves the accessibility tree. Lock discards its DOM. */
+html[data-view="app"] #screen-today[hidden][inert] {
+  display: flex !important;
+  visibility: hidden;
+  pointer-events: none;
+}

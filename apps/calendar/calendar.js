@@ -131,6 +131,7 @@ function renderWeek(days, date) {
     }).join("")}</div></div>`;
 }
 
+let renderedMinute;
 function render() {
   const days = weekDates(), mode = view(), now = new Date();
   $("week-title").textContent = shortDate.format(days[0]) + " — " + shortDate.format(days[6]);
@@ -149,6 +150,7 @@ function render() {
   $("undated").innerHTML = undated.map(e => row(e)).join("");
   $("undated-box").hidden = !undated.length;
   H.icons(document.body);
+  renderedMinute = Math.floor(+now / 60000);
   card();
 }
 
@@ -190,7 +192,12 @@ async function refreshActivity() {
   if (activityDirty) void refreshActivity();
 }
 hub.on("calendar.activity-changed", () => { activityDirty = true; void refreshActivity(); });
-hub.on("app.visibility", visible => { if (visible) { render(); void refreshActivity(); } });
+hub.on("app.visibility", visible => {
+  if (!visible) return;
+  // Data, layer and width changes already trigger their own render.
+  if (renderedMinute !== Math.floor(Date.now() / 60000)) render();
+  void refreshActivity();
+});
 document.addEventListener("click", e => {
   const button = e.target.closest("button");
   if (!button) return;

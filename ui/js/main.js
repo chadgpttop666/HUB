@@ -253,7 +253,9 @@ function showScreen(name) {
   if(name!=="today"){stopEditing?.();mosaic.pause();}
   if (name !== "shell" && host) host.show(null);
   if (name !== "triage") clearTriagePhotos();
-  $("#screen-today").hidden = name !== "today";
+  const home = $("#screen-today");
+  home.inert = name !== "today";
+  home.hidden = name !== "today";
   $("#screen-triage").hidden = name !== "triage";
   $("#screen-shell").hidden = name !== "shell";
   $("#screen-apps").hidden = name !== "apps";
@@ -290,15 +292,20 @@ function renderNavbar() {
   const nav = $("#navbar");
   if (!nav || !unlocked) { if (nav) { nav.innerHTML = ""; delete nav._markup; } return; }
   const n = state.visibleCount();
-  const item = (go, icon, label, badge) => `<button class="hub-navbar__item" type="button" data-go="${go}"${view.name === go ? ' aria-current="page"' : ""}>
+  const item = (go, icon, label, badge) => `<button class="hub-navbar__item" type="button" data-go="${go}">
     <span class="hub-navbar__icon"><i data-icon="${icon}"></i>${badge ? `<span class="hub-navbar__badge">${badge > 99 ? "99+" : badge}</span>` : ""}</span>${label}</button>`;
   const catalog={today:["today","house"],inbox:["triage","inbox"],apps:["apps","layout-grid"],settings:["settings","settings"]};
   const markup=arrange(railGroups,layout().railOrder).map(({id,name})=>
     item(...catalog[id],esc(layoutName("railOrder",id,name)),id==="inbox"?n:0)).join("");
-  if (nav._markup === markup && nav.firstElementChild) return;
-  nav._markup = markup;
-  nav.innerHTML = markup;
-  H.icons(nav);
+  if (nav._markup !== markup || !nav.firstElementChild) {
+    nav._markup = markup;
+    nav.innerHTML = markup;
+    H.icons(nav);
+  }
+  for (const button of nav.querySelectorAll("[data-go]")) {
+    if (button.dataset.go === view.name) button.setAttribute("aria-current","page");
+    else button.removeAttribute("aria-current");
+  }
 }
 function renderApps() {
   const grid = $("#apps-grid");
@@ -420,8 +427,10 @@ function userName() {
 function renderHello() {
   const now = new Date(), name = userName();
   for (const id of ["today", "triage"]) {
-    $(`#${id}-hello`).textContent = greetingText(currentTheme().greeting, name, now);
-    $(`#${id}-date`).textContent = fmtLong.format(now);
+    const hello = $(`#${id}-hello`), date = $(`#${id}-date`);
+    const greeting = greetingText(currentTheme().greeting, name, now), formatted = fmtLong.format(now);
+    if (hello.textContent !== greeting) hello.textContent = greeting;
+    if (date.textContent !== formatted) date.textContent = formatted;
   }
   renderSyncPills();
 }
@@ -599,7 +608,13 @@ function renderRail() {
   };
   const ordered = arrange(railGroups, settings.railOrder);
   if (ordered.at(-1)?.id === "settings") groups.settings = `<div class="hub-rail__end">${groups.settings}</div>`;
-  $("#rail").innerHTML = ordered.map(({ id }) => groups[id]).join("");
+  const rail = $("#rail");
+  const markup = ordered.map(({ id }) => groups[id]).join("");
+  const names = JSON.stringify(settings.names);
+  if (rail._markup === markup && rail._names === names && rail.firstElementChild) return;
+  rail._markup = markup;
+  rail._names = names;
+  rail.innerHTML = markup;
   for(const node of $("#rail").querySelectorAll("button")){
     const key=node.dataset.open?"appOrder/"+node.dataset.open:"railOrder/"+(node.dataset.go==="triage"?"inbox":node.dataset.go);
     const name=settings.names?.[key];
@@ -1778,6 +1793,10 @@ async function lockNow() {
   captureDialog?.querySelector("form").reset();
   document.querySelectorAll("dialog").forEach(d => d.close());
   if (host) host.reset();
+  const rail = $("#rail");
+  rail.replaceChildren();
+  delete rail._markup;
+  delete rail._names;
   invalidateHistory();
   window.HubActivityColors.clear();
   core.driveCancel().catch(() => {});
