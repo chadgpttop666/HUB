@@ -27,6 +27,7 @@
     "allow-data-dump",
     "allow-data-dump-keys",
     "allow-knowledge-note-metadata",
+    "allow-search-candidates",
     "allow-history-report",
     "allow-data-get",
     "allow-data-stat",

@@ -392,6 +392,9 @@ try {
       const {core} = window.__hubShell;
       const home = await core.historyReport(bounds,true,now);
       const report = await core.historyReport(bounds,false,now);
+      const hits = await core.searchCandidates("chronos",[["отдельного","окна"]],[]);
+      if (hits["records/r-"+home.facts.current]?.name !== "Занятие из отдельного окна") return false;
+      if (Object.keys(await core.searchCandidates("chronos",[["__absent_190__"]],[])).length) return false;
       return home.facts.current && home.facts.current === report.facts.current
         && home.json["records/r-"+home.facts.current]?.name === "Занятие из отдельного окна"
         && report.json === undefined;

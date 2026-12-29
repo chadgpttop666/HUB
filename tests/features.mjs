@@ -214,4 +214,37 @@ try {
   });
   assert.deepEqual(incremental, {matched:["refresh"], removed:true, reads:["events/refresh","events/refresh"], rebuilt:true});
   console.log("Индекс перечитывает изменённую запись и удаляет её при внешнем обновлении");
+  // Keep the real dialog and discovery pipeline. Replace only the native
+  // prefilter to control response order and count transferred rows.
+  await page.evaluate(async () => {
+    const {core} = window.__hubShell;
+    const {clearSearchIndex} = await import("/js/discovery.js");
+    clearSearchIndex();
+    await core.set("knowledge","notes/title",{title:"Ёлка"});
+    await core.set("knowledge","notes/body",{title:"История",body:"Елка"});
+    await core.set("knowledge","notes/other",{title:"Другая запись"});
+    await core.set("hub","connections/knowledge/other",{tags:["ёлка"]});
+    await core.set("knowledge","notes/private",{title:"Ёлка личная",private:true});
+    const prefixes = {knowledge:"notes",chronos:"records",calendar:"events","nine-lists":"records"};
+    window.calls = [];
+    core.searchCandidates = async (ns,queries,linked) => {
+      window.calls.push([ns,queries]);
+      const {json} = await core.dump(ns,prefixes[ns],true);
+      if (ns==="knowledge" && queries[0][0]==="история") await new Promise(resolve=>{ window.releaseQuery = resolve; });
+      return Object.fromEntries(Object.entries(json).filter(([key,value])=>linked.includes(key) ||
+        queries.some(words=>words.every(word=>JSON.stringify(value).toLowerCase().replace(/ё/g,"е").includes(word)))));
+    };
+  });
+  await page.keyboard.press("Control+k");
+  await page.fill("#cmd-q","история");
+  await page.waitForFunction(()=>!!window.releaseQuery);
+  await page.fill("#cmd-q","Елка");
+  await page.evaluate(()=>window.releaseQuery());
+  await page.waitForFunction(()=>document.querySelector("#cmd-list [data-title]")?.textContent==="Ёлка");
+  assert.deepEqual(new Set(await titles()),new Set(["Ёлка","История","Другая запись"]));
+  await controls.first().click();
+  await page.fill(".discovery-form [name=lookup]","кант");
+  await page.getByText("+ Повторение · Кант новый").waitFor();
+  await page.keyboard.press("Escape");
+  console.log("Проверены смена запроса во время чтения, общая метка и связи за пределами выборки");
 }finally{await browser?.close();server.kill();}

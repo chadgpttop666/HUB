@@ -77,6 +77,16 @@ async fn data_dump_keys(app: AppHandle, ns: String, keys: Vec<String>) -> Result
 }
 
 #[tauri::command]
+async fn search_candidates(window: WebviewWindow, ns: String, queries: Vec<Vec<String>>, linked: Vec<String>) -> Result<serde_json::Map<String,serde_json::Value>, String> {
+    trusted_shell(&window)?;
+    let app = window.app_handle().clone();
+    let session = app.state::<Store>().session();
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Store>().search_candidates(session, &ns, queries, linked)
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn history_report(window: WebviewWindow, bounds: Vec<u64>, home: bool, now: u64) -> Result<serde_json::Value, String> {
     trusted_shell(&window)?;
     let app = window.app_handle().clone();
@@ -889,6 +899,7 @@ pub fn run() {
             data_dump_keys,
             knowledge_note_metadata,
             history_report,
+            search_candidates,
             data_get,
             data_stat,
             data_preview,

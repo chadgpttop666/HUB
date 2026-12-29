@@ -280,6 +280,7 @@ impl Store {
         let mut names = Vec::new();
         for (name, change, _) in prepared {
             self.history.mark(&ns, &name);
+            self.search.mark(&ns, &name);
             saved.push(change.map(|c| {
                 let revision = Revision {
                     ts: c.ts,
@@ -327,10 +328,14 @@ mod tests {
         let row = |name:&str| json!({"id":"a","name":name,"startedAt":1,"endedAt":null});
         db.set_json_quiet("chronos","records/r-a",&row("old")).unwrap();
         assert_eq!(db.history_since(1).unwrap().json["records/r-a"],row("old"));
+        let hits = |term: &str| db.search_candidates(db.session(),"chronos",vec![vec![term.into()]],vec![]).unwrap();
+        assert_eq!(hits("old").len(),1);
         let payload = packet("chronos",json!([
             {"key":"records/r-a","basis":{},"kind":"json","value":row("new")}
         ]), &[]);
         db.apply_batch(db.session(),&payload).unwrap();
+        assert!(hits("old").is_empty());
+        assert_eq!(hits("new").len(),1);
         assert_eq!(open(temp.path(),&key).history_since(1).unwrap().json["records/r-a"],row("new"));
         assert_eq!(db.history_since(1).unwrap().json["records/r-a"],row("new"));
     }

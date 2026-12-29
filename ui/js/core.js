@@ -10,6 +10,7 @@ export const inTauri = !!(T && T.core);
 const tauriCore = {
   async apps() { return T.core.invoke("apps_list"); },
   async dump(ns, prefix, search = false) { return T.core.invoke("data_dump", { ns, prefix, search }); },
+  async searchCandidates(ns, queries, linked) { return T.core.invoke("search_candidates", {ns, queries, linked}); },
   async historyReport(bounds, home, now) { return T.core.invoke("history_report", {bounds, home, now}); },
   async homeHistory(homeSince) { return T.core.invoke("data_dump", {ns:"chronos", homeSince}); },
   async startup(ns) { return T.core.invoke("data_dump", { ns, startup:true }); },

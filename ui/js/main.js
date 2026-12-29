@@ -1447,6 +1447,7 @@ function handleHotkey(k) {
 function openPalette() {
   const session=hubDataQueue;
   openCommand({
+    toast,
     apps: () => appsInOrder().map(a => ({ id: a.id, name: appTitle(a.id), icon: a.manifest.icon })),
     inboxName:term(state.settings,"inbox"),
     items: () => state.visibleItems(),

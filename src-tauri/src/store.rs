@@ -15,6 +15,7 @@
 
 mod batch;
 mod history;
+mod search;
 mod summary;
 
 use crate::crypto::{self, DataKey};
@@ -32,6 +33,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct Store {
     history: history::History,
+    search: search::Search,
     session: AtomicU64,
     root: PathBuf,
     lock: Mutex<()>,
@@ -172,7 +174,7 @@ fn search_fields(ns: &str, key: &str, value: &mut Value) {
         "intro" | "body" | "review" | "bookId" | "sourceBookId" | "knowledgeNoteId" | "parent" |
         "folderId" | "vaultId" | "date" | "finished" | "startedAt" | "updatedAt" | "updated" |
         "created" | "createdAt" | "started" | "hidden" | "private" | "deleted" | "deletedAt" |
-        "trashedAt" | "purging" | "purged" | "archived" | "conflict"
+        "list" | "trashedAt" | "purging" | "purged" | "archived" | "conflict"
     ));
 }
 
@@ -273,7 +275,7 @@ fn remove_if_exists(path: &Path) -> Result<(), String> {
 
 impl Store {
     pub fn new(root: PathBuf) -> Self {
-        Store { history: Default::default(), session: AtomicU64::new(0), root, lock: Mutex::new(()), key: RwLock::new(None), outbox: None, changes: Mutex::default(), last_change: AtomicU64::new(0), mutation: Mutex::default(), recovery_needed: AtomicBool::new(false), batch_pending: AtomicBool::default(), batch_epoch: AtomicU64::default(), file_epoch: AtomicU64::default(), revisions: Mutex::default() }
+        Store { search: Default::default(), history: Default::default(), session: AtomicU64::new(0), root, lock: Mutex::new(()), key: RwLock::new(None), outbox: None, changes: Mutex::default(), last_change: AtomicU64::new(0), mutation: Mutex::default(), recovery_needed: AtomicBool::new(false), batch_pending: AtomicBool::default(), batch_epoch: AtomicU64::default(), file_epoch: AtomicU64::default(), revisions: Mutex::default() }
     }
 
     pub fn with_outbox(root: PathBuf, outbox: PathBuf) -> Self {
@@ -312,6 +314,7 @@ impl Store {
         *active = key;
         self.session.fetch_add(1, Ordering::SeqCst);
         self.history.clear();
+        self.search.clear();
     }
 
     pub fn session(&self) -> u64 { self.session.load(Ordering::SeqCst) }
@@ -363,6 +366,7 @@ impl Store {
         self.last_change.fetch_max(staged.change_stamp(), Ordering::Relaxed);
         self.session.fetch_add(1, Ordering::SeqCst);
         self.history.clear();
+        self.search.clear();
         Ok(())
     }
 
@@ -620,6 +624,7 @@ impl Store {
         self.file_epoch.fetch_add(1, Ordering::Release);
         self.invalidate_disk_history(ns, key);
         self.history.mark(ns, key);
+        self.search.mark(ns, key);
         write_atomic(&with_ext(&base, ".json"), &bytes)?;
         remove_if_exists(&with_ext(&base, ".bin"))?;
         remove_if_exists(&with_ext(&base, ".type"))?;
@@ -643,6 +648,7 @@ impl Store {
         self.file_epoch.fetch_add(1, Ordering::Release);
         self.invalidate_disk_history(ns, key);
         self.history.mark(ns, key);
+        self.search.mark(ns, key);
         write_atomic(&with_ext(&base, ".bin"), &sealed)?;
         write_atomic(&with_ext(&base, ".type"), &mime)?;
         remove_if_exists(&with_ext(&base, ".json"))?;
@@ -714,6 +720,7 @@ impl Store {
         self.file_epoch.fetch_add(1, Ordering::Release);
         self.invalidate_disk_history(ns, key);
         self.history.mark(ns, key);
+        self.search.mark(ns, key);
         for ext in [".json", ".bin", ".type"] {
             remove_if_exists(&with_ext(&base, ext))?;
         }

@@ -69,11 +69,26 @@ function yieldToUI() {
   return globalThis.scheduler?.yield?.() ?? new Promise(resolve => void setTimeout(resolve, 0));
 }
 
-export async function collect(enabled,active,items=[]){
+const nativeSources = new Set(["chronos","calendar","nine-lists","knowledge"]);
+const partial = new WeakSet();
+export const filtered = rows => partial.has(rows);
+
+// A zero-word alternative (tag/date only) needs the entire source. Unicode
+// outside the shared Russian/ASCII folding rules stays on the exact JS path.
+export function candidateQueries(raw, alternate) {
+  if (!core.searchCandidates || !raw.trim()) return null;
+  const queries = [...new Set([raw,alternate].map(s=>norm(s).trim()))].map(s=>
+    s.split(/\s+/).filter(term=>!/^[@#]/.test(term) && /^[а-яa-z0-9._-]{1,80}$/.test(term)).slice(0,8));
+  return queries.every(words=>words.length) ? queries : null;
+}
+
+export async function collect(enabled,active,items=[],queries=null){
   const all = new Map(), data = {}, staged = new Map(), epoch = generation;
   const current = active;
   active = () => generation === epoch && current();
   let versions = {};
+  const narrowed = new Set();
+  const connections = core.dump("hub", "connections", false);
   await Promise.all(Object.entries(sources).map(async ([ns, prefixes]) => {
     if (ns !== "hub" && !enabled(ns)) return;
     const records = data[ns] = Object.create(null);
@@ -93,9 +108,24 @@ export async function collect(enabled,active,items=[]){
         return;
       }
     }
+    const narrow = queries && nativeSources.has(ns);
+    if (narrow) {
+      narrowed.add(ns);
+      partial.add(all);
+    }
     await Promise.all(prefixes.map(async prefix => {
+      if (narrow && prefix === prefixes[0]) {
+        const {json} = await connections;
+        if (!active()) return;
+        const base = "connections/" + ns + "/";
+        const linked = Object.keys(json).filter(k=>k.startsWith(base) && json[k]?.tags?.length)
+          .map(k=>prefix + "/" + k.slice(base.length));
+        const hits = await core.searchCandidates(ns,queries,linked);
+        if (active()) Object.assign(records,hits);
+        return;
+      }
       const editable = ns === "hub" && prefix === "connections";
-      const { json, basis } = await core.dump(ns, prefix, !editable);
+      const { json, basis } = await (editable ? connections : core.dump(ns, prefix, true));
       if (!active()) return;
       if (editable) versions = basis || {};
       Object.assign(records, json);
@@ -107,7 +137,7 @@ export async function collect(enabled,active,items=[]){
   const signature = JSON.stringify([versions, Object.entries(data.hub).filter(([k]) => /^(connections|conflicts)\//.test(k))]);
   if (index.size && metadata !== signature) {
     clearSearchIndex();
-    return collect(enabled, current, items);
+    return collect(enabled, current, items, queries);
   }
   metadata = signature;
   const conflicts=new Set(Object.entries(data.hub||{}).filter(([k])=>k.startsWith("conflicts/")).map(([,v])=>ref(v?.ns,v?.key)));
@@ -196,7 +226,7 @@ export async function collect(enabled,active,items=[]){
   for (const ns of Object.keys(sources)) {
     const rows = staged.get(ns);
     if (!rows) { index.delete(ns); continue; }
-    index.set(ns, rows);
+    if (!narrowed.has(ns)) index.set(ns, rows);
     changedKeys.delete(ns);
     for (const [key, row] of rows) all.set(key, row);
   }
@@ -217,9 +247,10 @@ export async function collect(enabled,active,items=[]){
   return all;
 }
 
-export function* find(all, q) {
+export function* find(all, q, source = "") {
   const terms = norm(q).trim().split(/\s+/);
   for (const row of all.values()) {
+    if (source && row.ns !== source) continue;
     if (terms.every(term => {
       if (term.startsWith("#")) return row.tags.some(x => norm(x).replace(/^#/, "") === term.slice(1));
       if (term.startsWith("@")) return row.date.startsWith(term.slice(1));
@@ -231,6 +262,22 @@ export function visit(r,ctx){
   if(!ctx.active())return;
   if(r.ns==="inbox")ctx.openItem(r.id);else if(r.ns==="day")ctx.day(r.id,r.action.mode||"review");else ctx.openApp(r.ns,r.action,"app.open");
 }
+export async function openLinks(row,all,ctx) {
+  if (!partial.has(all)) return connections(row,all,ctx);
+  // Reverse links and lookup need records outside the current query.
+  try {
+    await ctx.ready();
+    if (!ctx.active()) return;
+    const complete = await collect(ctx.enabled,ctx.active,ctx.items());
+    if (!ctx.active()) return;
+    const latest = complete.get(row.key);
+    if (latest && !latest.linkConflict) return connections(latest,complete,ctx);
+    ctx.toast("Запись изменилась. Повторите поиск.");
+  } catch {
+    if (ctx.active()) ctx.toast("Не удалось прочитать связи");
+  }
+}
+
 export function connections(row,all,ctx){
   if(!ctx.active())return;
   const dlg=document.createElement("dialog");

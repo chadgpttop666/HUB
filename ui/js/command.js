@@ -10,7 +10,7 @@
      openApp(id), openItem(id), capture(text)
      iconHTML(icon)
    } */
-import {collect,find,labels,connections,visit} from "./discovery.js";
+import {collect,find,labels,openLinks,visit,candidateQueries,filtered} from "./discovery.js";
 const H = window.HubUI;
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const LIMIT = 8;
@@ -44,6 +44,26 @@ function mark(text, q) {
 }
 const short = (s, n = 90) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 
+// Cache only the last few queries on this immutable result set. Equal ranks
+// retain source order, including across keyboard pagination.
+const recentResults = new WeakMap();
+function matches(all,q,source) {
+  const cache = recentResults.get(all) || new Map();
+  const key = source + "/" + q;
+  if (cache.has(key)) return cache.get(key);
+  const groups = new Map();
+  for (const hit of find(all,q,source)) {
+    if (!groups.has(hit.ns)) groups.set(hit.ns,[[],[],[]]);
+    const title = norm(hit.title);
+    groups.get(hit.ns)[title===q ? 0 : title.startsWith(q) ? 1 : 2].push(hit);
+  }
+  for (const [ns,buckets] of groups) groups.set(ns,buckets[0].concat(buckets[1],buckets[2]));
+  if (cache.size>=4) cache.delete(cache.keys().next().value);
+  cache.set(key,groups);
+  recentResults.set(all,cache);
+  return groups;
+}
+
 function search(ctx, raw, all, source="") {
   const q = norm(raw.trim());
   const groups = [];
@@ -59,12 +79,7 @@ function search(ctx, raw, all, source="") {
   const cmds = pick(ctx.commands, c => c.label + " " + (c.words || ""));
   if (!source && cmds.length) groups.push({ title: "Команды", rows: cmds.map(c => ({ icon: c.icon, html: mark(c.label, q), meta: c.meta, keys: c.keys, run: c.run })) });
   if (all) {
-    const bySource = new Map();
-    for (const hit of find(all, q)) {
-      if(source && hit.ns!==source)continue;
-      if (!bySource.has(hit.ns)) bySource.set(hit.ns, []);
-      bySource.get(hit.ns).push(hit);
-    }
+    const bySource = matches(all,q,source);
     for (const [ns, title] of Object.entries(labels)) {
       const rows = bySource.get(ns);
       if (!rows) continue;
@@ -73,7 +88,7 @@ function search(ctx, raw, all, source="") {
         html: mark(short(r.title), q),
         meta: short([r.date, ...r.tags.map(t => "#" + t)].filter(Boolean).join(" "), 35),
         run: () => visit(r, ctx),
-        link: r.linkConflict ? null : () => connections(r, all, ctx),
+        link: r.linkConflict ? null : () => openLinks(r, all, ctx),
       }) });
     }
   }
@@ -104,7 +119,7 @@ export function openCommand(ctx) {
   const scope=dlg.querySelector(".cmd-filter select");
   scope.onchange=()=>{ pages.clear(); active=0; render(); input.focus(); };
   const pages = new Map();
-  let all, pending=false, dirty=false;
+  let all, pending=false, dirty=false, timer;
   let rows = [], active = 0, groupStarts = [], alt = null;
 
   const done = fn => {
@@ -133,10 +148,10 @@ export function openCommand(ctx) {
     const q = input.value;
     const groups = search(ctx, q, all, scope.value);
     rows = []; groupStarts = []; alt = null;
-    list.setAttribute("aria-busy", String(pending && !all));
+    list.setAttribute("aria-busy", String((pending || !!timer) && !all));
     input.setAttribute("aria-expanded", String(groups.length > 0));
     list.setAttribute("role", groups.length ? "grid" : "group");
-    if (!groups.length && pending && !all) {
+    if (!groups.length && (pending || timer) && !all) {
       list.innerHTML = '<p class="hub-hint" role="status">Ищем в приложениях…</p>';
       return;
     }
@@ -208,12 +223,17 @@ export function openCommand(ctx) {
   async function load(){
     if(!input.value.trim()||pending||all)return;
     pending=true;
+    const query = input.value;
+    const queries = candidateQueries(query,switchLayout(query.trim()));
     try{
       const current = () => !dirty && dlg.open && ctx.active();
       await ctx.ready();
       if (!current()) return;
-      const data = await collect(ctx.enabled, current, ctx.items());
-      if (current()) { all = data; active = 0; render(); }
+      const data = await collect(ctx.enabled, current, ctx.items(), queries);
+      if (current()) {
+        if (filtered(data) && query !== input.value) dirty = true;
+        else { all = data; active = 0; render(); }
+      }
     } catch {
       if (dlg.open && !dirty) {
         failure.textContent = "Не удалось выполнить поиск в приложениях";
@@ -221,7 +241,7 @@ export function openCommand(ctx) {
       }
     } finally {
       pending = false;
-      if (dirty && dlg.open) { dirty = false; void load(); }
+      if (dirty && dlg.open) { dirty = false; if (!timer) void load(); }
       if (!all && dlg.open) render();
     }
   }
@@ -234,7 +254,18 @@ export function openCommand(ctx) {
     render();
   }
   window.addEventListener("hub-search-refresh",invalidate);
-  input.addEventListener("input", () => { pages.clear(); active = 0; failure.hidden = true; void load(); render(); });
+  input.addEventListener("input", () => {
+    pages.clear();
+    active = 0;
+    failure.hidden = true;
+    clearTimeout(timer);
+    timer = null;
+    if (filtered(all)) all = null;
+    if (!all && candidateQueries(input.value,switchLayout(input.value.trim()))) {
+      timer = setTimeout(() => { timer = null; if (dlg.open) void load(); }, 110);
+    } else void load();
+    render();
+  });
   dlg.addEventListener("keydown", e => {
     if (e.key === "Escape") { e.preventDefault(); dlg.close(); dlg.remove(); return; }
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); toInbox(); return; }
@@ -270,7 +301,7 @@ export function openCommand(ctx) {
     const row = e.target.closest("[data-row]");
     if (row && Number(row.dataset.row) !== active) { active = Number(row.dataset.row); highlight(); }
   });
-  dlg.addEventListener("close", () => {window.removeEventListener("hub-search-refresh",invalidate);all=null;rows=[];input.value="";list.replaceChildren();dlg.remove();});
+  dlg.addEventListener("close", () => {clearTimeout(timer);window.removeEventListener("hub-search-refresh",invalidate);all=null;rows=[];input.value="";list.replaceChildren();dlg.remove();});
   dlg.addEventListener("click", e => { if (e.target === dlg) dlg.close(); });
   render();
   dlg.showModal();
