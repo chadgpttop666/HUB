@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { cards, fixture } from "../scripts/load-profile.mjs";
 
 const baseline = process.env.HUB_BENCH_ROOT;
-const mixed = process.argv.includes("--mixed");
+const startup = process.argv.includes("--startup");
+const mixed = startup || process.argv.includes("--mixed");
 const soak = process.argv.includes("--soak");
 const navigationOnly = soak || mixed || process.argv.includes("--nav-only");
 const full = mixed || process.argv.includes("--full");
@@ -49,7 +50,7 @@ try {
       for (const row of rows) await window.__hubShell.core.set(...row);
     },data);
   }
-  for(let i=0;i<(navigationOnly ? 1 : 20);i++) {
+  for(let i=0;i<(startup ? 6 : navigationOnly ? 1 : 20);i++) {
     await page.reload();
     await page.locator(".hub-lock").waitFor();
     if (mixed) {
@@ -72,12 +73,37 @@ try {
     }
     await page.keyboard.press("Space");
     await page.locator(".hub-lock__form input").waitFor();
+    if (startup) await page.evaluate(selector => {
+      // Capture the first frame from inside the page to exclude selector polling.
+      document.querySelector(".hub-lock__form input").addEventListener("input", () => {
+        const start = performance.now();
+        requestAnimationFrame(function check() {
+          if (!document.querySelector(selector)) return requestAnimationFrame(check);
+          window.homeFrame = performance.now() - start;
+        });
+      }, {once:true});
+    }, home);
     const t = performance.now();
     await page.fill(".hub-lock__form input",password);
     await page.waitForSelector(home);
     sample("unlock",performance.now()-t);
+    if (startup) {
+      const first = performance.now();
+      await page.keyboard.press("Control+k");
+      if (i%2) await page.selectOption(".cmd-filter select","knowledge");
+      await page.fill("#cmd-q","Материал 9876");
+      await page.locator("#cmd-list [data-title]").filter({hasText:"Запись 9876"}).first().waitFor();
+      sample(i%2 ? "firstNotes" : "firstGlobal", performance.now()-first);
+      const frame = await page.evaluate(()=>window.homeFrame);
+      assert(frame > 0);
+      sample("homeFrame", frame);
+      await page.keyboard.press("Escape");
+    }
   }
-  if (navigationOnly) {
+  if (startup) {
+    assert.equal(results.firstGlobal.length, 3);
+    assert.equal(results.firstNotes.length, 3);
+  } else if (navigationOnly) {
     if (mixed) await page.evaluate(async () => {
       const file = new Blob([new Uint8Array(8*1024*1024)]);
       for (let i=0;i<16;i++) await window.__hubShell.core.set("books","material-files/s0/"+i+"/0", file.slice());

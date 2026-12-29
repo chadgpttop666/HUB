@@ -443,10 +443,10 @@ export function runLock() {
         }).catch(()=>{});
       }
       const current = () => !finished && mode === "pass" && input.isConnected;
-      function schedule() {
+      function schedule(delay = 600) {
         clearTimeout(autoTimer);
         if (current() && (manualRequested || (input.value && !composing && input.value !== lastChecked))) {
-          autoTimer = setTimeout(() => attempt(manualRequested), manualRequested ? 0 : 600);
+          autoTimer = setTimeout(() => attempt(manualRequested), manualRequested ? 0 : delay);
         }
       }
       scheduleCurrent = schedule;
@@ -519,7 +519,7 @@ export function runLock() {
         }
       }
       form.addEventListener("submit", e => { e.preventDefault(); attempt(true); });
-      function onInput() {
+      function onInput(event) {
         revision++;
         armIdle();
         if (input.value !== lastChecked || checking) {
@@ -528,10 +528,12 @@ export function runLock() {
           message.dataset.tone = "";
           message.textContent = "";
         }
-        schedule();
+        // Whole-password paste or autofill needs no typing pause.
+        const filled = input.value.length >= 8 && event?.data === input.value;
+        schedule(filled ? 100 : 600);
       }
       input.addEventListener("input", onInput);
-      input.addEventListener("change", schedule);
+      input.addEventListener("change", () => schedule());
       input.addEventListener("compositionstart", () => { composing = true; clearTimeout(autoTimer); });
       input.addEventListener("compositionend", () => { composing = false; onInput(); });
       const caps = form.querySelector("#lock-caps");

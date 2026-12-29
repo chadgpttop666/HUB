@@ -10,7 +10,7 @@
      openApp(id), openItem(id), capture(text)
      iconHTML(icon)
    } */
-import {collect,find,labels,openLinks,visit,candidateQueries,filtered} from "./discovery.js";
+import {collect,find,dateOf,labels,openLinks,visit,candidateQueries,filtered} from "./discovery.js";
 const H = window.HubUI;
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const LIMIT = 8;
@@ -86,7 +86,7 @@ function search(ctx, raw, all, source="") {
       groups.push({ title, rows, format: r => ({
         icon: ns === "inbox" ? "inbox" : "search",
         html: mark(short(r.title), q),
-        meta: short([r.date, ...r.tags.map(t => "#" + t)].filter(Boolean).join(" "), 35),
+        meta: short([dateOf(r.date), ...r.tags.map(t => "#" + t)].filter(Boolean).join(" "), 35),
         run: () => visit(r, ctx),
         link: r.linkConflict ? null : () => openLinks(r, all, ctx),
       }) });

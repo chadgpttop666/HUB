@@ -7,7 +7,7 @@ const norm=s=>String(s).toLowerCase().replace(/ё/g,"е");
 const asText=v=>typeof v==="string"?v:"";
 export const ref=(ns,id)=>ns+"/"+id;
 const visible=v=>v && !["incubating","archived"].includes(v.list) && !v.hidden && !v.private && !v.deleted && !v.deletedAt && !v.trashedAt && !v.purging && !v.purged && !v.archived && !v.conflict;
-function dateOf(d){
+export function dateOf(d){
   if(typeof d==="string" && /^\d{4}-\d\d-\d\d$/.test(d))return d;
   if(!d)return "";
   const t=new Date(d);
@@ -155,7 +155,8 @@ export async function collect(enabled,active,items=[],queries=null,scope=""){
     let links = Array.isArray(props?.links) ? new Set(props.links) : null;
     if(v.sourceBookId||v.bookId)(links ??= new Set()).add(ref("books",v.sourceBookId||v.bookId));
     if(v.knowledgeNoteId)(links ??= new Set()).add(ref("knowledge",v.knowledgeNoteId));
-    const date=dateOf(v.date||v.finished||v.startedAt||v.updatedAt||v.updated||v.created||v.createdAt||v.started);
+    // Local date conversion is needed only for a date query or visible results.
+    const date=v.date||v.finished||v.startedAt||v.updatedAt||v.updated||v.created||v.createdAt||v.started;
     const target = staged.get(ns) || all;
     target.set(key,{ns,id,key,title:title.trim().slice(0,180),date,tags,links,props,linkConflict,basis:versions[linkKey],
       text:norm([title,asText(text),asText(v.author),...tags].join(" ")),action:{open:actions[ns],id:ns==="chronos"&&"r-"+v.id===id?v.id:id,...ex}});
@@ -257,7 +258,7 @@ export function* find(all, q, source = "") {
     if (source && row.ns !== source) continue;
     if (terms.every(term => {
       if (term.startsWith("#")) return row.tags.some(x => norm(x).replace(/^#/, "") === term.slice(1));
-      if (term.startsWith("@")) return row.date.startsWith(term.slice(1));
+      if (term.startsWith("@")) return dateOf(row.date).startsWith(term.slice(1));
       return row.text.includes(term);
     })) yield row;
   }

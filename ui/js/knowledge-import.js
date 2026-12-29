@@ -183,7 +183,8 @@ export async function undoKnowledgeDelivery(delivery, restore, pending) {
 }
 
 export async function migrateListNotes(active, notify) {
-  const { json, basis } = await core.dump(lists);
+  // Only JSON and revision clocks are needed until a note actually moves.
+  const { json, basis } = await core.startup(lists);
   const placements = json.organization?.placements;
   let postponed = 0;
   for (const [key, record] of Object.entries(json)) {

@@ -689,6 +689,31 @@ fn login_confirmation_is_bound_to_one_attempt() {
     assert!(gate.0.lock().unwrap().is_none());
 }
 
+#[cfg(test)]
+#[test]
+#[ignore = "Стоимость проверки пароля без WebView и чтения профиля"]
+fn login_profile() {
+    use std::time::Instant;
+    let password = "тестовая фраза";
+    let file = crypto::create(password).unwrap().file;
+    let mut samples = [Vec::new(), Vec::new()];
+    // Alternate order so that neither path always runs first.
+    for i in 0..12 {
+        for mode in [i % 2, 1 - i % 2] {
+            let start = Instant::now();
+            if mode == 0 {
+                drop(crypto::unlock_password(&file, password).unwrap());
+            }
+            drop(crypto::unlock_password(&file, password).unwrap());
+            samples[mode].push(start.elapsed());
+        }
+    }
+    for (count, mut times) in [2, 1].into_iter().zip(samples) {
+        times.sort();
+        eprintln!("Проверок {count}, медиана {:?}, максимум {:?}", (times[5] + times[6]) / 2, times[11]);
+    }
+}
+
 #[tauri::command]
 pub async fn unlock(app: AppHandle, hub: State<'_, Hub>, password: Option<String>) -> Result<(), String> {
     let kf = hub.read_keys().ok_or("Хаб ещё не настроен")?;

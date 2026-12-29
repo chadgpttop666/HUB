@@ -578,7 +578,8 @@ hub.data.watch?.("events/", async (changes, { source }) => {
     if (change.deleted) updateEvent(change.key.slice(7));
     else if (change.value?.id) updateEvent(change.value.id, change.value);
   }
-  render();
+  if (hub.visible) render();
+  else { renderedMinute = undefined; card(); }
 });
 hub.apps?.onOpen(async action => {
   await ready;
