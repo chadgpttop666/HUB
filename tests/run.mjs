@@ -3684,6 +3684,65 @@ await test("9 списков: направления разбора, кален�
   } finally { await phone.close(); }
 });
 
+await test("Задачи на день: только бэклог, переносы, поиск и выбор на нескольких страницах", async () => {
+  const box = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  try {
+    await box.addInitScript(() => {
+      if (top !== window) return;
+      localStorage.setItem("hubdev-keys", "backlog-test");
+      localStorage.setItem("hubdev-device-entry", "backlog-test");
+    });
+    await box.goto(URL0);
+    await box.locator('[data-act="expand-apps"]').waitFor();
+    const day = await box.evaluate(async () => {
+      const { core } = window.__hubShell;
+      const { dayDate } = await import("/js/my-day-data.js");
+      const date = dayDate();
+      const add = (id, list, text, extra = {}) => core.set("nine-lists", "records/"+id,
+        {id,list,text,created:"2026-01-01T00:00:00Z",tags:[],...extra});
+      await add("moved-in", "waiting", "Отчёт за неделю", {priority:2});
+      await add("moved-out", "backlog", "Лишняя после переноса");
+      await add("project", "projects", "Проект");
+      await add("wait", "waiting", "Лишняя из ожидания");
+      await add("later", "someday", "Лишняя на потом");
+      await add("done", "done", "Лишняя завершённая");
+      await add("already", "backlog", "Лишняя в плане", {planDate:date});
+      await add("trash", "backlog", "Лишняя удалённая", {trashedAt:"2026-01-02"});
+      await add("completed", "backlog", "Лишний шаг", {projectStep:{projectId:"project",stepId:"s"}});
+      await core.set("nine-lists","project-steps/project/s",{completed:true});
+      await core.set("nine-lists","organization",{
+        sections:[{list:"backlog",id:"work",name:"Работа"}],
+        placements:{"moved-in":{list:"backlog",sectionId:"work"},"moved-out":{list:"waiting"}}
+      });
+      for (let i=0;i<51;i++) await add("b"+i, "backlog", "Пункт "+i);
+      return date;
+    });
+    await box.click('[data-act="expand-apps"]');
+    const picker = box.getByRole("dialog",{name:"Добавить из бэклога"});
+    await box.locator('[data-widget="backlog"]').click();
+    const checks = picker.locator(".mw-choices input");
+    await checks.first().waitFor();
+    eq(await checks.count(),50);
+    await picker.locator("[data-more-tasks]").click();
+    eq(await checks.count(),52);
+    eq(await picker.getByText(/Лишн/).count(),0);
+    eq(await picker.locator("select[name=list]").count(),0);
+    await picker.locator("label").filter({hasText:"Пункт 50"}).locator("input").check();
+    await picker.locator("select[name=section]").selectOption("work");
+    await picker.locator("select[name=priority]").selectOption("2");
+    await picker.locator("[name=q]").fill("отчет");
+    eq(await checks.count(),1);
+    await checks.first().check();
+    await picker.locator(".hub-btn--primary").click();
+    await picker.waitFor({state:"detached"});
+    const result = await box.evaluate(async () => {
+      const {json} = await window.__hubShell.core.dump("nine-lists","records");
+      return Object.values(json).filter(r=>r.planDate).map(r=>[r.id,r.planDate,r.list]).sort();
+    });
+    eq(result,[["already",day,"backlog"],["b50",day,"backlog"],["moved-in",day,"backlog"]]);
+  } finally { await box.close(); }
+});
+
 await test("9 списков: 512 старых записей, подразделы, массовый перенос, поиск и восстановление", async () => {
   const box = await browser.newPage({ viewport: { width: 1140, height: 860 } });
   try {

@@ -646,6 +646,8 @@ html[data-phone-layout] #today-cards[data-grouped]>article[data-size]:not([data-
 .mw-dialog {width:min(94vw,42rem);max-height:90dvh;overflow:auto}
 .mw-dialog form {gap:var(--space-3)}
 .mw-dialog .mw-row label,.mw-choices label {display:flex;align-items:center;flex-wrap:wrap}
+.mw-choices label { padding-block: var(--space-2); overflow-wrap: anywhere; cursor: pointer; }
+.mw-choices small { flex-basis: 100%; padding-inline-start: var(--space-6); }
 .mw-dialog [role=alert] {margin:0;color:var(--danger)}
 .mw-dialog .hub-dialog__actions {position:sticky;bottom:0;background:var(--surface-strong);padding:var(--space-2)}
 .mw-catalog>div {padding-block:var(--space-2);border-bottom:1px solid var(--line-soft);cursor:grab}

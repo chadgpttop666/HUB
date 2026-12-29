@@ -263,15 +263,27 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
     if (!active || !builtIn(id) || !snapshot?.json) throw Error("Данные недоступны");
     const session = host(), version = epoch;
     const keysToCheck = changes.map((c) => c.key);
-    if (id === lists) keysToCheck.push("organization");
-    const fresh = await core.dumpKeys(id, keysToCheck);
-    if (
-      !active ||
-      session !== host() || version !== epoch ||
-      !builtIn(id) ||
-      keysToCheck.some((k) => JSON.stringify(fresh.json[k]) !== JSON.stringify(snapshot.json[k]))
-    )
-      throw Error("Данные изменились. Обновите выбор.");
+    if (id === lists) {
+      keysToCheck.push("organization");
+      for (const {value} of changes) {
+        const step = value?.projectStep;
+        if (step) keysToCheck.push("project-steps/" + step.projectId + "/" + step.stepId);
+      }
+    }
+    // data_dump_keys accepts up to 256 keys. Keep the write atomic even
+    // when several pages of tasks were selected.
+    const unique = [...new Set(keysToCheck)];
+    for (let start = 0; start < unique.length; start += 256) {
+      const keys = unique.slice(start, start + 256);
+      const fresh = await core.dumpKeys(id, keys);
+      if (
+        !active ||
+        session !== host() || version !== epoch ||
+        !builtIn(id) ||
+        keys.some((k) => JSON.stringify(fresh.json[k]) !== JSON.stringify(snapshot.json[k]))
+      )
+        throw Error("Данные изменились. Обновите выбор.");
+    }
     await core.batch(
       id,
       changes.map((c) => ({ ...c, basis: snapshot.basis?.[c.key] || {} })),
@@ -455,57 +467,86 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
     );
   }
   function backlog() {
-    const snapshot = data[lists],
-      all = tasks(),
-      rows = all.filter((r) => !["done", "projects"].includes(r.list) && r.planDate !== date);
-    const projects = Object.fromEntries(all.filter((r) => r.list === "projects").map((r) => [r.id, r.text]));
+    const snapshot = data[lists], targetDay = date, all = tasks();
+    // tasks() resolves bulk moves and the current state of linked project steps.
+    // Keep other lists out of both the picker and its submit handler.
+    const rows = all.filter(r => r.list === "backlog" && r.planDate !== targetDay &&
+      !r.purging && !r.purged && !r.deletedAt && !r.archived);
+    const groups = snapshot.json.organization?.sections;
+    const sections = new Map((Array.isArray(groups) ? groups : [])
+      .filter(s => s?.list === "backlog" && s.id && s.name).map(s => [s.id, s.name]));
+    const linked = new Set(rows.map(r => r.projectStep?.projectId));
+    const projects = new Map(all.filter(r => r.list === "projects" && linked.has(r.id)).map(r => [r.id, r.text]));
+    const normalize = value => String(value || "").toLowerCase().replaceAll("ё", "е");
+    const title = r => r.text || r.attachments?.[0]?.name || "Без названия";
+    const selected = new Set();
     const dlg = form(
       "Добавить из бэклога",
-      input("q", "Поиск", "", "search") +
+      input("q", "Поиск в бэклоге", "", "search") +
         row(
-          select("list", "Список", {
-            "": "Все",
-            backlog: names.backlog,
-            waiting: names.waiting,
-            someday: names.someday,
-          }) +
-            select("project", "Проект", { "": "Все", ...projects }) +
-            select("priority", "Приоритет", { "": "Все", ...priority }, ""),
+          (sections.size ? select("section", "Подраздел", { "": "Все", ...Object.fromEntries(sections) }, "") : "") +
+          (projects.size ? select("project", "Проект", { "": "Все", ...Object.fromEntries(projects) }, "") : "") +
+          select("priority", "Приоритет", { "": "Все", ...priority }, ""),
         ) +
-        '<div class="mw-choices">' +
-        rows
-          .map(
-            (r, i) =>
-              `<label><input type="checkbox" name="task" value="${i}"> ${esc(r.text)} ${note([names[r.list], projects[r.projectStep?.projectId], priority[r.priority || 0], r.planDate].filter(Boolean).join(" · "))}</label>`,
-          )
-          .join("") +
-        "</div><small data-empty>Нет подходящих задач</small>",
-      (f) => {
-        const chosen = f.getAll("task");
-        if (!chosen.length) throw Error("Выберите задачи");
-        return write(
-          lists,
-          chosen.map((i, n) => change(rows[i], { planDate: date, planOrder: Date.now() + n })),
-          snapshot,
-        );
+        '<div class="mw-choices"></div><small data-empty></small>' +
+        '<button type="button" class="hub-btn hub-btn--quiet" data-more-tasks>Показать ещё</button>',
+      () => {
+        if (!selected.size) throw Error("Выберите задачи");
+        const start = Date.now();
+        return write(lists, [...selected].map((i, n) =>
+          change(rows[i], { planDate: targetDay, planOrder: start + n })), snapshot);
       },
       "Добавить",
     );
-    dlg.oninput = () => {
-      const f = new FormData(dlg.querySelector("form"));
-      let count = 0;
-      dlg.querySelectorAll(".mw-choices label").forEach((el, i) => {
+    const controls = dlg.querySelector("form").elements;
+    const choices = dlg.querySelector(".mw-choices"), empty = dlg.querySelector("[data-empty]");
+    const more = dlg.querySelector("[data-more-tasks]"), submit = dlg.querySelector(".hub-btn--primary");
+    const pageSize = 50;
+    let matches, offset;
+    function updateCount() {
+      submit.disabled = selected.size === 0;
+      submit.textContent = selected.size ? "Добавить · " + selected.size : "Добавить";
+    }
+    function appendPage() {
+      const page = matches.slice(offset, offset + pageSize);
+      offset += page.length;
+      choices.insertAdjacentHTML("beforeend", page.map(i => {
         const r = rows[i];
-        el.hidden =
-          !String(r.text).toLowerCase().includes(f.get("q").trim().toLowerCase()) ||
-          (!!f.get("list") && r.list !== f.get("list")) ||
-          (!!f.get("project") && r.projectStep?.projectId !== f.get("project")) ||
-          (!!f.get("priority") && String(r.priority || 0) !== f.get("priority"));
-        if (!el.hidden) count++;
+        const info = [sections.get(r.sectionId), projects.get(r.projectStep?.projectId), priority[r.priority || 0], r.planDate];
+        return `<label><input type="checkbox" name="task" value="${i}"${selected.has(i) ? " checked" : ""}> ${esc(title(r))} ${note(info.filter(Boolean).join(" · "))}</label>`;
+      }).join(""));
+      more.hidden = offset >= matches.length;
+    }
+    function filter() {
+      const q = normalize(controls.q.value.trim());
+      const section = controls.section?.value, project = controls.project?.value, level = controls.priority.value;
+      matches = [];
+      rows.forEach((r, i) => {
+        if (section && r.sectionId !== section) return;
+        if (project && r.projectStep?.projectId !== project) return;
+        if (level && String(r.priority || 0) !== level) return;
+        if (!q || normalize(title(r)).includes(q)) matches.push(i);
       });
-      dlg.querySelector("[data-empty]").hidden = !!count;
+      offset = 0;
+      choices.replaceChildren();
+      empty.hidden = !!matches.length;
+      empty.textContent = rows.length ? "Нет подходящих задач" : "В бэклоге нет задач для добавления на этот день";
+      appendPage();
+    }
+    more.onclick = () => {
+      const first = choices.children.length;
+      appendPage();
+      choices.children[first]?.querySelector("input")?.focus();
     };
-    dlg.oninput();
+    dlg.oninput = ({target}) => {
+      if (target.name !== "task") return filter();
+      const index = Number(target.value);
+      if (target.checked) selected.add(index);
+      else selected.delete(index);
+      updateCount();
+    };
+    filter();
+    updateCount();
   }
   function taskView(size) {
     const all = tasks(),
