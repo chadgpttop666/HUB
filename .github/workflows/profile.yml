@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: ${{ fromJSON(contains(github.event.head_commit.message, '[android]') && '["ubuntu-latest"]' || '["windows-latest","ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -39,6 +39,8 @@ jobs:
           HUB_REPORT=candidate.json node tests/release-profile.mjs
       - uses: android-actions/setup-android@v3
         if: runner.os == 'Linux'
+        with:
+          packages: platform-tools
       - name: Android SDK
         if: runner.os == 'Linux'
         run: |
