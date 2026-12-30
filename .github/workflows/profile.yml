@@ -1,8 +1,11 @@
 name: Сравнение интерфейса с 1.12.0
 on:
   workflow_dispatch:
-  push:
-    branches: ['bench/2.0.0']
+    inputs:
+      android_only:
+        description: Запустить только сравнение в Android WebView
+        type: boolean
+        default: false
 permissions:
   contents: read
 
@@ -11,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(contains(github.event.head_commit.message, '[android]') && '["ubuntu-latest"]' || '["windows-latest","ubuntu-latest"]') }}
+        os: ${{ fromJSON(inputs.android_only && '["ubuntu-latest"]' || '["windows-latest","ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
