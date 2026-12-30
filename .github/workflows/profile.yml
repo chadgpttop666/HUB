@@ -37,11 +37,14 @@ jobs:
           npx playwright install chromium
           HUB_BENCH_ROOT=baseline HUB_REPORT=baseline.json node tests/release-profile.mjs
           HUB_REPORT=candidate.json node tests/release-profile.mjs
+      - uses: android-actions/setup-android@v3
+        if: runner.os == 'Linux'
       - name: Android SDK
         if: runner.os == 'Linux'
         run: |
           sudo chmod g+rw /dev/kvm
           sudo chgrp "$(id -gn)" /dev/kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
           sdkmanager --install 'build-tools;35.0.0' 'platforms;android-35' 'system-images;android-35;google_apis;x86_64' emulator >/dev/null
           avdmanager create avd -n test -k 'system-images;android-35;google_apis;x86_64' <<< no
       - name: Android WebView
