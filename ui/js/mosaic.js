@@ -219,7 +219,7 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
         days.push(reviewDay,shiftDay(reviewDay,1),today);
       }
       const snapshot = await core.dashboard(id,days);
-      if (id === "knowledge") return {json:Object.fromEntries(await visibleNotes(false,snapshot.json))};
+      if (id === "knowledge") return snapshot;
       if (snapshot.review) return {...snapshot,card:reviewHeader(snapshot.review)};
       if (id === "repetition") return {card:repetitionCard(snapshot.json),json:{"localstorage/tb-log":snapshot.json["localstorage/tb-log"] || []}};
       return {...snapshot,days};
@@ -1236,7 +1236,7 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
       const version = epoch;
       searchTimer = setTimeout(async () => {
         try {
-          const notes = q ? await visibleNotes(true) : Object.entries(data.knowledge.json);
+          const notes = q ? await visibleNotes(true,null,q) : Object.entries(data.knowledge.json);
           if (!active || epoch !== version || !list.isConnected || q !== e.target.value.trim().toLowerCase()) return;
           const matches = [];
           for (const [,n] of notes) {

@@ -252,7 +252,9 @@ impl Store {
             }
             data
         };
-        let result = if ns == "repetition" {
+        let result = if ns == "knowledge" {
+            knowledge(&data)
+        } else if ns == "repetition" {
             repetition(&data, dates).unwrap_or_else(|| select(ns, &data, dates))
         } else {
             select(ns, &data, dates)
@@ -577,6 +579,134 @@ fn review_only_returns_counts() {
     assert_eq!(out["review"]["due"], json!([0, 1]));
     assert_eq!(out["review"]["answers"], 1);
     assert!(!out.to_string().contains("private"));
+}
+
+// Widget title and latest 30 entries are computed from one session snapshot.
+// Keep the full metadata here for subsequent patches, never send note bodies.
+fn knowledge(data: &Dump) -> Value {
+    let get = |kind: &str, id: &str| data.json.get(&format!("{kind}/{id}"));
+    let trashed =
+        |id: &str| get("trash", id).is_some_and(|v| v["id"] == id && v["trashedAt"].is_string());
+    let available = |id: &str| {
+        if trashed(id) && get("trash", id).is_some_and(|v| v["kind"] == "vault") {
+            return false;
+        }
+        match get("vaults", id) {
+            Some(v)
+                if v["id"] == id && v["name"].as_str().is_some_and(|s| !s.trim().is_empty()) =>
+            {
+                v["purged"] != true
+            }
+            _ => id == "default",
+        }
+    };
+    let saved = data
+        .json
+        .get("localstorage/active-vault")
+        .and_then(Value::as_str);
+    let vault = saved
+        .filter(|id| available(id))
+        .or_else(|| available("default").then_some("default"))
+        .or_else(|| {
+            data.json
+                .keys()
+                .filter_map(|k| k.strip_prefix("vaults/"))
+                .find(|id| available(id))
+        });
+    let mut hidden = BTreeMap::new();
+    let mut rows = Vec::new();
+    for (key, n) in &data.json {
+        let Some(id) = key.strip_prefix("notes/") else {
+            continue;
+        };
+        let owner = n["vaultId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("default");
+        if n["id"] != id
+            || id.is_empty()
+            || vault != Some(owner)
+            || trashed(id)
+            || n["deleted"] == true
+            || n["trashedAt"].is_string()
+        {
+            continue;
+        }
+        let mut folder = n["folderId"].as_str();
+        let mut seen = BTreeSet::new();
+        let mut skip = false;
+        while let Some(parent) = folder.filter(|p| !p.is_empty()) {
+            if let Some(&known) = hidden.get(parent) {
+                skip = known;
+                break;
+            }
+            if !seen.insert(parent) {
+                break;
+            }
+            let Some(f) = get("folders", parent) else {
+                break;
+            };
+            if f["id"] != parent || f["name"].as_str().is_none_or(str::is_empty) {
+                break;
+            }
+            if trashed(parent) {
+                skip = true;
+                break;
+            }
+            folder = f["parent"].as_str();
+        }
+        for id in seen {
+            hidden.insert(id, skip);
+        }
+        if !skip {
+            rows.push((key, n, n["updatedAt"].as_i64().unwrap_or(0)));
+        }
+    }
+    let count = rows.len();
+    let order =
+        |a: &(&String, &Value, i64), b: &(&String, &Value, i64)| b.2.cmp(&a.2).then(a.0.cmp(b.0));
+    if count > 30 {
+        rows.select_nth_unstable_by(30, order);
+        rows.truncate(30);
+    }
+    rows.sort_unstable_by(order);
+    let json: Map<String, Value> = rows
+        .into_iter()
+        .map(|(k, n, _)| (k.clone(), n.clone()))
+        .collect();
+    json!({"noteCount":count,"json":json})
+}
+
+#[test]
+fn notes_widget_limits_payload_and_rechecks_parent_trash() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Store::new(dir.path().into());
+    db.set_key(Some(crate::crypto::DataKey::random()));
+    let put = |k: &str, v: Value| db.set_json_quiet("knowledge", k, &v).unwrap();
+    put("folders/a", json!({"id":"a","name":"Работа"}));
+    put("folders/b", json!({"id":"b","name":"Дела","parent":"a"}));
+    for i in 0..100 {
+        let id = format!("n{i}");
+        put(
+            &format!("notes/{id}"),
+            json!({"id":id,"title":"Материал","body":"не передаётся","folderId":"b","updatedAt":i}),
+        );
+    }
+    put("vaults/v", json!({"id":"v","name":"Личное"}));
+    put("notes/other", json!({"id":"other","vaultId":"v"}));
+    let read = || db.dashboard(db.session(), "knowledge", &[]).unwrap();
+    let first = read();
+    assert_eq!(first["noteCount"], 100);
+    assert_eq!(first["json"].as_object().unwrap().len(), 30);
+    assert_eq!(first["json"]["notes/n99"]["updatedAt"], 99);
+    assert!(first["json"]["notes/n69"].is_null());
+    assert!(!first.to_string().contains("не передаётся"));
+    put("trash/a", json!({"id":"a","trashedAt":"2026-01-01"}));
+    assert_eq!(read()["noteCount"], 0);
+    db.remove_quiet("knowledge", "trash/a").unwrap();
+    assert_eq!(read()["noteCount"], 100);
+    put("localstorage/active-vault", json!("v"));
+    assert_eq!(read()["noteCount"], 1);
 }
 
 fn select(ns: &str, data: &Dump, dates: &[String]) -> Value {

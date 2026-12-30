@@ -3885,7 +3885,17 @@ document.body.addEventListener("change", e => {
   if (el.dataset.lpAuth !== undefined) { addPanel.preview[+el.dataset.lpAuth].attach = el.checked; return; }
 });
 document.body.addEventListener("input", e => {
-  if (e.target.id === "q") { searchQ = e.target.value; searchSel = 0; hideTip(); render(); window.scrollTo(0, 0); return; }
+  if (e.target.id === "q") {
+    // When only the query changes the due counters and timer stay current.
+    const reuse = searchActive() && _sidxV === dbVersion && renderedDay === todayISO()
+      && !statisticsScreen && !$("section-search").classList.contains("hidden");
+    searchQ = e.target.value;
+    searchSel = 0;
+    hideTip();
+    if (reuse && searchActive()) renderSearch(); else render();
+    window.scrollTo(0, 0);
+    return;
+  }
   if (e.target.id === "ed-text") updateCounter();
   if (e.target.id === "topic-find") { topicFind = e.target.value; filterTopics(); return; }
   if (e.target.id === "add-one") { addPanel.text.one = e.target.value; $("add-hint").innerHTML = oneHintHTML(e.target.value); }

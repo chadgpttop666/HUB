@@ -1378,6 +1378,51 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_canvas_edits_preserve_both_documents() {
+        let drive = tempfile::tempdir().unwrap();
+        let key = DataKey::random();
+        let Some(r) = rc(drive.path(), &key) else { return };
+        let mut pc = dev("pc", &key);
+        let mut phone = dev("phone", &key);
+        let path = "notes/canvas";
+        let document = |x, label| {
+            let drawing = json!({
+                "v":1,"id":"doc","kind":"canvas",
+                "nodes":[
+                    {"id":"a","x":x,"y":0,"w":180,"h":84,"text":"План","shape":"text","color":"#25867c"},
+                    {"id":"b","x":360,"y":0,"w":180,"h":84,"text":"","shape":"note","note":"n","color":"#25867c"}
+                ],
+                "edges":[{"id":"arrow","from":"a","to":"b","label":label}]
+            });
+            json!({"id":"canvas","title":"Общий проект","body":format!("\x60\x60\x60hub-visual Холст\n{drawing}\n\x60\x60\x60")})
+        };
+        let initial = document(0, "Основа");
+        pc.store.set_json("knowledge", path, &initial).unwrap();
+        bootstrap(&pc.store, &mut pc.st).unwrap();
+        sync_hub(&pc.store, &r, &mut pc.st).unwrap();
+        phone.st.bootstrapped = true;
+        sync_hub(&phone.store, &r, &mut phone.st).unwrap();
+        assert_eq!(phone.store.get_json("knowledge", path).unwrap(), Some(initial));
+        let left = document(-50, "С ПК");
+        let right = document(75, "С телефона");
+        pc.store.set_json("knowledge", path, &left).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        phone.store.set_json("knowledge", path, &right).unwrap();
+        sync_hub(&pc.store, &r, &mut pc.st).unwrap();
+        assert_eq!(sync_hub(&phone.store, &r, &mut phone.st).unwrap().conflicts, 1);
+        sync_hub(&pc.store, &r, &mut pc.st).unwrap();
+        for store in [&pc.store, &phone.store] {
+            assert_eq!(store.get_json("knowledge", path).unwrap(), Some(right.clone()));
+            let hub = store.dump("hub").unwrap();
+            let conflict = hub.json.iter().find(|(k, _)| k.starts_with("conflicts/")).unwrap().1;
+            let versions = conflict["variants"].as_array().unwrap();
+            for doc in [&left, &right] {
+                assert!(versions.iter().any(|v| &v["json"] == doc));
+            }
+        }
+    }
+
+    #[test]
     fn two_devices_merge_and_conflicts() {
         let drive = tempfile::tempdir().unwrap();
         let key = DataKey::random();

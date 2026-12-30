@@ -440,20 +440,25 @@ export function reorderTreeNote(note, getNote, label) {
   if (!row) return;
   row.querySelector("span").textContent = label;
   if (groupOrder(row.dataset.noteGroup).length) return;
-  let before = row;
-  for (let sibling = row.previousElementSibling; sibling?.dataset.noteGroup === row.dataset.noteGroup; sibling = sibling.previousElementSibling) {
-    const other = getNote(sibling.dataset.note);
-    if (!other || treeOrder(other, note) <= 0) break;
-    before = sibling;
+  const group = row.dataset.noteGroup;
+  const ids = orderByGroup.get(group);
+  const old = ids?.indexOf(note.id) ?? -1;
+  if (old < 0) return;
+  ids.splice(old,1);
+  let lo=0, hi=ids.length;
+  while (lo<hi) {
+    const mid=(lo+hi)>>>1, other=getNote(ids[mid]);
+    if (other && treeOrder(other,note)<=0) lo=mid+1; else hi=mid;
   }
-  if (before !== row) { before.before(row); return; }
-  let after = row;
-  for (let sibling = row.nextElementSibling; sibling?.dataset.noteGroup === row.dataset.noteGroup; sibling = sibling.nextElementSibling) {
-    const other = getNote(sibling.dataset.note);
-    if (!other || treeOrder(other, note) >= 0) break;
-    after = sibling;
+  ids.splice(lo,0,note.id);
+  if (lo === old) return;
+  if (Math.floor(old/pageSize) !== Math.floor(lo/pageSize)) {
+    showNote(group,note.id);
+    api.treeChanged();
+    return;
   }
-  if (after !== row) after.after(row);
+  const adjacent = tree.querySelector('[data-note="'+CSS.escape(ids[lo+(lo<old?1:-1)])+'"]');
+  if (lo<old) adjacent?.before(row); else adjacent?.after(row);
 }
 
 export function renderTree(notes, files, search, settings={}, activeId) {

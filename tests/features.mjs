@@ -235,7 +235,10 @@ try {
       return Object.fromEntries(Object.entries(json).filter(([key,value])=>linked.includes(key) ||
         queries.some(words=>words.every(word=>JSON.stringify(value).toLowerCase().replace(/ё/g,"е").includes(word)))));
     };
+    const {candidateQueries}=await import("/js/discovery.js");
+    window.filterTerms=[candidateQueries("#Ёлка","#Ёлка"),candidateQueries("@2026-03-01","@2026-03-01"),candidateQueries("@2026","@2026")];
   });
+  assert.deepEqual(await page.evaluate(()=>window.filterTerms),[[["#елка"]],[["@2026-03-01"]],null]);
   await page.keyboard.press("Control+k");
   await page.selectOption(".cmd-filter select", "knowledge");
   await page.fill("#cmd-q","история");

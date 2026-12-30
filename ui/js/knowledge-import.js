@@ -5,10 +5,13 @@ const ns = "knowledge", lists = "nine-lists";
 const chunkSize = 4 * 1024 * 1024;
 const activeVaultKey = "localstorage/active-vault";
 
-export async function visibleNotes(full=false, snapshot=null) {
+export async function visibleNotes(full=false, snapshot=null, query="") {
   if (snapshot) return filterNotes(snapshot,snapshot,snapshot,snapshot,snapshot[activeVaultKey]);
+  const terms = query.toLowerCase().replace(/ё/g,"е").split(/\s+/)
+    .filter(term=>/^[а-яa-z0-9._-]{1,80}$/.test(term)).slice(0,8);
+  const candidates = full && terms.length && core.searchCandidates;
   const [notes, { json: vaults }, { json: folders }, { json: trash }, saved] = await Promise.all([
-    full ? core.dump(ns,"notes").then(d=>d.json) : core.knowledgeNoteMetadata(), core.dump(ns, "vaults"), core.dump(ns, "folders"),
+    candidates ? core.searchCandidates(ns,[terms],[]) : full ? core.dump(ns,"notes").then(d=>d.json) : core.knowledgeNoteMetadata(), core.dump(ns, "vaults"), core.dump(ns, "folders"),
     core.dump(ns, "trash"), core.get(ns, activeVaultKey),
   ]);
   return filterNotes(notes,vaults,folders,trash,saved);
@@ -41,7 +44,7 @@ function filterNotes(notes,vaults,folders,trash,saved) {
     && (note.vaultId || "default") === vault && !trashed(note.id) && !hiddenFolder(note.folderId));
 }
 export async function knowledgeCard() {
-  const count = (await visibleNotes()).length;
+  const count = core.dashboard ? (await core.dashboard(ns)).noteCount : (await visibleNotes()).length;
   return { main: count ? `Заметок: ${count}` : "Заметок пока нет", action: { label: "Открыть", open: "note-list" } };
 }
 

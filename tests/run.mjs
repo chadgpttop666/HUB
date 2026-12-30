@@ -2889,6 +2889,41 @@ await test("Заметки на телефоне: перенос за ручку
   } finally { await box.close(); }
 });
 
+await test("Заметки 2.0 — выбор страницы, Alt+↓ через границу и поиск по всей папке",async()=>{
+  const box=await browser.newPage({viewport:{width:1366,height:850}});
+  try {
+    box.setDefaultTimeout(15000);
+    await box.addInitScript(()=>{if(top===window){
+      localStorage.setItem("hubdev-keys","vault");localStorage.setItem("hubdev-device-entry","vault");
+    }});
+    await box.goto(URL0);
+    await box.locator("#screen-today:not([hidden])").waitFor();
+    await box.evaluate(async()=>{
+      const {core,openApp}=window.__hubShell;
+      for(let i=1;i<=251;i++){
+        const id="case-"+i;
+        await core.set("knowledge","notes/"+id,{id,title:"Тема "+i,body:"Текст "+i,vaultId:"default",createdAt:Date.now(),updatedAt:Date.now()});
+      }
+      openApp("knowledge");
+    });
+    const f=box.frameLocator('iframe[data-app="knowledge"]');
+    const list=f.locator("#note-list"),rows=list.locator(".tree-note");
+    await rows.first().waitFor();
+    eq(await rows.count(),120);
+    await rows.last().press("Alt+ArrowDown");
+    await list.locator('button:first-child + [data-note="case-120"]').waitFor();
+    await box.waitForFunction(async()=> (await window.__hubShell.core.get("knowledge","note-order/default/root"))?.length===251);
+    const order=await box.evaluate(()=>window.__hubShell.core.get("knowledge","note-order/default/root"));
+    eq(order.slice(118,122),["case-119","case-121","case-120","case-122"]);
+    await list.getByText("Далее",{exact:false}).click();
+    await list.locator('[data-note="case-251"]').waitFor();
+    eq(await rows.count(),11);
+    await f.locator("#search").fill("Текст 17");
+    await list.locator('[data-note="case-17"]').waitFor();
+    eq(await rows.count(),11);
+  }finally{await box.close();}
+});
+
 await test("Заметки 1.15 — два блока, ветви, портретный режим и карточки холста",async()=>{
   const box=await browser.newPage({viewport:{width:1366,height:850},hasTouch:true});
   box.setDefaultTimeout(12000);
