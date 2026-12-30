@@ -2889,6 +2889,102 @@ await test("Заметки на телефоне: перенос за ручку
   } finally { await box.close(); }
 });
 
+await test("Заметки 1.15 — два блока, ветви, портретный режим и карточки холста",async()=>{
+  const box=await browser.newPage({viewport:{width:1366,height:850},hasTouch:true});
+  box.setDefaultTimeout(12000);
+  const a=crypto.randomUUID(),b=crypto.randomUUID(),c=crypto.randomUUID();
+  await box.addInitScript(()=>{if(top===window){
+    localStorage.setItem("hubdev-keys","vault");localStorage.setItem("hubdev-device-entry","vault");
+  }});
+  const f=box.frameLocator('iframe[data-app="knowledge"]');
+  const dialog=f.locator(".visual-dialog[open]"),stage=dialog.locator(".visual-stage");
+  const click=(root,label)=>root.getByRole("button",{name:label,exact:true}).click();
+  const menu=label=>f.getByRole("menuitem",{name:label,exact:true}).click();
+  const edit=async(root,text)=>{
+    const field=root.locator(".visual-panel textarea,.visual-panel input");
+    await field.fill(text);await field.press("Enter");
+  };
+  const open=id=>box.evaluate(id=>window.__hubShell.openApp("knowledge",{open:"note",id},"app.open"),id);
+  const saved=async()=>{await f.locator("#status[data-saved]").waitFor({state:"attached"});};
+  const get=id=>box.evaluate(id=>window.__hubShell.core.get("knowledge","notes/"+id),id);
+  const before="---\nproject: test\n---\nВведение\n\n",after="Заключение";
+  try{
+    await box.goto(URL0);await box.locator("#screen-today:not([hidden])").waitFor();
+    await box.evaluate(async ([rows])=>{
+      for(const [id,title,body] of rows)await window.__hubShell.core.set("knowledge","notes/"+id,
+        {id,title,body,vaultId:"default",createdAt:Date.now(),updatedAt:Date.now()});
+    },[[[a,"Право",before+after],[b,"Юрисдикции","Местные правила"],[c,"Наука","История открытий"]]]);
+    await open(a);
+    await f.locator(".cm-line").filter({hasText:after}).first().click();await box.keyboard.press("Home");
+    await click(f,"Вставить");await menu("Майнд-карта");
+    await edit(dialog,"Система права");
+    await stage.press("Tab");await edit(dialog,"Публичное право");
+    await stage.press("Enter");await edit(dialog,"Частное право");
+    await stage.press("Tab");await edit(dialog,"Гражданское право");
+    await click(dialog,"Отменить");await click(dialog,"Повторить");
+    await dialog.locator("[data-node]").filter({hasText:"Гражданское право"}).first().waitFor();
+    await click(dialog,"Закрыть редактор");
+    await click(f,"Вставить");await menu("Схема");
+    await edit(dialog,"Старт");
+    await click(dialog,"Добавить");await click(dialog,"Условие");await edit(dialog,"Есть согласие?");
+    await click(dialog,"Закрыть редактор");
+    await saved();
+    const text=(await get(a)).body;
+    assert(text.startsWith(before)&&text.endsWith(after)&&text.includes("Гражданское право")&&text.includes("Есть согласие?"),text.slice(0,200));
+    eq(text.match(/hub-visual/g).length,2);
+    await box.reload();await box.locator("#screen-today:not([hidden])").waitFor();await open(a);
+    await f.locator(".visual-preview").nth(1).waitFor();
+    await f.locator("#note-mode").click();
+    eq(await f.locator(".visual-preview").getByText("Изменить").count(),0);
+    await f.locator(".visual-preview").first().getByText("Развернуть").click();
+    eq(await dialog.locator("[data-node]").count(),4);
+    await click(dialog,"Закрыть редактор");await f.locator("#note-mode").click();
+    await f.locator("#tree-tools").click();await menu("Новый холст");
+    const board=f.locator("#visual-board");
+    await f.locator("#title").fill("Причины перемен");
+    const pick=async title=>{
+      await click(board,"Добавить");await click(board,"Выбрать заметку");await click(board,title);
+    };
+    await pick("Юрисдикции");await pick("Наука");
+    const nodes=board.locator("[data-node]");
+    const second=await nodes.nth(1).boundingBox();
+    await box.mouse.move(second.x+100,second.y+70);
+    await box.mouse.down();await box.mouse.move(second.x+320,second.y+130,{steps:5});await box.mouse.up();
+    await click(board,"Соединить");await nodes.first().click();await nodes.nth(1).click();
+    await click(board,"Подпись");await edit(board,"Механизм");
+    await click(board,"Показать всё");
+    await saved();
+    const id=await f.locator("#note-tabs [aria-selected=true]").evaluate(el=>el.id.slice(4));
+    const canvas=(await get(id)).body;
+    assert(canvas.includes("Механизм")&&canvas.includes(b)&&canvas.includes(c)&&!canvas.includes("Местные правила"));
+    const mark=async removed=>box.evaluate(async([id,removed])=>{
+      const {core,host}=window.__hubShell,key="trash/"+id;
+      if(removed)await core.set("knowledge",key,{id,kind:"note",title:"Юрисдикции",trashedAt:new Date().toISOString()});
+      else await core.remove("knowledge",key);
+      await host.refreshData("knowledge",[key]);
+    },[b,removed]);
+    const caption=name=>nodes.locator("text").filter({hasText:name}).first().waitFor({state:"attached"});
+    await mark(true);await caption("Заметка недоступна");
+    await mark(false);await caption("Юрисдикции");
+    await nodes.first().click();await nodes.nth(1).click({modifiers:["Shift"]});
+    await click(board,"Сгруппировать");await edit(board,"Источники");
+    await saved();
+    const grouped=JSON.parse((await get(id)).body.split("\n")[1]);
+    eq(grouped.nodes.filter(n=>n.group===grouped.nodes[0].id).length,2);
+    await box.setViewportSize({width:390,height:844});
+    await board.locator('[aria-label="Добавить"]').tap();
+    await click(board,"Текст");await edit(board,"Новая мысль");
+    await click(board,"Действия");await click(board,"Превратить в заметку");
+    await edit(board,"Новая идея");
+    await board.getByText("Новая идея",{exact:true}).last().waitFor({state:"attached"});
+    await saved();
+    await box.reload();await box.locator("#screen-today:not([hidden])").waitFor();await open(id);
+    await nodes.nth(2).waitFor({state:"attached"});
+    eq(await board.locator("[data-edge]").count(),1);
+    assert((await get(id)).body.includes("Механизм"));
+  }finally{await box.close();}
+});
+
 await test("Заметки: Markdown, вложенные папки, перенос в корень и правка Корзины",async()=>{
   const box=await browser.newPage({viewport:{width:1366,height:850}});
   box.setDefaultTimeout(9000);

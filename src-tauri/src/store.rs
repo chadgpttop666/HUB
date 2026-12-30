@@ -94,6 +94,7 @@ fn device_setting(ns: &str, key: &str) -> bool {
         || (ns == "calendar" && key == "device/calendar-import")
         || (ns == "knowledge" && (key == "localstorage/active-vault"
             || key.starts_with("localstorage/workspace-tabs%2F")
+            || key.starts_with("localstorage/visual-view%2F")
             || key.starts_with("localstorage/folders-open%2F")))
 }
 
@@ -1588,6 +1589,7 @@ mod tests {
         old.set_json("hub", "settings-local", &serde_json::json!({"theme":"fog"})).unwrap();
         let local = [
             ("calendar", "device/calendar-import"), ("knowledge", "localstorage/active-vault"),
+            ("knowledge", "localstorage/visual-view%2Fboard"),
             ("knowledge", "localstorage/workspace-tabs%2Fdefault"), ("knowledge", "localstorage/folders-open%2Fbase"),
             ("hub", "device/inbox-secret"),
         ];

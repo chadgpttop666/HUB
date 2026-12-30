@@ -203,6 +203,7 @@ export function folderActions(folder) {
   return [
     ...projectActions(folder),
     ["Новая заметка", "file-text", () => api.makeNote(folder.id)],
+    ["Новый холст", "layout-dashboard", () => api.makeBoard(folder.id)],
     ["Новая папка", "folder-plus", () => createFolder(folder.id)],
     null,
     ["Переименовать", "pencil", () => editFolder(folder, false)],
@@ -244,6 +245,8 @@ function endDrag() {
 
 function destination(x,y,source) {
   const hit = document.elementFromPoint(x,y);
+  const board=hit?.closest("#visual-board .visual-stage");
+  if(board&&source&&!source.folder)return {row:board,canvas:true,x,y};
   const row = hit?.closest(".tree-row");
   if (row?.dataset.folder) {
     const folder = row.dataset.folder;
@@ -286,7 +289,7 @@ function updateDrag(x,y,source) {
   if (target) marked.dataset.noteDrop = target.order || "inside";
   if (source) tree.querySelector(`[data-${source.folder?"folder":"note"}="${CSS.escape(source.id)}"]`)?.setAttribute("data-moving","");
   hint.firstChild.textContent = label;
-  hint.lastChild.textContent = !target ? "Сюда переместить нельзя" : target.order ?
+  hint.lastChild.textContent = !target ? "Сюда переместить нельзя" : target.canvas ? "Добавить на холст" : target.order ?
     (target.order==="after"?"После":"Перед")+" «"+target.row.querySelector("span").textContent+"»" :
     (source ? "Переместить" : "Добавить")+(target.folder ? " в «"+folderPath(target.folder)+"»" : " в корень хранилища");
   hint.hidden = false;
@@ -308,6 +311,10 @@ function scrollTree() {
 
 async function relocate(source,target,undo=false) {
   if (!target || source.vault!==currentVault()) return;
+  if(target.canvas){
+    target.row.dispatchEvent(new CustomEvent("visual-drop",{bubbles:true,detail:{id:source.id,clientX:target.x,clientY:target.y}}));
+    return;
+  }
   const {folder,row,order} = target;
   if (folder && !validFolder(folder)) return;
   if (order) return moveNote(folder || "",source.id,row.dataset.note,order==="after");

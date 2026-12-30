@@ -13,7 +13,7 @@ app="$checkout/aquilum-app"
 git -C "$checkout" submodule update --init --depth 1 aquilum-app/vendor/foliate-js
 stage="$(mktemp -d "$app/.hub-knowledge.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
-cp "$root/tools/aquilum/"{index.html,main.js,app.css,graph-gateway.js,note-history.js,aquilum-events.js,vite.config.mjs,attachments.js,note-import.js,metadata.js,portable.js,properties.js,folders.js,vaults.js,context-menu.js,reader.js,dataview-gateway.js,image-controls.js,pdf-reader.js,xlsx.js,excel-view.js,markdown-tools.js,books-reader.js,document-reader.css} "$stage/"
+cp "$root/tools/aquilum/"{index.html,main.js,app.css,visual-bridge.js,visual-model.js,visual-editor.js,visual-scene.js,visual.css,graph-gateway.js,note-history.js,aquilum-events.js,vite.config.mjs,attachments.js,note-import.js,metadata.js,portable.js,properties.js,folders.js,vaults.js,context-menu.js,reader.js,dataview-gateway.js,image-controls.js,pdf-reader.js,xlsx.js,excel-view.js,markdown-tools.js,books-reader.js,document-reader.css} "$stage/"
 cp "$root/apps/knowledge/"{navigation.js,navigation.css} "$stage/"
 mkdir "$stage/node_modules"
 for package in pdfjs-dist fflate yaml; do

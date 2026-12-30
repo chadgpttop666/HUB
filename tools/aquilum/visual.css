@@ -1,0 +1,56 @@
+dialog.visual-dialog {
+  position:fixed;inset:0;width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;
+  background:var(--surface-strong);color:var(--text);padding:0;margin:0;border:none;overflow:hidden;
+}
+.visual-dialog::backdrop {background:var(--surface-sunken)}
+.visual-app { --paper:#f6f7f9;--dots:#ced8e1;--pane:#fff;--ink:#1d3447;--faint:#526779;
+  display:flex;flex-direction:column;position:relative;min-width:0;height:100%;isolation:isolate;
+  font:14px/1.35 system-ui,sans-serif;color:var(--ink);background:var(--paper);overflow:hidden;user-select:none; }
+[data-theme=dark] .visual-app {--paper:#19222d;--dots:#354252;--pane:#243241;--ink:#f1f5f8;--faint:#b5c3d1;}
+.visual-app * { box-sizing:border-box }
+.visual-app .visual-stage {position:relative;flex:1;min-height:0;outline:none;
+  background-image:radial-gradient(var(--dots) 1px,transparent 1.4px);overflow:hidden}
+.visual-stage>svg {display:block;touch-action:none;cursor:grab}
+.visual-stage>svg:active {cursor:grabbing}
+.visual-stage [data-node],.visual-stage [data-edge] {cursor:pointer}
+.visual-stage [data-handle] {cursor:nwse-resize}
+.visual-app .visual-zoom,.visual-app .visual-bar,.visual-app .visual-actions {display:flex;align-items:center;gap:4px;
+  padding:5px;background:var(--pane);overflow-x:auto;scrollbar-width:thin}
+.visual-app .visual-bar {border-bottom:1px solid var(--dots)}
+.visual-app .visual-actions {border-top:1px solid var(--dots)}
+.visual-app .visual-zoom {position:absolute;bottom:14px;left:14px;border:1px solid var(--dots);border-radius:14px;
+  box-shadow:0 4px 16px #0f172a0b}
+.visual-app button,.knowledge .visual-app button {
+  flex:none;display:inline-flex;align-items:center;justify-content:center;min-height:36px;min-width:36px;padding:6px 12px;
+  color:var(--ink);font:500 14px/1.3 system-ui,sans-serif;background:transparent;
+  border:0;border-radius:9px;white-space:nowrap;cursor:pointer;letter-spacing:normal}
+.visual-app button:not(:disabled):hover,.visual-app button:focus-visible { background:var(--dots) }
+.visual-app button:disabled {opacity:.45;cursor:default}
+.visual-app button[aria-label="Закрыть редактор"] {margin-left:auto}
+.visual-app .visual-bar button:first-child,.visual-app button[aria-label="Готово"] {background:#206f65;color:#fff}
+.visual-app button:is([aria-label="Отменить"],[aria-label="Повторить"],[aria-label="Добавить"],[aria-label="Увеличить"],[aria-label="Уменьшить"]){font-size:21px;padding:2px 9px}
+.visual-app .visual-panel {position:absolute;z-index:3;top:10px;left:10px;max-height:calc(100% - 20px);
+  display:flex;flex-direction:column;gap:3px;box-shadow:0 12px 40px #13263c24;border-radius:16px;
+  background:var(--pane);border:1px solid var(--dots);padding:10px;width:min(298px,calc(100% - 20px));overflow:auto}
+.visual-app .visual-panel strong {padding:8px 40px 10px 10px;font-size:15px}
+.visual-panel button[aria-label="Закрыть панель"] {position:absolute;right:6px;top:6px;font-size:21px}
+.visual-app .visual-panel button {justify-content:start;white-space:normal;text-align:left;overflow-wrap:anywhere}
+.visual-app .visual-panel [aria-label="Готово"] {justify-content:center}
+.visual-panel :is(input,textarea) {width:100%;border-radius:10px;padding:10px;color:var(--ink);background:var(--paper);
+  font:16px/1.4 system-ui,sans-serif;border:1px solid var(--dots);margin:4px 0 8px;user-select:text;resize:vertical;min-height:44px}
+.visual-panel textarea {height:95px}
+.visual-list {display:grid;overflow-y:auto;min-height:60px}
+.visual-palette {display:flex;justify-content:space-between;padding:4px}
+.visual-app .visual-palette button {min-width:31px;min-height:31px;border-radius:50%;border:3px solid var(--pane)}
+.visual-app .visual-hint {position:absolute;inset:10px 8px auto;margin:auto;background:var(--pane);padding:9px 16px;
+  width:fit-content;max-width:93%;border:1px solid var(--dots);border-radius:12px;pointer-events:none}
+.visual-app [hidden],.visual-app .visual-hint:empty {display:none!important}
+.visual-empty {position:absolute;inset:40% 14px auto;display:grid;gap:8px;text-align:center;pointer-events:none;color:var(--faint)}
+.visual-empty strong {color:var(--ink);font-size:18px}
+@media(max-width:650px){
+  .visual-app button,.knowledge .visual-app button {min-width:39px;min-height:43px;padding:5px 8px;font-size:13px}
+  .visual-app .visual-bar {gap:1px;padding:4px}
+  .visual-app .visual-zoom {bottom:8px;left:8px;padding:2px}
+  .visual-app .visual-bar button[aria-label="Закрыть редактор"] {padding-inline:6px}
+  .visual-app .visual-actions {flex-wrap:wrap}
+}

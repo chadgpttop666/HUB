@@ -89,3 +89,55 @@ for(const mode of ["skip","replace","merge","copy"]){
   }
 }
 console.log("Метаданные, перенос ZIP между хранилищами, конфликты и четыре типа челленджей проверены");
+
+const {create,node,layout,reparent,descendants,encode,blocks,remap,board,duplicate,remove}=await import("../tools/aquilum/visual-model.js");
+const map=create("map","Право"),root=map.nodes[0];
+function child(parent,text){
+  const n=node(text,0,0);n.parent=parent.id;map.nodes.push(n);return n;
+}
+const pub=child(root,"Публичное"),priv=child(root,"Частное"),branch=child(priv,"Гражданское");
+branch.note=two.id;
+assert.throws(()=>reparent(map,priv.id,branch.id));
+reparent(map,branch.id,pub.id);
+assert(descendants(map,pub.id).has(branch.id));
+assert.equal(layout(map).edges.length,3);
+pub.folded=true;assert.equal(layout(map).nodes.length,3);pub.folded=false;
+const graph=create("diagram","Начало");
+graph.nodes.push(node("<script>\x60\x60\x60</script>",250,90,"diamond"));
+const markdown="---\ntags: [проект]\n---\nДо\n"+encode(map)+"\nСредина\n"+encode(graph)+"\nПосле";
+assert.equal(blocks(markdown).length,2);
+assert.equal(blocks(markdown)[1].data.nodes[1].text,graph.nodes[1].text);
+const copied=remap(markdown,new Map(),new Map(),true);
+assert.notEqual(blocks(copied)[0].data.id,map.id);
+assert.equal(blocks(copied)[0].data.nodes.at(-1).note,two.id);
+const unknown=markdown.replace('"v":1','"v":9');
+assert.equal(blocks(unknown).length,1);
+assert.equal(remap(unknown,new Map()),unknown);
+const doc=create("canvas");
+const group=node("Источники",-30,-42,"group");
+group.w=540;group.h=230;
+const card={...node("",0,0,"note"),note:two.id,group:group.id};
+const quote={...node("Свободный текст",254,50,"text"),group:group.id};
+const picture={...node("",15,350,"image"),image:base+"/Учебник.pdf"};
+doc.nodes.push(group,card,quote,picture);
+doc.edges.push({id:crypto.randomUUID(),from:card.id,to:quote.id,label:"Причина"});
+const more=duplicate(doc,new Set([group.id,card.id,quote.id]));
+assert.equal(doc.edges.length,2);
+remove(doc,new Set(more));assert.equal(doc.edges.length,1);
+const drawing={...one,title:"Карта",body:encode(doc)};
+assert.equal(board("---\ntags: [проект]\n---\n"+drawing.body).data.id,doc.id);
+assert.equal(board("Текст\n"+drawing.body),null);
+const zipped=await unpack(await archive([drawing,two],[["a","А"],["b","Б"]],()=>null,[]));
+const restore=async ctx=>prepare(zipped.entries,zipped.manifest,ctx);
+const fresh=await restore(context);
+const restoredBoard=board(fresh.batch.find(r=>r.value.id===id).value.body).data;
+assert.deepEqual(restoredBoard.edges,doc.edges);
+assert.deepEqual(restoredBoard.nodes.slice(0,3),doc.nodes.slice(0,3));
+assert.notEqual(restoredBoard.nodes[3].image,picture.image);
+assert.equal(restoredBoard.nodes[3].image,fresh.pending.find(row=>row.key.endsWith("/meta")).value.base+"/Учебник.pdf");
+const copies=await restore({...context,existing:key=>({...one,id:key,body:"Изменено"}),decide:()=>"copy"});
+const copyCanvas=board(copies.batch.find(r=>r.value.title==="Карта").value.body).data;
+assert.equal(copyCanvas.nodes[1].note,copies.batch.find(r=>r.value.title==="Кант").value.id);
+assert.notEqual(copyCanvas.nodes[1].note,two.id);
+assert.notEqual(copyCanvas.id,doc.id);
+console.log("Карта, защита от циклов, две фигуры в Markdown, группы и ссылки на копии после ZIP проверены");

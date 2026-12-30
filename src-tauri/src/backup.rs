@@ -444,6 +444,12 @@ mod tests {
         source.set_json("third-party", "records/test", &Value::Null).unwrap();
         let package = "apps/third-party/releases/test/index.html";
         source.set_blob("hub", package, "", b"<html>").unwrap();
+        let canvas = json!({"title":"Исследование","body":concat!(
+            "```hub-visual Холст\n",
+            r##"{"v":1,"id":"doc","kind":"canvas","nodes":[{"id":"a","text":"Тезис","shape":"text","color":"#25867c","x":-20,"y":50,"w":180,"h":84},{"id":"b","text":"","shape":"note","note":"note","color":"#25867c","x":280,"y":50,"w":180,"h":84}],"edges":[{"id":"line","from":"a","to":"b","label":"Причина"}]}"##,
+            "\n```")});
+        source.set_json("knowledge","notes/canvas",&canvas).unwrap();
+        source.set_json("knowledge","notes/note",&json!({"title":"Текст","body":"Материал"})).unwrap();
         let knowledge = "attachments/note/file";
         source.set_json("knowledge", &format!("{knowledge}/meta"),
             &json!({"base":knowledge, "size":3, "count":1})).unwrap();
@@ -470,6 +476,7 @@ mod tests {
         assert!(source.get_blob("hub", "inbox-files/undone/0").unwrap().is_some());
         assert_eq!(target.stat("hub", "inbox-files/test/0").unwrap().unwrap().mime.as_deref(), Some("application/pdf"));
         assert_eq!(target.get_blob("hub", package).unwrap().unwrap(), b"<html>");
+        assert_eq!(target.get_json("knowledge","notes/canvas").unwrap(), Some(canvas));
         assert_eq!(target.get_blob("knowledge", &format!("{knowledge}/chunks/0")).unwrap().unwrap(), b"doc");
         assert_eq!(target.get_blob("nine-lists", list_file).unwrap().unwrap(), b"list");
         assert!(target.get_json("hub", "device/inbox-secret").unwrap().is_none());

@@ -1,3 +1,4 @@
+import {remap} from "./visual-model.js";
 import {zipSync,unzipSync,strToU8,strFromU8} from "fflate";
 import {iso,hash,toMarkdown,fromMarkdown,propertyTypes,split,join,parseProperties} from "./metadata.js";
 import {listAttachments,readAttachment,attachmentTarget} from "./attachments.js";
@@ -159,6 +160,7 @@ function mergeBodies(a,b){
 export async function prepare(entries,manifest,context){
   const {vaultId,folders,existing,visible,decide,warnings}=context;
   const incoming=await readNotes(entries.filter(e=>!manifest?.attachments.some(a=>a.path===e.parts.join("/"))));
+  const redirects=new Map(),assets=new Map(),copies=new Set();
   const pending=[],batch=[],checks=[],used=new Set(),ids=new Set(),names=new Map();
   const key=(dir,title)=>JSON.stringify([dir||null,fold(title)]);
   for(const n of visible){used.add(key(n.folderId,n.title));names.set(n.id,n)}
@@ -210,6 +212,8 @@ export async function prepare(entries,manifest,context){
     const id=replace?prior.id:mode==="copy"||!fields.id?crypto.randomUUID():fields.id;
     if(ids.has(id))throw Error("В выбранных файлах повторяется UUID. Импортируйте их по отдельности.");
     ids.add(id);
+    if(fields.id)redirects.set(fields.id,id);
+    if(mode==="copy")copies.add(id);
     const folderId=replace?prior.folderId:folders.resolve(folderPaths.get(raw.parts.join("/"))||raw.parts);
     const base=String(meta?.title??raw.title).trim().slice(0,160)||"Без названия";
     let name=replace?prior.title:base,n=1;
@@ -225,6 +229,7 @@ export async function prepare(entries,manifest,context){
       for(let i=0;i<record.count;i++)pending.push({key:base+"/chunks/"+i,value:file.slice(i*chunk,(i+1)*chunk)});
       pending.push({key:base+"/meta",value:record});
       targets.set(path,attachmentTarget(record));
+      assets.set(path,attachmentTarget(record));
     }
     let body=rewrite(fields.body,(target,wiki,suffix,raw,left)=>{
       const dest=targets.get(lookup(target));
@@ -254,6 +259,11 @@ export async function prepare(entries,manifest,context){
     }
     batch.push({key:"notes/"+id,value:note});
     names.set(id,note);
+  }
+  // Cross-note targets may appear after the canvas in the archive.
+  for(const {value} of batch){
+    const body=remap(value.body,redirects,assets,copies.has(value.id));
+    if(body!==value.body){value.body=body;value.importBody=await hash(body);}
   }
   return {batch,pending,checks};
 }

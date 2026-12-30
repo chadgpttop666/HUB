@@ -1,3 +1,5 @@
+import {visualBlocks,insertVisual,showBoard,flushVisual,releaseVisual,refreshVisual} from "./visual-bridge.js";
+import {create,encode,board,remap} from "./visual-model.js";
 import { h, render } from "preact";
 import { readVersions, checkpoint } from "./note-history.js";
 import { nodeData, noteIdFromPath, setGraphNotes, wikiTargets } from "./graph-gateway.js";
@@ -115,13 +117,15 @@ function syncMode() {
 
 function setMode(next) {
   if (next === reading) return;
+  flushVisual();
   if (next) flushDrafts();
   reading = next;
   localStorage.setItem("reading-mode", next ? "on" : "off");
   if (view) view.dispatch({ effects: readMode.reconfigure(modeExtensions()), selection: view.state.selection });
   syncMode();
+  if(view)void showBoard(view,visualApi(activeId));
   if (next) document.activeElement?.blur();
-  else if (view) view.focus();
+  else if (view&&!board(activeNote()?.body)) view.focus();
 }
 
 function trackVisit(id) {
@@ -168,6 +172,7 @@ function bindReading() {
   tools.onclick = event => {
     const action = event.target.closest("button");
     if (!action || reading || !view) return;
+    if(action.dataset.drawing)return void insertDrawing(action.dataset.drawing).catch(showError);
     const mark = action.dataset.mark;
     if (!mark) { view.contentDOM.blur(); return; }
     const { from, to } = view.state.selection.main;
@@ -182,7 +187,7 @@ function bindReading() {
   };
   let edge;
   workspace.addEventListener("touchstart", e => {
-    edge = !e.target.closest(".tree-note-grip") && e.touches.length === 1 && phoneEditor.matches && graphPanel.hidden && !activePdf ? e.touches[0] : null;
+    edge = !e.target.closest(".tree-note-grip,.visual-app") && e.touches.length === 1 && phoneEditor.matches && graphPanel.hidden && !activePdf ? e.touches[0] : null;
   }, {passive:true});
   workspace.addEventListener("touchend", e => {
     if (!edge || !e.changedTouches.length) return;
@@ -305,10 +310,12 @@ async function writeNote(id, job) {
 }
 
 function flushDrafts() {
+  flushVisual();
   for (const id of drafts.keys()) void persist(id);
 }
 
 async function saveBeforeLock() {
+  flushVisual();
   const results = await Promise.allSettled([...drafts.keys()].map(async id => {
     const job = saveJob(id);
     stopTimer(job);
@@ -372,7 +379,7 @@ function treeNote(note, depth) {
   row.dataset.note = note.id;
   const label = document.createElement("span");
   label.textContent = noteName(note);
-  row.append(icon("file-text"), label);
+  row.append(icon(board(note.body)?"layout-dashboard":"file-text"), label);
   if (note.id === activeId) row.setAttribute("aria-current", "true");
   contextRow(row, event => openContextMenu(event, noteActions(getNote(note.id))));
   return row;
@@ -598,7 +605,7 @@ function renderTabs() {
     tab.setAttribute("aria-controls", "note");
     tab.setAttribute("aria-selected", String(!activePdf && activeId === id));
     tab.title = notePath(note);
-    tab.prepend(icon("file-text"));
+    tab.prepend(icon(board(note.body)?"layout-dashboard":"file-text"));
     contextRow(tab, event => openContextMenu(event, noteActions(note)));
     const close = button("", () => closeTab(id));
     close.className = "tab-close";
@@ -763,6 +770,7 @@ function showExternalUrl() {
 }
 
 function openNote(id, { external = false, replace = false } = {}) {
+  if(activeId&&activeId!==id)flushVisual();
   const note = getNote(id);
   if (isHidden(note) || pendingTrash.has(id)) {
     status.textContent = "Заметка отсутствует или ещё не синхронизировалась.";
@@ -784,6 +792,7 @@ function openNote(id, { external = false, replace = false } = {}) {
     updateControls();
     return;
   }
+  releaseVisual();
   if (view && activeId !== id) {
     editorStates.set(activeId, view.state);
     void persist(activeId);
@@ -827,6 +836,7 @@ function openNote(id, { external = false, replace = false } = {}) {
           },
         })),
         bodySetup, editorMarkdownSupport, markdownEditing, syntaxHighlighting(markdownStyles), tablesExtension, frontmatterBlock,
+        visualBlocks(visualApi(id)),
         excelBlocks(file => file?.noteId === id ? file : undefined),
         aquilumEditorTheme, dataviewTheme, imageFocusExtension, imageEmbedTheme, EditorView.lineWrapping,
         livePreviewExtension({
@@ -850,6 +860,7 @@ function openNote(id, { external = false, replace = false } = {}) {
     }),
   });
   if (view.state.readOnly !== reading) view.dispatch({ effects: readMode.reconfigure(modeExtensions()), selection: view.state.selection });
+  void showBoard(view,visualApi(id));
   renderLists();
   renderOutline();
   updateControls();
@@ -857,6 +868,7 @@ function openNote(id, { external = false, replace = false } = {}) {
 }
 
 function closeNote() {
+  flushVisual();releaseVisual();
   if (activeId && view) editorStates.set(activeId, view.state);
   view?.destroy();
   view = null;
@@ -872,6 +884,7 @@ function closeNote() {
 }
 
 function renderNoteIndex() {
+  refreshVisual();
   if (activeId && !visibleInVault(getNote(activeId))) closeTab(activeId);
   renderLists();
   if (!graphPanel.hidden) renderGraph();
@@ -938,6 +951,7 @@ function trashFolder(folder) {
 
 function receiveChanges(changes, { source }) {
   if (source !== "external") return;
+  if(changes.some(c=>c.key===prefix+activeId))flushVisual();
   for (const change of changes) {
     const id = change.key.slice(prefix.length);
     if (change.deleted) notes.delete(id);
@@ -1009,6 +1023,51 @@ async function deleteVault() {
   await trashEntry(id, { id, kind: "vault", title: name, vaultId: id, trashedAt: new Date().toISOString() },
     [...new Set([...notes.keys(), ...drafts.keys()])].filter(noteId => vaultOf(getNote(noteId)) === id));
 }
+
+function visualApi(id){
+  // Resolve by stable ID on every refresh. Never copy a linked note's body into a card.
+  const allowed=n=>visibleInVault(n)&&!n.hidden&&!n.private&&!n.archived&&!n.deleted&&!n.conflict;
+  const active=()=>activeId===id&&visibleInVault(getNote(id));
+  return {
+    active,key:id,save:()=>persist(id),copy:copyPath,
+    note:ref=>active()&&ref!==id&&allowed(getNote(ref))?getNote(ref):null,
+    notes:()=>availableNotes().filter(n=>n.id!==id&&allowed(n)),
+    open:target=>{if(active()&&allowed(getNote(target)))openNote(target);},
+    make(name,body){
+      if(!active()||reading)throw Error("Холст закрыт");
+      const ref=crypto.randomUUID();
+      queueDraft({id:ref,title:name.slice(0,160),body,vaultId:currentVault(),folderId:getNote(id).folderId,
+        createdAt:Date.now(),dateSources:{created:"confirmed",modified:"confirmed"}});
+      renderLists();void persist(ref);return ref;
+    },
+    images:async()=>(await listAttachments()).filter(f=>isImage(f)&&allowed(getNote(f.noteId)))
+      .map(f=>({name:f.name,target:attachmentTarget(f)})),
+    async image(target){
+      const f=attachmentByTarget(target);
+      if(!active()||!f||!allowed(getNote(f.noteId)))return "";
+      return attachmentUrl("knowledge",target);
+    },
+    async attach(){
+      const [file]=await hub.files.pick({accept:"image/png,image/jpeg,image/webp,image/gif"});
+      if(!file||!active()||reading)return;
+      if(file.size>128*1024*1024||!isImage(file))throw Error("Выберите изображение до 128 МБ");
+      if(attachingTo)throw Error("Дождитесь сохранения вложения");
+      attachingTo=id;
+      try{return attachmentTarget(await saveAttachment(id,file));}
+      finally{attachingTo=null;updateControls();}
+    }
+  };
+}
+function makeBoard(folderId=newNoteFolder()){
+  makeNote("Новый холст",encode(create("canvas")),folderId);
+  title.select();
+}
+function insertDrawing(kind){
+  if(view&&!reading)return insertVisual(view,visualApi(activeId),kind);
+}
+const visualItems=()=>[["Схема","share-2",()=>insertDrawing("diagram")],
+  ["Майнд-карта","network",()=>insertDrawing("map")]];
+
 
 function makeNote(titleText = "", body = "", folderId) {
   if (folderId === undefined) {
@@ -1128,13 +1187,14 @@ async function copyPath(text) {
 }
 
 async function duplicateNote(note) {
-  const id = makeNote(`${noteName(note)} — копия`.slice(0, title.maxLength), note.body, note.folderId);
+  const id = makeNote(`${noteName(note)} — копия`.slice(0, title.maxLength), remap(note.body,new Map(),new Map(),true), note.folderId);
   for (const file of await listAttachments(note.id)) {
     const copy = await saveAttachment(id, await readAttachment(file));
     const target = getNote(id);
     const content = target.body.replaceAll(attachmentTarget(file), attachmentTarget(copy));
     if (activeId === id && view) view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: content } });
     else queueDraft({ ...target, body: content });
+    if(activeId===id&&view&&board(content))void showBoard(view,visualApi(id));
   }
   await refreshTreeFiles();
 }
@@ -1176,6 +1236,8 @@ function noteActions(note) {
     ["Переименовать", "pencil", () => { openNote(note.id); setMode(false); title.focus(); title.select(); }],
     ["Удалить", "trash-2", () => trashNote(note.id), true],
   ];
+  if(board(note.body))return actions.filter(a=>a&&a[0]!=="Вставить таблицу Excel"&&(!reading||!["Переместить в папку","Переименовать","Удалить"].includes(a[0])));
+  if (!reading && note.id===activeId) actions.splice(2,0,...visualItems());
   if (!reading) return actions;
   return actions.filter(row => row && !["Переместить в папку", "Вставить таблицу Excel", "Переименовать", "Удалить"].includes(row[0]));
 }
@@ -1183,6 +1245,7 @@ function noteActions(note) {
 function openWorkspaceMenu(event, anchor = element("tree-tools")) {
   openContextMenu(event, [
     ["Новая заметка", "file-text", () => makeNote()],
+    ["Новый холст", "layout-dashboard", () => makeBoard()],
     ["Новая папка", "folder-plus", () => createFolder()],
     null,
     ["Импорт Markdown", "upload", importNotes],
@@ -1293,7 +1356,7 @@ async function removeAttachmentFromNote(id, file) {
 }
 
 async function attachFiles(pasted) {
-  if (reading || !activeId) return;
+  if (reading || !activeId || board(activeNote()?.body)) return;
   if (attachingTo !== null) throw new Error("Дождитесь загрузки текущего вложения");
   const id = activeId;
   const editor = view, doc = editor?.state.doc, selection = editor?.state.selection.main;
@@ -1438,6 +1501,7 @@ async function showHistory() {
         saveJob(id).forceCheckpoint = true;
         title.value = version.title;
         view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: version.body } });
+        void showBoard(view,visualApi(id));
         updateDraft(version.body);
         historyDialog.close();
         void persist(id);
@@ -1467,7 +1531,7 @@ async function start() {
     importNotes: importEntries, moveToFolder, getNote,
     changed: renderNoteIndex, treeChanged: renderLists, noteRow: treeNote, fileRow: treeFile,
     isTrashed: id => trash.has(id), context: openContextMenu,
-    makeNote: folderId => makeNote("", "", folderId), trashFolder,
+    makeNote: folderId => makeNote("", "", folderId), makeBoard, trashFolder,
   });
   await initializeVaults(workspaceChanged, id => trash.get(id)?.kind === "vault");
   configureDataview(availableNotes, findNote, toggleQueryTask);
@@ -1482,6 +1546,7 @@ async function start() {
     await Promise.all(files.filter(isImage).map(file => attachmentUrl("knowledge", attachmentTarget(file))));
     if (view === editor) editor.dispatch({ effects: dataviewDataReady.of(null) });
   });
+  element("visual-insert").onclick=e=>openContextMenu(e,visualItems());
   element("new-note").addEventListener("click", () => makeNote());
   element("import-folder").onclick = () => element("vault-import").click();
   element("import-markdown").onclick = () => void importNotes().catch(showError);
@@ -1573,6 +1638,7 @@ async function start() {
   });
   title.addEventListener("input", () => updateDraft(view.state.doc.toString()));
   title.addEventListener("keydown", event => {
+    if(board(activeNote()?.body)&&event.key==="Enter"){event.preventDefault();element("visual-board").querySelector(".visual-stage")?.focus();return;}
     if (!view || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (event.key !== "Enter" && event.key !== "ArrowDown") return;
     event.preventDefault();
@@ -1613,6 +1679,7 @@ async function start() {
     }));
   }
   hub.onSuspend?.(()=>{
+    if(board(activeNote()?.body)&&document.querySelector(".visual-panel:not([hidden])"))return null;
     if(drafts.size||importing||attachingTo||pendingTrash.size||pdfTabs.size||!graphPanel.hidden||
       [...saves.values()].some(j=>j.error||j.pending||j.writing||j.conflict))return null;
     const selection=view?.state.selection.main;
