@@ -74,12 +74,12 @@ const partial = new WeakSet(), scoped = new WeakSet();
 export const ranked = new WeakMap();
 export const filtered = rows => partial.has(rows);
 
-// A zero-word alternative (tag/date only) needs the entire source. Unicode
-// outside the shared Russian/ASCII folding rules stays on the exact JS path.
+// Exact tags and dates can use the native index even without a text term.
+// Unsupported forms still fall back to the full source and the JS predicate.
 export function candidateQueries(raw, alternate) {
   if (!core.searchCandidates || !raw.trim()) return null;
   const queries = [...new Set([raw,alternate].map(s=>norm(s).trim()))].map(s=>
-    s.split(/\s+/).filter(term=>!/^[@#]/.test(term) && /^[а-яa-z0-9._-]{1,80}$/.test(term)).slice(0,8));
+    s.split(/\s+/).filter(term=>/^#?[а-яa-z0-9._-]{1,80}$/.test(term) || /^@2\d{3}-\d\d-\d\d$/.test(term)).slice(0,8));
   return queries.every(words=>words.length) ? queries : null;
 }
 
@@ -142,7 +142,7 @@ export async function collect(enabled,active,items=[],queries=null,scope="",prog
   const signature = JSON.stringify([versions, Object.entries(data.hub).filter(([k]) => /^(connections|conflicts)\//.test(k))]);
   if (index.size && metadata !== signature) {
     clearSearchIndex();
-    return collect(enabled, current, items, queries, scope, progress);
+    return collect(enabled, current, items, queries, scope, progress, query);
   }
   metadata = signature;
   const conflicts=new Set(Object.entries(data.hub||{}).filter(([k])=>k.startsWith("conflicts/")).map(([,v])=>ref(v?.ns,v?.key)));

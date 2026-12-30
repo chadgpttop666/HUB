@@ -1603,7 +1603,7 @@ function searchIndex() {
   }
   for (const p of db.people) docs.push({ type: "person", ent: p, fields: [field("title", 3, variantsOf(p).join(" "))] });
   for (const x of db.schools) docs.push({ type: "school", ent: x, fields: [field("title", 3, variantsOf(x).join(" "))] });
-  _sidx = { vocab, docs }; _sidxV = dbVersion;
+  _sidx = { vocab, docs, recent: new Map() }; _sidxV = dbVersion;
   return _sidx;
 }
 // слова базы, подходящие к слову запроса: та же основа (1), начало слова при наборе (0,9), опечатка (0,7)
@@ -1613,7 +1613,7 @@ function matchWord(qt, vocab) {
     let q = 0;
     if (w === qt || ws === qs) q = 1;
     else if (qt.length >= 2 && w.startsWith(qt)) q = 0.9;
-    else if (k && (dl(ws, qs, k) <= k || dl(w, qt, k) <= k)) q = 0.7;
+    else if (k && (dl(ws, qs, k) <= k || ((ws !== w || qs !== qt) && dl(w, qt, k) <= k))) q = 0.7;
     if (q) out.set(w, q);
   }
   return out;
@@ -1621,10 +1621,23 @@ function matchWord(qt, vocab) {
 function searchAll(query) {
   const qts = uniq(words(query)).filter(t => t.length >= 2 || /\d/.test(t));
   if (!qts.length) return null;
-  const { vocab, docs } = searchIndex();
-  const matches = qts.map(t => matchWord(t, vocab));
+  const { vocab, docs, recent } = searchIndex();
+  const matches = qts.map(t => {
+    if (recent.has(t)) return recent.get(t);
+    const result = matchWord(t, vocab);
+    if (recent.size >= 8) recent.delete(recent.keys().next().value);
+    if (result.size <= 12000) recent.set(t, result);
+    return result;
+  });
+  // Reject on the rarest token first without changing scoring or snippet order.
+  const rare = matches.reduce((a,b) => a.size <= b.size ? a : b);
+  const possible = d => {
+    for (const f of d.fields) for (const w of f.set) if (rare.has(w)) return true;
+    return false;
+  };
   const hit = [];
   for (const d of docs) {
+    if (matches.length > 1 && !possible(d)) continue;
     let score = 0, bestField = null, bestW = 0;
     const found = new Set();
     let all = true;

@@ -120,6 +120,71 @@ fn index_rows(ns: &str, data: Map<String, Value>) -> Rows {
     rows
 }
 
+// Keep timezone conversion in the WebView. For epoch milliseconds, a local
+// date can differ from UTC by one day. Unknown formats must survive the scan.
+enum Term<'a> {
+    Word(&'a str),
+    Tag(&'a str),
+    Day(&'a str, Option<i64>),
+}
+
+impl<'a> Term<'a> {
+    fn parse(s: &'a str) -> Self {
+        if let Some(tag) = s.strip_prefix('#') {
+            Self::Tag(tag)
+        } else if let Some(date) = s.strip_prefix('@') {
+            Self::Day(date, super::dashboard::day_number(date))
+        } else {
+            Self::Word(s)
+        }
+    }
+
+    fn accepts(&self, row: &Row, record: &Value) -> bool {
+        match self {
+            Self::Word(word) => row.text.contains(word),
+            Self::Tag(tag) => ["tags", "topics"].iter().any(|field| {
+                record[*field].as_array().is_some_and(|tags| {
+                    tags.iter().filter_map(Value::as_str).any(|s| {
+                        let s = s.strip_prefix('#').unwrap_or(s);
+                        s == *tag || s.to_lowercase().replace('ё', "е") == *tag
+                    })
+                })
+            }),
+            Self::Day(date, day) => {
+                for key in [
+                    "date",
+                    "finished",
+                    "startedAt",
+                    "updatedAt",
+                    "updated",
+                    "created",
+                    "createdAt",
+                    "started",
+                ] {
+                    match &record[key] {
+                        Value::Null | Value::Bool(false) => continue,
+                        Value::String(s) if s.is_empty() => continue,
+                        Value::Number(n) if n.as_f64() == Some(0.) => continue,
+                        Value::Number(n) => {
+                            return n
+                                .as_i64()
+                                .zip(*day)
+                                .is_none_or(|(ms, d)| ms.div_euclid(86_400_000).abs_diff(d) <= 1)
+                        }
+                        Value::String(s)
+                            if s.len() == 10 && super::dashboard::day_number(s).is_some() =>
+                        {
+                            return s == *date
+                        }
+                        _ => return true,
+                    }
+                }
+                false
+            }
+        }
+    }
+}
+
 fn prefix(ns: &str) -> Option<&'static str> {
     match ns {
         "chronos" | "nine-lists" => Some("records"),
@@ -327,6 +392,10 @@ impl Store {
         {
             return Err("Недопустимый запрос".into());
         }
+        let terms: Vec<Vec<_>> = queries
+            .iter()
+            .map(|q| q.iter().map(|word| Term::parse(word)).collect())
+            .collect();
         let linked: BTreeSet<_> = linked.into_iter().collect();
         // Take ownership under the publication lock, scan outside it. A write
         // during the scan invalidates this generation even for a brand new key.
@@ -406,10 +475,15 @@ impl Store {
             } else {
                 linked.contains(key)
             };
+            let record = if ns == "repetition" && !old {
+                &row.value["record"]
+            } else {
+                &row.value
+            };
             if tagged
-                || queries
+                || terms
                     .iter()
-                    .any(|words| words.iter().all(|word| row.text.contains(word)))
+                    .any(|words| words.iter().all(|term| term.accepts(row, record)))
             {
                 if old {
                     // A newer per-card file overrides the legacy entry even
@@ -508,6 +582,56 @@ mod tests {
     use super::*;
     use crate::crypto::DataKey;
     use serde_json::json;
+
+    #[test]
+    fn standalone_filters_keep_shared_tags_and_timezone_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Store::new(dir.path().into());
+        db.set_key(Some(DataKey::random()));
+        let date = "2026-03-01";
+        let day = super::super::dashboard::day_number(date).unwrap() * 86_400_000;
+        for (id, value) in [
+            ("a", json!({"date":date,"tags":["#Ёлка"]})),
+            ("b", json!({"updatedAt":day-1})),
+            ("c", json!({"startedAt":day+86_400_000})),
+            ("d", json!({"date":"2026-03-02","updatedAt":day})),
+            ("e", json!({"created":"2026-02-28T23:30:00Z"})),
+            ("f", json!({"updatedAt":day+172_800_000})),
+        ] {
+            db.set_json_quiet("knowledge", &format!("notes/{id}"), &value)
+                .unwrap();
+        }
+        let query = |term: &str, linked| {
+            db.search_candidates(db.session(), "knowledge", vec![vec![term.into()]], linked)
+                .unwrap()
+        };
+        assert_eq!(
+            query("@2026-03-01", vec![])
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>(),
+            ["notes/a", "notes/b", "notes/c", "notes/e"]
+        );
+        assert_eq!(query("#елка", vec!["notes/f".into()]).len(), 2);
+        db.set_json_quiet("knowledge", "notes/a", &json!({"tags":[]}))
+            .unwrap();
+        assert!(query("#елка", vec![]).is_empty());
+        db.set_json_quiet(
+            "repetition",
+            LEGACY,
+            &json!([{"id":"a","topics":["Ёлка"]},{"id":"b"}]),
+        )
+        .unwrap();
+        let hits = db
+            .search_candidates(
+                db.session(),
+                "repetition",
+                vec![vec!["#елка".into()]],
+                vec![],
+            )
+            .unwrap();
+        assert_eq!(hits[LEGACY].as_array().unwrap().len(), 1);
+    }
 
     #[test]
     fn ranking_is_stable_and_links_stay_in_scope() {

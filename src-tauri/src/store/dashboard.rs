@@ -420,7 +420,7 @@ fn project(ns: &str, key: &str, v: &mut Value) -> bool {
 }
 
 // UTC day number for the app's date-only review log (no local timezone).
-fn day_number(date: &str) -> Option<i64> {
+pub(super) fn day_number(date: &str) -> Option<i64> {
     weekday(date)?;
     let year = date[..4].parse::<i64>().ok()?;
     let month = date[5..7].parse::<i64>().ok()?;

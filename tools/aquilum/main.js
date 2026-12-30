@@ -409,7 +409,7 @@ function renderLists() {
   clearTimeout(listTimer);
   const query = element("search").value.trim().toLocaleLowerCase();
   const all = availableNotes();
-  renderTree(all, filesInWorkspace, query, treeSettings);
+  renderTree(all, filesInWorkspace, query, treeSettings, activeId);
   renderBacklinks(all);
   renderCard(all);
   renderTabs();

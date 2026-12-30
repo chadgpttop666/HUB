@@ -212,7 +212,15 @@ export function folderActions(folder) {
   ];
 }
 
-const treeOrder = (a, b) => (a.name || a.title || "").localeCompare(b.name || b.title || "", "ru", { numeric: true });
+const collator = new Intl.Collator("ru", { numeric: true });
+const treeOrder = (a,b) => collator.compare(a.name || a.title || "", b.name || b.title || "");
+// Keep the full order even when only one page of rows is mounted.
+const pageSize = 120, pages = new Map(), orderByGroup = new Map();
+let lastFilter, lastActive;
+function showNote(group,id) {
+  const pos = orderByGroup.get(group)?.indexOf(id) ?? -1;
+  if (pos >= 0) pages.set(group, Math.floor(pos / pageSize));
+}
 const groupKey = group => `${orderPrefix}${currentVault()}/${group || "root"}`;
 const groupOrder = group => {
   const saved = hub.data.peek(groupKey(group));
@@ -329,6 +337,10 @@ async function relocate(source,target,undo=false) {
   selected = folder;
   document.getElementById("search").value="";
   api.changed();
+  if (!source.folder && !tree.querySelector('[data-note="'+CSS.escape(source.id)+'"]')) {
+    showNote(folder || "",source.id);
+    api.treeChanged();
+  }
   const moved = tree.querySelector(`[data-${source.folder?"folder":"note"}="${CSS.escape(source.id)}"]`);
   moved?.focus({preventScroll:true});
   moved?.scrollIntoView({block:"nearest"});
@@ -413,12 +425,12 @@ function bindDrops() {
 }
 
 async function moveNote(group, id, target, after) {
-  const rows = [...tree.querySelectorAll("[data-note][data-note-group]")].filter(row => row.dataset.noteGroup === group);
-  const ids = rows.map(row => row.dataset.note).filter(note => note !== id);
+  const ids = (orderByGroup.get(group) || []).filter(note => note !== id);
   const index = ids.indexOf(target);
   if (index < 0) return;
   ids.splice(index + Number(after), 0, id);
   await hub.data.set(groupKey(group), ids);
+  pages.set(group, Math.floor(ids.indexOf(id)/pageSize));
   api.treeChanged();
   tree.querySelector(`[data-note="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
 }
@@ -444,7 +456,7 @@ export function reorderTreeNote(note, getNote, label) {
   if (after !== row) after.after(row);
 }
 
-export function renderTree(notes, files, search, settings={}) {
+export function renderTree(notes, files, search, settings={}, activeId) {
   if(settings.from||settings.to)notes=notes.filter(note=>{
     const d=iso(note[settings.field])?.slice(0,10);
     return d&&(!settings.from||d>=settings.from)&&(!settings.to||d<=settings.to);
@@ -454,6 +466,12 @@ export function renderTree(notes, files, search, settings={}) {
     editing.name = oldInput.value;
     return;
   }
+  const filter = JSON.stringify([currentVault(), search, settings]);
+  if (filter !== lastFilter) pages.clear();
+  lastFilter = filter;
+  const reveal = activeId !== lastActive ? activeId : null;
+  lastActive = activeId;
+  orderByGroup.clear();
   const byParent = new Map(), byFolder = new Map(), fileRows = new Map();
   const visible = new Set();
   const foldersInVault = [...folders.values()].filter(entry => validFolder(entry.id));
@@ -529,13 +547,35 @@ export function renderTree(notes, files, search, settings={}) {
     const sortedNotes = [...(byFolder.get(parent) || [])].sort(settings.order ?
       (a,b)=>(time(b[settings.order])||-Infinity)-(time(a[settings.order])||-Infinity)||treeOrder(a,b) : (a, b) =>
       (rank.get(a.id) ?? rank.size) - (rank.get(b.id) ?? rank.size) || treeOrder(a, b));
-    for (const note of sortedNotes) {
+    const group = parent || "";
+    const ids = sortedNotes.map(n => n.id);
+    orderByGroup.set(group, ids);
+    if (reveal) showNote(group, reveal);
+    const page = Math.min(pages.get(group) || 0, Math.max(0, Math.ceil(ids.length/pageSize)-1));
+    const from = page * pageSize, end = Math.min(from + pageSize, ids.length);
+    function control(next, label) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "tree-row";
+      button.style.setProperty("--depth", Math.min(depth, 12));
+      button.textContent = label;
+      button.onclick = () => {
+        pages.set(group, next);
+        api.treeChanged();
+        const focusId = ids[next * pageSize];
+        tree.querySelector('[data-note="'+CSS.escape(focusId)+'"]')?.focus();
+      };
+      fragment.append(button);
+    }
+    if (from) control(page-1, "↑ Предыдущие " + pageSize);
+    for (const note of sortedNotes.slice(from,end)) {
       const row = api.noteRow(note, depth);
       row.dataset.noteGroup = parent || "";
       row.title = "Перетащите в папку или в корень. Alt+↑ / Alt+↓ — изменить порядок.";
       row.append(grip());
       fragment.append(row);
     }
+    if (end < ids.length) control(page+1, "Далее · " + (end+1) + "–" + Math.min(end+pageSize,ids.length) + " из " + ids.length);
     for (const file of [...(fileRows.get(parent) || [])].sort(treeOrder)) fragment.append(api.fileRow(file, depth));
   };
   renderChildren(null, 0);
@@ -545,6 +585,7 @@ export function renderTree(notes, files, search, settings={}) {
     notice.textContent = "Ничего не найдено";
     fragment.append(notice);
   }
+  for (const group of pages.keys()) if (!orderByGroup.has(group)) pages.delete(group);
   tree.replaceChildren(fragment);
   HubUI.icons(tree);
 }
@@ -563,10 +604,12 @@ export async function initializeFolders(callbacks) {
     const row = event.target.closest("[data-note][data-note-group]");
     if (!row || document.getElementById("search").value.trim() || !event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
     const down = event.key === "ArrowDown";
-    const adjacent = down ? row.nextElementSibling : row.previousElementSibling;
-    if (!adjacent?.dataset.note || adjacent.dataset.noteGroup !== row.dataset.noteGroup) return;
+    const ids = orderByGroup.get(row.dataset.noteGroup) || [];
+    const index = ids.indexOf(row.dataset.note);
+    const adjacent = ids[index + (down ? 1 : -1)];
+    if (index < 0 || !adjacent) return;
     event.preventDefault();
-    void moveNote(row.dataset.noteGroup, row.dataset.note, adjacent.dataset.note, down).catch(issue =>
+    void moveNote(row.dataset.noteGroup, row.dataset.note, adjacent, down).catch(issue =>
       HubUI.toast(issue.message, { tone: "warning", icon: "circle-alert" }));
   });
   document.getElementById("new-folder").onclick = () => createFolder();
