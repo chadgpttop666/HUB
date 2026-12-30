@@ -1,0 +1,60 @@
+name: Сравнение интерфейса с 1.12.0
+on:
+  workflow_dispatch:
+  push:
+    branches: ['bench/2.0.0']
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ca2145957d9ed8441a4045e01ed3808ec9d97075
+          path: baseline
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm ci
+        working-directory: baseline
+      - name: Windows Chromium
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -e
+          npx playwright install chromium
+          HUB_BENCH_ROOT=baseline HUB_REPORT=baseline.json node tests/release-profile.mjs
+          HUB_REPORT=candidate.json node tests/release-profile.mjs
+      - name: Android SDK
+        if: runner.os == 'Linux'
+        run: |
+          sudo chmod g+rw /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sdkmanager --install 'build-tools;35.0.0' 'platforms;android-35' 'system-images;android-35;google_apis;x86_64' emulator >/dev/null
+          avdmanager create avd -n test -k 'system-images;android-35;google_apis;x86_64' <<< no
+      - name: Android WebView
+        if: runner.os == 'Linux'
+        run: |
+          "$ANDROID_HOME/emulator/emulator" -avd test -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          timeout 300 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 3; done' || { tail -40 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          adb shell input keyevent 82
+          bash tests/android-profile.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: profile-${{ runner.os }}
+          path: |
+            baseline.json
+            candidate.json
