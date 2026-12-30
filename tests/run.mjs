@@ -2937,6 +2937,7 @@ await test("Заметки 1.15 — два блока, ветви, портре�
     await f.locator("#note-mode").click();
     eq(await f.locator(".visual-preview").getByText("Изменить").count(),0);
     await f.locator(".visual-preview").first().getByText("Развернуть").click();
+    await dialog.locator("[data-node]").first().waitFor({state:"attached"});
     eq(await dialog.locator("[data-node]").count(),4);
     await click(dialog,"Закрыть редактор");await f.locator("#note-mode").click();
     await f.locator("#tree-tools").click();await menu("Новый холст");
