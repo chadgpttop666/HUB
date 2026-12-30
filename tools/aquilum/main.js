@@ -379,7 +379,7 @@ function treeNote(note, depth) {
   row.dataset.note = note.id;
   const label = document.createElement("span");
   label.textContent = noteName(note);
-  row.append(icon(board(note.body)?"layout-dashboard":"file-text"), label);
+  row.append(icon(board(note.body)?"layout-grid":"file-text"), label);
   if (note.id === activeId) row.setAttribute("aria-current", "true");
   contextRow(row, event => openContextMenu(event, noteActions(getNote(note.id))));
   return row;
@@ -605,7 +605,7 @@ function renderTabs() {
     tab.setAttribute("aria-controls", "note");
     tab.setAttribute("aria-selected", String(!activePdf && activeId === id));
     tab.title = notePath(note);
-    tab.prepend(icon(board(note.body)?"layout-dashboard":"file-text"));
+    tab.prepend(icon(board(note.body)?"layout-grid":"file-text"));
     contextRow(tab, event => openContextMenu(event, noteActions(note)));
     const close = button("", () => closeTab(id));
     close.className = "tab-close";
@@ -1066,7 +1066,7 @@ function insertDrawing(kind){
   if(view&&!reading)return insertVisual(view,visualApi(activeId),kind);
 }
 const visualItems=()=>[["Схема","share-2",()=>insertDrawing("diagram")],
-  ["Майнд-карта","network",()=>insertDrawing("map")]];
+  ["Майнд-карта","brain",()=>insertDrawing("map")]];
 
 
 function makeNote(titleText = "", body = "", folderId) {
@@ -1245,7 +1245,7 @@ function noteActions(note) {
 function openWorkspaceMenu(event, anchor = element("tree-tools")) {
   openContextMenu(event, [
     ["Новая заметка", "file-text", () => makeNote()],
-    ["Новый холст", "layout-dashboard", () => makeBoard()],
+    ["Новый холст", "layout-grid", () => makeBoard()],
     ["Новая папка", "folder-plus", () => createFolder()],
     null,
     ["Импорт Markdown", "upload", importNotes],

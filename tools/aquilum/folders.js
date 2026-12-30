@@ -203,7 +203,7 @@ export function folderActions(folder) {
   return [
     ...projectActions(folder),
     ["Новая заметка", "file-text", () => api.makeNote(folder.id)],
-    ["Новый холст", "layout-dashboard", () => api.makeBoard(folder.id)],
+    ["Новый холст", "layout-grid", () => api.makeBoard(folder.id)],
     ["Новая папка", "folder-plus", () => createFolder(folder.id)],
     null,
     ["Переименовать", "pencil", () => editFolder(folder, false)],
