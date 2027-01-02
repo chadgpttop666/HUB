@@ -11,7 +11,8 @@ const soak = process.argv.includes("--soak");
 const navigationOnly = soak || mixed || process.argv.includes("--nav-only");
 const full = mixed || process.argv.includes("--full");
 const n = full ? 10000 : 100;
-const port = 6500 + process.pid % 1000;
+// Chromium блокирует часть портов 6500–7499, в том числе 6566.
+const port = 16500 + process.pid % 1000;
 const server = spawn(process.execPath, ["scripts/dev-server.mjs"], {
   cwd:baseline, env:{...process.env,PORT:String(port)}, stdio:["ignore","pipe","inherit"]
 });
