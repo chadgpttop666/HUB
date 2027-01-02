@@ -1527,6 +1527,33 @@ mod tests {
     }
 
     #[test]
+    fn synced_chronos_move_delete_and_restore_refresh_both_days() {
+        let drive = tempfile::tempdir().unwrap();
+        let key = DataKey::random();
+        let Some(r) = rc(drive.path(), &key) else { return };
+        let mut pc = dev("pc", &key);
+        let mut phone = dev("phone", &key);
+        let day = 86_400_000u64;
+        let name = "records/r-a";
+        let snapshot = |db: &Store| db.journal(db.session(), &[1,day,day*2],day*2).unwrap();
+        let moved = json!({"id":"a","name":"Работа","startedAt":day-5,"endedAt":day+10});
+        let first = json!({"id":"a","name":"Чтение","startedAt":1,"endedAt":5});
+        for (row, counts) in [(Some(&first), [1,0]), (Some(&moved), [1,1]), (None,[0,0]), (Some(&first),[1,0])] {
+            match row {
+                Some(value) => pc.store.set_json("chronos", name, value).unwrap(),
+                None => pc.store.remove("chronos", name).unwrap(),
+            }
+            sync_hub(&pc.store, &r, &mut pc.st).unwrap();
+            sync_hub(&phone.store, &r, &mut phone.st).unwrap();
+            let received = snapshot(&phone.store);
+            assert_eq!(received, snapshot(&pc.store));
+            for (i,count) in counts.into_iter().enumerate() {
+                assert_eq!(received["days"][i].as_array().unwrap().len(),count);
+            }
+        }
+    }
+
+    #[test]
     fn both_devices_upload_before_reading_then_resolve() {
         let drive = tempfile::tempdir().unwrap();
         let key = DataKey::random();

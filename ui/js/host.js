@@ -812,6 +812,23 @@ export class AppHost {
           reply(true);
           break;
         }
+        case "chronos.journal":
+        case "chronos.suggest": {
+          if (id !== "chronos" || this.apps.get(id)?.source !== "builtin") throw new Error("Доступно встроенному Хроносу");
+          const result = await (m.method === "chronos.journal" ? core.journal(p.bounds,p.now) : core.activitySuggestions(p.query));
+          current();
+          reply(result);
+          break;
+        }
+        case "calendar.range": {
+          if (id !== "calendar" || this.apps.get(id)?.source !== "builtin") throw new Error("Доступно встроенному календарю");
+          const facts = p.layer !== "plan" && this.apps.get("chronos")?.source === "builtin";
+          const result = await core.calendarRange({...p, facts});
+          current();
+          if (facts && this.apps.get("chronos")?.source !== "builtin") throw new Error("Хронос недоступен");
+          reply(result);
+          break;
+        }
         case "chronos.categories": {
           active();
           const builtin = app => this.apps.get(app)?.source === "builtin";
@@ -839,7 +856,8 @@ export class AppHost {
               }
               key = `categories/custom-${randomToken()}`;
             } else if (p.kind === "assign" && labels.has(p.category) && typeof p.name === "string" &&
-              records.some(record => activityName(record.name) === p.name)) {
+              (core.categoryRange ? await core.categoryRange([],{},[],p.name) : records.some(record => activityName(record.name) === p.name))) {
+              active();
               key = activityKey(p.name); value = { ...settings[key], [p.name]: p.category };
             } else if (labels.has(p.category) && (p.kind === "color" && window.HubCalendar.validColor(p.value) ||
               p.kind === "priority" && p.category !== "unassigned" && typeof p.value === "boolean")) {

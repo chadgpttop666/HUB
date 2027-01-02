@@ -462,15 +462,23 @@ function diaryEntries(dates, plan) {
 
 export async function chronosCategories(builtIn, first, after, includeTask = false) {
   const settings = Promise.resolve(readData(builtIn, "statistics"));
+  const dates = first && after ? reportDates(first, after, 31) : [];
+  const native = !includeTask && core.categoryRange && dates.length <= 7 && builtIn("chronos");
   const [{ json }, { json: repetition }, records] = await Promise.all([
     settings, readData(builtIn, "repetition", [planKey]),
-    includeTask ? settings.then(({json}) => homeActivity(builtIn, json)) : readChronosActivity(builtIn),
+    includeTask ? settings.then(({json}) => homeActivity(builtIn, json)) : native ? [] : readChronosActivity(builtIn),
   ]);
-  const { blocks, diary } = diaryEntries(first && after ? reportDates(first, after, 31) : [], repetition[planKey]);
+  const { blocks, diary } = diaryEntries(dates, repetition[planKey]);
   const manual = Object.create(null);
   for (const entry of diary) if (entry.type === "blocks") manual[entry.id] = (manual[entry.id] || 0) + entry.minutes * 60000;
-  return { records, blocks, manual,
-    settings: Object.fromEntries(Object.entries(json).filter(([key]) => /^(categories|category-display|activity-categories|assignments)\//.test(key))) };
+  const prefs = Object.fromEntries(Object.entries(json).filter(([key]) => /^(categories|category-display|activity-categories|assignments)\//.test(key)));
+  if (native && dates.length) {
+    const allowed = ["blocks","unassigned",...blocks.map(b=>b.id)];
+    for (const [k,v] of Object.entries(prefs)) if (k.startsWith("categories/") && typeof v === "string" && v.trim()) allowed.push(k.slice(11));
+    const grouped = await core.categoryRange(dayBounds(dates),prefs,allowed);
+    return {records,blocks,manual,grouped,settings:Object.fromEntries(Object.entries(prefs).filter(([k])=>/^(categories|category-display)\//.test(k)))};
+  }
+  return {records,blocks,manual,settings:prefs};
 }
 
 export async function statisticsDiary(first, after, builtIn) {

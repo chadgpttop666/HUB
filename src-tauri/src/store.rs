@@ -14,6 +14,8 @@
 //! Каждое изменение через обычные set/remove попадает в список для синхронизации (`take_changes`).
 
 mod batch;
+mod calendar;
+pub(crate) use calendar::CalendarRange;
 mod dashboard;
 mod history;
 mod search;
@@ -1186,7 +1188,8 @@ fn walk(dir: &Path, ns: &str, prefix: &mut Vec<String>, out: &mut Dump, dkey: &D
                 out.blobs.insert(key, serde_json::json!({}));
                 continue;
             }
-            if (ns == "knowledge" && key.starts_with("versions/")) ||
+            if (ns == "chronos" && key.starts_with("records/r-")) ||
+                (ns == "knowledge" && key.starts_with("versions/")) ||
                 (ns == "books" && ["reviews/", "reading/", "materials/"].iter().any(|p| key.starts_with(p))) {
                 out.deferred.push(key);
                 continue;
@@ -1274,7 +1277,7 @@ mod tests {
     #[test]
     fn startup_defers_history_books_and_blob_metadata() {
         let (_dir, s) = store();
-        for (ns, key) in [("knowledge", "versions/n/1"), ("books", "reviews/b")] {
+        for (ns, key) in [("chronos","records/r-1"), ("knowledge", "versions/n/1"), ("books", "reviews/b")] {
             s.set_json(ns, key, &json!("private history")).unwrap();
             s.set_json(ns, "current", &json!(true)).unwrap();
             s.set_blob(ns, "file", "image/png", b"picture").unwrap();

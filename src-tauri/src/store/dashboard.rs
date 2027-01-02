@@ -13,8 +13,46 @@ struct Source {
     version: u64,
     dirty: BTreeSet<String>,
     cached: Option<Dump>,
+    calendar: CalendarIndex,
     names: Option<Arc<Vec<Name>>>,
 }
+#[derive(Default)]
+struct CalendarIndex {
+    dates: BTreeMap<String, BTreeSet<String>>,
+    recurring: BTreeSet<String>,
+    other: BTreeSet<String>,
+}
+impl CalendarIndex {
+    fn update(&mut self, key: &str, row: &Value, insert: bool) {
+        let date = row["date"].as_str().unwrap_or_default();
+        let group = if !key.starts_with("events/") {
+            &mut self.other
+        } else if row["repeat"].is_object() {
+            &mut self.recurring
+        } else {
+            self.dates.entry(date.into()).or_default()
+        };
+        if insert {
+            group.insert(key.into());
+        } else {
+            group.remove(key);
+            if group.is_empty() && key.starts_with("events/") && !row["repeat"].is_object() {
+                self.dates.remove(date);
+            }
+        }
+    }
+
+    fn candidates(&self, dates: &[String]) -> BTreeSet<&String> {
+        let mut keys: BTreeSet<_> = self.other.iter().chain(&self.recurring).collect();
+        for date in dates {
+            if let Some(group) = self.dates.get(date) {
+                keys.extend(group);
+            }
+        }
+        keys
+    }
+}
+
 impl Dashboard {
     pub(super) fn clear(&self) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -26,7 +64,7 @@ impl Dashboard {
             source.names = None;
             if source.cached.is_some() {
                 source.dirty.insert(key.to_string());
-                if source.dirty.len() > 256 {
+                if source.dirty.len() > 100_000 {
                     source.cached = None;
                     source.dirty.clear();
                 }
@@ -35,12 +73,22 @@ impl Dashboard {
     }
 }
 
-fn clean(s: &str) -> String {
-    s.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
-        .replace('ё', "е")
+pub(super) fn label(s: &str) -> String {
+    let name = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    icu_normalizer::ComposingNormalizerBorrowed::new_nfc()
+        .normalize(&name)
+        .into_owned()
+}
+
+pub(super) fn clean(s: &str) -> String {
+    label(s).to_lowercase().replace('ё', "е")
+}
+
+pub(super) fn activity_key(prefix: &str, name: &str) -> String {
+    let hash = name.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+    });
+    format!("{prefix}/{hash:x}")
 }
 
 #[derive(Default)]
@@ -52,7 +100,7 @@ struct Name {
     last: u64,
 }
 
-fn names(rows: Map<String, Value>, pins: Value) -> Vec<Name> {
+fn names(rows: Vec<(String, usize, u64)>, pins: Value) -> Vec<Name> {
     let mut names = BTreeMap::<String, Name>::new();
     for pin in pins
         .as_array()
@@ -71,12 +119,8 @@ fn names(rows: Map<String, Value>, pins: Value) -> Vec<Name> {
             ..Default::default()
         });
     }
-    for row in rows.values() {
-        let Some(label) = row["name"].as_str() else {
-            continue;
-        };
-        let key = clean(label);
-        let at = row["startedAt"].as_u64().unwrap_or_default();
+    for (label, count, at) in rows {
+        let key = clean(&label);
         let name = names.entry(key.clone()).or_insert_with(|| Name {
             key,
             ..Default::default()
@@ -85,7 +129,7 @@ fn names(rows: Map<String, Value>, pins: Value) -> Vec<Name> {
             name.label = label.into();
         }
         name.last = name.last.max(at);
-        name.count += 1;
+        name.count += count;
     }
     names.into_values().collect()
 }
@@ -144,7 +188,7 @@ impl Store {
         let index = match cached {
             Some(saved) => saved,
             None => Arc::new(names(
-                self.history_since(0)?.json,
+                self.activity_names(session)?,
                 self.get_json("chronos", "settings/pinned")?
                     .unwrap_or_default(),
             )),
@@ -174,7 +218,7 @@ impl Store {
             "repetition" => &["localstorage"],
             _ => return Err("Неизвестный виджет".into()),
         };
-        let (version, cached, dirty) = {
+        let (version, cached, dirty, mut calendar) = {
             let _guard = self.readable_files()?;
             self.check_dashboard(session)?;
             let mut sources = self.dashboard.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -183,6 +227,7 @@ impl Store {
                 source.version,
                 source.cached.take(),
                 std::mem::take(&mut source.dirty),
+                std::mem::take(&mut source.calendar),
             )
         };
         let extra = match ns {
@@ -201,13 +246,20 @@ impl Store {
                             .any(|p| k.strip_prefix(p).is_some_and(|s| s.starts_with('/')))
                 })
                 .collect();
-            if !keys.is_empty() {
-                let mut patch = self.dump_keys(ns, &keys)?;
-                for key in keys {
-                    data.json.remove(&key);
+            for batch in keys.chunks(256) {
+                let mut patch = self.dump_keys(ns, batch)?;
+                for key in batch.iter().cloned() {
+                    if let Some(old) = data.json.remove(&key) {
+                        if ns == "calendar" {
+                            calendar.update(&key, &old, false);
+                        }
+                    }
                     data.basis.remove(&key);
                     if let Some(mut v) = patch.json.remove(&key) {
                         if project(ns, &key, &mut v) {
+                            if ns == "calendar" {
+                                calendar.update(&key, &v, true);
+                            }
                             data.json.insert(key, v);
                         }
                     }
@@ -216,6 +268,7 @@ impl Store {
             }
             data
         } else {
+            calendar = CalendarIndex::default();
             let mut data = Dump::default();
             for prefix in prefixes {
                 let mut batch = if ns == "repetition" {
@@ -241,6 +294,11 @@ impl Store {
                     self.dump_prefix(ns, prefix)?
                 };
                 batch.json.retain(|k, v| project(ns, k, v));
+                if ns == "calendar" {
+                    for (key, row) in &batch.json {
+                        calendar.update(key, row, true);
+                    }
+                }
                 data.json.extend(batch.json);
                 data.basis.extend(batch.basis);
             }
@@ -255,9 +313,9 @@ impl Store {
         let result = if ns == "knowledge" {
             knowledge(&data)
         } else if ns == "repetition" {
-            repetition(&data, dates).unwrap_or_else(|| select(ns, &data, dates))
+            repetition(&data, dates).unwrap_or_else(|| select(ns, &data, dates, &calendar))
         } else {
-            select(ns, &data, dates)
+            select(ns, &data, dates, &calendar)
         };
         let _guard = self.readable_files()?;
         self.check_dashboard(session)?;
@@ -270,6 +328,7 @@ impl Store {
             if matches!(ns, "books" | "repetition" | "knowledge") {
                 data.basis.clear();
             }
+            source.calendar = calendar;
             source.cached = Some(data);
         }
         Ok(result)
@@ -709,7 +768,7 @@ fn notes_widget_limits_payload_and_rechecks_parent_trash() {
     assert_eq!(read()["noteCount"], 1);
 }
 
-fn select(ns: &str, data: &Dump, dates: &[String]) -> Value {
+fn select(ns: &str, data: &Dump, dates: &[String], calendar: &CalendarIndex) -> Value {
     let mut out = Dump::default();
     let mut occurrences = BTreeMap::<&str, Vec<&str>>::new();
     let days: BTreeMap<_, _> = dates
@@ -725,7 +784,17 @@ fn select(ns: &str, data: &Dump, dates: &[String]) -> Value {
     } else {
         BTreeSet::new()
     };
-    for (key, row) in &data.json {
+    let candidates: Box<dyn Iterator<Item = (&String, &Value)> + '_> = if ns == "calendar" {
+        Box::new(
+            calendar
+                .candidates(dates)
+                .into_iter()
+                .map(|k| (k, &data.json[k])),
+        )
+    } else {
+        Box::new(data.json.iter())
+    };
+    for (key, row) in candidates {
         match ns {
             "calendar" if key.starts_with("events/") => {
                 let matches: Vec<_> = if row["repeat"].is_object() {

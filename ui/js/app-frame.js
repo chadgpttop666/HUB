@@ -64,6 +64,7 @@ export async function loadFrame(host, id, f) {
   f.patchId = 0;
   const boot = { appId: id, session, platform: document.documentElement.dataset.platform || "pc", data: dump.json, deferred: dump.deferred, blobs: dump.blobs, theme: host.getTheme(), shortcuts: host.getShortcuts(), visible: host.active === id, statisticsScreen: f.statisticsScreen, metricWriter: app.manifest.permissions?.metrics === true };
   if (app.source === "builtin") {
+    boot.nativeRanges = !!core.journal && ["chronos","calendar"].includes(id);
     boot.labels = appLabels(host.state.settings, id);
     boot.resume = host.views?.get(id);
   }

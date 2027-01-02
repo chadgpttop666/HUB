@@ -238,6 +238,15 @@ mod tests {
 }
 
 // The shell resolves assignment keys and supplies local civil boundaries.
+pub(super) fn default_category(name: &str) -> &'static str {
+    match name.to_lowercase().replace('ё', "е").as_str() {
+        "учусь" | "учеба" | "учебный блок" | "учебные блоки" | "занимаюсь учебой" => {
+            "blocks"
+        }
+        _ => "unassigned",
+    }
+}
+
 // Send aggregated categories instead of a potentially large list of names.
 fn group_days(facts: &mut Value, assignments: &BTreeMap<String, String>, allowed: &[String]) {
     let Some(days) = facts["days"].as_array() else {
@@ -245,19 +254,14 @@ fn group_days(facts: &mut Value, assignments: &BTreeMap<String, String>, allowed
     };
     let allowed: std::collections::BTreeSet<_> = allowed.iter().map(String::as_str).collect();
     let category = |raw: &str| {
-        let name = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        let name = super::dashboard::label(raw);
         if let Some(id) = assignments.get(&name) {
             if allowed.contains(id.as_str()) {
                 return id.clone();
             }
             return "unassigned".into();
         }
-        match name.to_lowercase().replace('ё', "е").as_str() {
-            "учусь" | "учеба" | "учебный блок" | "учебные блоки" | "занимаюсь учебой" => {
-                "blocks".into()
-            }
-            _ => "unassigned".into(),
-        }
+        default_category(&name).into()
     };
     let mut grouped = Vec::new();
     let mut totals = Vec::new();
@@ -290,7 +294,12 @@ pub(crate) struct Chart {
 }
 
 impl Store {
-    pub fn chart_report(&self, bounds: &[u64], now: u64, chart: Chart) -> Result<Value, String> {
+    pub(crate) fn chart_report(
+        &self,
+        bounds: &[u64],
+        now: u64,
+        chart: Chart,
+    ) -> Result<Value, String> {
         let session = self.session();
         let generation = self.history.snapshot().0;
         let mut result = self.history_report(bounds, false, now)?;

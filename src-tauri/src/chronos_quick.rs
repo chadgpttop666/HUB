@@ -126,7 +126,8 @@ fn new_id() -> String {
 }
 
 fn projection(store: &Store) -> Result<Local, String> {
-    let data = store.dump(APP)?;
+    let now = now_ms();
+    let data = store.timer_records(now)?;
     let entries: Vec<Record> = data
         .json
         .iter()
@@ -163,7 +164,6 @@ fn projection(store: &Store) -> Result<Local, String> {
             earliest_start,
         }
     };
-    let now = now_ms();
     let active = entries
         .iter()
         .filter(|r| {

@@ -322,6 +322,27 @@ mod tests {
     }
 
     #[test]
+    fn journal_after_257_changes_matches_cold_rebuild() {
+        let temp = tempfile::tempdir().unwrap();
+        let key = DataKey::random();
+        let db = open(temp.path(), &key);
+        let query = |s: &Store| s.journal(s.session(), &[1,86400000,172800000],180000000).unwrap();
+        db.set_json_quiet("chronos","records/r-first",&json!({"id":"first","startedAt":10,"endedAt":11,"name":"До импорта"})).unwrap();
+        query(&db);
+        let entries: Vec<_> = (0..257).map(|i|json!({
+            "key":format!("records/r-{i}"),"basis":{},"kind":"json",
+            "value":{"id":i.to_string(),"name":"Книга","startedAt":86399744+i,"endedAt":86400001+i}
+        })).collect();
+        db.apply_batch(db.session(), &packet("chronos",json!(entries),&[])).unwrap();
+        let updated=query(&db);
+        assert_eq!(updated["days"][1].as_array().unwrap().len(),257);
+        assert_eq!(db.history.source_reads(),258);
+        db.history.clear();
+        std::fs::write(temp.path().join("data/.chronos-head-v1"),b"interrupted").unwrap();
+        assert_eq!(updated,query(&db));
+    }
+
+    #[test]
     fn history_cache_never_survives_a_batch_with_stale_values() {
         let temp = tempfile::tempdir().unwrap();
         let key = DataKey::random();

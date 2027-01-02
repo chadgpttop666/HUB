@@ -79,8 +79,9 @@ function normalize(raw) {
   if (e.date && !validDate(e.date)) throw Error("Уточните дату");
   if (e.time && !validTime(e.time)) throw Error("Уточните время начала");
   if (e.date && e.time && !Number.isFinite(stamp(e.date, e.time))) throw Error("Это время отсутствует в часовом поясе");
-  if (e.endTime && (!validTime(e.endTime) || !e.time || e.endTime <= e.time || (e.date && !Number.isFinite(stamp(e.date, e.endTime))))) {
-    throw Error("Укажите время окончания позже начала в тот же день");
+  const finishDate = e.date && e.endTime < e.time ? iso(addDays(parseIso(e.date),1)) : e.date;
+  if (e.endTime && (!validTime(e.endTime) || !e.time || e.endTime === e.time || (e.date && !Number.isFinite(stamp(finishDate, e.endTime))))) {
+    throw Error("Проверьте время окончания. Оно должно отличаться от начала");
   }
   if (!Object.hasOwn(colors, e.category)) throw Error("Укажите категорию study, work или personal");
   if (raw.color) {
@@ -107,15 +108,17 @@ function interval(e) {
   if (e.displayInterval) return e.displayInterval;
   if (!validTime(e.time)) return null;
   const start = mins(e.time);
-  return [start, validTime(e.endTime) ? mins(e.endTime) : Math.min(1440, start + 30)];
+  const end = validTime(e.endTime) ? mins(e.endTime) : Math.min(1440, start + 30);
+  return [start, end < start ? end + 1440 : end];
 }
 
 function combinedPlan(event, date, now) {
   const day = iso(now);
-  if (date < day) return null;
   const slot = interval(event);
-  if (date > day || !slot) return event;
-  const minute = mins(hm(now)) + now.getSeconds() / 60;
+  if (!slot) return date < day ? null : event;
+  if (date > day) return event;
+  if (date < day && iso(addDays(parseIso(date),1)) !== day) return null;
+  const minute = (date < day ? 1440 : 0) + mins(hm(now)) + now.getSeconds() / 60;
   if (slot[1] <= minute) return null;
   return slot[0] < minute ? { ...event, displayInterval: [minute, slot[1]] } : event;
 }
@@ -130,7 +133,7 @@ function displayDay(date, hour, layer, now, byDay, entries) {
   const offset = hour * 60;
   const rows = [];
   if (layer !== "fact") {
-    for (let i = 0; i <= (hour ? 1 : 0); i++) {
+    for (let i = -1; i <= (hour ? 1 : 0); i++) {
       const actual = iso(addDays(parseIso(date), i));
       for (const raw of byDay(actual)) {
         const e = layer === "both" ? combinedPlan(raw, actual, now) : raw;
@@ -225,7 +228,9 @@ function previewImport(text, events, allowedUpdates) {
       const time = interval(event);
       const overlaps = time && [...available.values()].some(other => {
         const overlap = interval(other);
-        return other.id !== id && occursOn(other, event.date) && overlap && time[0] < overlap[1] && time[1] > overlap[0];
+        return other.id !== id && overlap && [-1,0,1].some(offset =>
+          time[0] < overlap[1]+offset*1440 && time[1] > overlap[0]+offset*1440 &&
+          occursOn(other,iso(addDays(parseIso(event.date),offset))));
       });
       if (id) {
         updated.add(id);

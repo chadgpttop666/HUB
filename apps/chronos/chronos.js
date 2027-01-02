@@ -24,10 +24,16 @@ const key = id => prefix + "r-" + id;
 const startOfDay = date => new Date(date + "T00:00");
 // A tick needs only timestamps. Invalidate the ordering on edits or when
 // a record from a device with a faster clock becomes visible.
-let projection;
+let projection, requestId = 0;
+const nativeJournal = hub.chronos?.journal;
+function invalidate() {
+  requestId++;
+  projection = null;
+}
 function historyIndex() {
   const now = Date.now();
   if (projection && now >= projection.at && now < projection.until) return projection;
+  if (nativeJournal) return projection || {names:[],series:new Map(),days:new Map(),ordered:[]};
   const ordered = timeline(records.values(), now).sort((a,b) => b.startedAt-a.startedAt || a.id.localeCompare(b.id));
   const names = new Set(), series = new Map(), days = new Map();
   let latest, until = Infinity;
@@ -49,6 +55,7 @@ function lastActivity() {
 }
 let selected = hub.resume?.selected || today(), pinned = [];
 function suggest(query) {
+  if (hub.chronos?.suggest) return hub.chronos.suggest(query);
   const snapshot = historyIndex();
   if (snapshot.pins !== pinned) {
     snapshot.pins = pinned;
@@ -94,7 +101,7 @@ function normalize(raw, now = Date.now()) {
 async function save(record) {
   await hub.data.set(key(record.id), record);
   records.set(record.id, record);
-  projection = null;
+  invalidate();
 }
 async function run(action, errorId) {
   if (busy || !loaded) return;
@@ -102,7 +109,7 @@ async function run(action, errorId) {
   showMessage(errorId, "");
   try { await action(); }
   catch (error) { showMessage(errorId, error.message || String(error)); }
-  finally { busy = false; render(); }
+  finally { await render(); busy = false; }
 }
 function duration(ms) {
   const minutes = Math.floor(ms / 60000);
@@ -145,10 +152,37 @@ function renderTimer(current, latest) {
   $("recents").innerHTML = names.map(name => `<button class="hub-btn hub-btn--sm hub-btn--quiet" type="button" data-recent="${esc(name)}" title="${esc(name)}">${esc(name)}</button>`).join("");
   $("recents").hidden = !names.length;
 }
-function renderJournal() {
+async function renderJournal() {
   const first = weekly ? shiftDay(selected, -((startOfDay(selected).getDay() + 6) % 7)) : selected;
   const dates = Array.from({ length: weekly ? 7 : 1 }, (_, index) => shiftDay(first, index));
-  const now = Date.now(), {ordered:recordsInOrder, days} = historyIndex();
+  const now = Date.now();
+  if (nativeJournal) {
+    const request = ++requestId;
+    const bounds = [...dates,shiftDay(dates.at(-1),1)].map(date=>+startOfDay(date));
+    try {
+      const result = await nativeJournal(bounds, now);
+      if (request !== requestId) return;
+      const days = new Map(), series = new Map(Object.entries(result.series));
+      const remember = row => {
+        if (!row) return undefined;
+        if (!records.has(row.id)) applyRecord(key(row.id), row);
+        return records.get(row.id);
+      };
+      for (const row of result.timers) remember(row);
+      result.days.forEach((rows,i) => {
+        days.set(bounds[i],rows.map(row=>{
+          const source = remember(row);
+          return row.superseded ? normalize(row,Infinity) : source;
+        }).filter(Boolean));
+      });
+      projection = {at:now,until:Infinity,days,series,names:result.recent,current:remember(result.current),latest:remember(result.latest)};
+      renderControls();
+    } catch (error) {
+      if (request === requestId) showMessage("timer-error",error.message || String(error));
+      return;
+    }
+  }
+  const {ordered:recordsInOrder, days} = historyIndex();
   $("journal-date").value = selected;
   $("selected-title").textContent = weekly ? `${dateFormat.format(startOfDay(first))} — ${dateFormat.format(startOfDay(dates.at(-1)))}`
     : selected === today() ? "Сегодня" : dateFormat.format(startOfDay(selected));
@@ -181,12 +215,15 @@ $("journal-week").onclick = () => {
   renderJournal();
 };
 function render() {
+  if (!nativeJournal) renderControls();
+  return renderJournal();
+}
+function renderControls() {
   const current = active(), latest = lastActivity();
   displayedTimer = current;
   precedingTime = earlierTime(current);
   updatePhoneWidget(current, precedingTime);
   renderTimer(current, latest);
-  renderJournal();
   if (quick.open) renderQuick(current, latest);
 }
 
@@ -382,7 +419,7 @@ $("delete").onclick = () => void run(async () => {
   if (!editing || !confirm(`Удалить «${editing.name}»?`)) return;
   await hub.data.remove(key(editing.id));
   records.delete(editing.id);
-  projection = null;
+  invalidate();
   $("record-dialog").close();
 }, "record-error");
 $("correct").onclick = () => { const current = active(); if (current) edit(current, "finish"); };
@@ -407,6 +444,7 @@ async function prepareImport(file) {
   try { data = JSON.parse(await file.text()); }
   catch { throw Error("Выберите JSON-файл, экспортированный из Хроноса"); }
   if (!Array.isArray(data?.entries)) throw Error("В файле нет журнала Хроноса");
+  const known = new Set(await hub.data.keys(prefix));
   const accepted = new Map();
   let skipped = 0;
   let duplicates = 0;
@@ -417,7 +455,7 @@ async function prepareImport(file) {
       const id = raw?.id || `old-${startedAt}-${endedAt ?? "active"}`;
       const entry = normalize({ id, name: raw?.name, startedAt, endedAt, seriesId: raw?.seriesId,
         color: raw?.color, timer: raw?.timer, openedAt: raw?.openedAt, bookId: raw?.bookId });
-      if (records.has(id) || accepted.has(id)) { duplicates++; return; }
+      if (known.has(key(id)) || accepted.has(id)) { duplicates++; return; }
       accepted.set(id, entry);
     } catch { skipped++; }
   };
@@ -447,7 +485,7 @@ $("apply-import").onclick = async () => {
   let added = 0;
   try {
     for (const entry of importBatch) {
-      if (!records.has(entry.id)) { await save(entry); added++; }
+      if (!records.has(entry.id) && !await hub.data.get(key(entry.id))) { await save(entry); added++; }
     }
     $("import-dialog").close();
     showMessage("status", `Импортировано записей: ${added}`);
@@ -457,10 +495,21 @@ $("apply-import").onclick = async () => {
 $("import-dialog").addEventListener("cancel", e => { if (importBusy) e.preventDefault(); });
 $("record-dialog").addEventListener("cancel", e => { if (busy) e.preventDefault(); });
 quick.addEventListener("cancel", e => { if (busy) e.preventDefault(); });
-$("export").onclick = () => {
-  const entries = recent().filter(r => r.endedAt !== null);
-  const current = active() || null;
-  const data = JSON.stringify({ version: 2, exportedAt: new Date().toISOString(), entries, current, running: recent().filter(r => r.endedAt === null && r !== current) }, null, 2);
+$("export").onclick = async () => {
+  if (nativeJournal) {
+    try {
+      const keys = await hub.data.keys(prefix);
+      for (let i=0;i<keys.length;i+=64) {
+        await Promise.all(keys.slice(i,i+64).map(async k=>{
+          if (!records.has(k.slice((prefix+"r-").length))) applyRecord(k,await hub.data.get(k));
+        }));
+      }
+    } catch (error) { showMessage("status",error.message); return; }
+  }
+  const all = nativeJournal ? timeline(records.values()).sort((a,b)=>b.startedAt-a.startedAt || a.id.localeCompare(b.id)) : recent();
+  const entries = all.filter(r => r.endedAt !== null);
+  const current = all.find(r=>r.endedAt===null) || null;
+  const data = JSON.stringify({ version: 2, exportedAt: new Date().toISOString(), entries, current, running: all.filter(r => r.endedAt === null && r !== current) }, null, 2);
   const link = document.createElement("a");
   link.href = URL.createObjectURL(new Blob([data], { type: "application/json" }));
   link.download = `chronos-${today()}.json`;
@@ -474,23 +523,24 @@ function applyRecord(storageKey, value) {
   catch { /* Повреждённая запись не участвует в таймере и статистике. */ }
 }
 const ready = (async () => {
-  for (const storageKey of await hub.data.keys(prefix)) {
+  if (!nativeJournal) for (const storageKey of await hub.data.keys(prefix)) {
     applyRecord(storageKey, hub.data.peek(storageKey));
   }
   pinned = readPins(hub.data.peek(pinsKey));
-  loaded = true;
+  loaded = !nativeJournal;
   if (hub.resume?.weekly) $("journal-week").click();
   if (hub.resume?.expanded) $("journal-more").setAttribute("aria-expanded","true");
   hub.onSuspend?.(()=>busy || importBusy || $("import").disabled || $("activity").value || bookTarget ? null : {
     selected, weekly, expanded: $("journal-more").getAttribute("aria-expanded")==="true"
   });
   H.icons(document.body);
-  render();
+  await render();
+  loaded = true;
 })();
 hub.data.watch(prefix, async (changes, { source }) => {
   if (source !== "external") return;
   await ready;
-  projection = null;
+  invalidate();
   for (const change of changes) {
     if (change.deleted) records.delete(change.key.slice((prefix + "r-").length));
     else applyRecord(change.key, change.value);
@@ -525,6 +575,7 @@ hub.apps.onOpen(async action => {
   if (action.open === "journal" && typeof action.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(action.date) && Number.isFinite(+startOfDay(action.date))) {
     selected = action.date; render(); return;
   }
+  if (nativeJournal && action.open === "record" && idPattern.test(action.id) && !records.has(action.id)) applyRecord(key(action.id),await hub.data.get(key(action.id)));
   const record = action.open === "record" && records.get(action.id);
   if (record) { selected = dateKey(new Date(record.startedAt)); render(); edit(record); }
 });

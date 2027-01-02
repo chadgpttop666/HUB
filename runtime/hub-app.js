@@ -310,6 +310,7 @@ document.addEventListener("contextmenu", event => event.preventDefault());
     labels: Object.freeze(boot.labels || {}),
     platform: boot.platform || "pc",
     calendar: {
+      range: boot.nativeRanges && appId === "calendar" ? function (params) { return call("calendar.range",params); } : undefined,
       permissions: function (request) { return call("calendar.permissions", { request: request || "" }); },
       activity: function () { return call("calendar.activity", {}); },
       upsert: function (id, event) { return call("calendar.upsert", { id: id, event: event }); },
@@ -329,6 +330,8 @@ document.addEventListener("contextmenu", event => event.preventDefault());
       }
     } : undefined,
     chronos: appId === "chronos" ? {
+      journal: boot.nativeRanges ? function (bounds, now) { return call("chronos.journal",{bounds:bounds,now:now}); } : undefined,
+      suggest: boot.nativeRanges ? function (query) { return call("chronos.suggest",{query:query}); } : undefined,
       widget: boot.platform === "phone" ? function (timer) { return call("chronos.widget", { timer: timer }); } : undefined,
       categories: function (first, after) { return call("chronos.categories", { first: first, after: after }); },
       setCategory: function (change) { return call("chronos.category.set", change); }

@@ -25,6 +25,13 @@ struct State {
 #[derive(Default)]
 struct Index {
     rows: BTreeMap<String, Value>,
+    days: BTreeMap<u64, BTreeSet<String>>,
+    long: BTreeSet<String>,
+    names: BTreeMap<String, Order>,
+    completed: BTreeMap<String, Order>,
+    recent: Order,
+    #[cfg(test)]
+    reads: usize,
     ends: Order,
     starts: Order,
     timers: Order,
@@ -33,6 +40,11 @@ struct Index {
 }
 
 impl History {
+    #[cfg(test)]
+    pub(super) fn source_reads(&self) -> usize {
+        self.state.lock().unwrap().index.as_ref().unwrap().reads
+    }
+
     pub(super) fn snapshot(&self) -> (u64, Option<std::sync::Arc<super::summary::Summary>>) {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         (state.generation, state.summary.clone())
@@ -75,12 +87,143 @@ fn opened(row: &Value) -> u64 {
         .unwrap_or_else(|| row["startedAt"].as_u64().unwrap_or_default())
 }
 
+const DAY: u64 = 86_400_000;
+
 impl Index {
+    // UTC buckets are candidate sets only. Local day boundaries come from
+    // the device, including transitions and non-midnight starts.
+    fn classify(&mut self, key: &str, row: &Value, insert: bool) {
+        let start = row["startedAt"].as_u64().unwrap();
+        let name = super::dashboard::clean(row["name"].as_str().unwrap());
+        let group = self.names.entry(name.clone()).or_default();
+        if insert {
+            group.insert((start, key.into()));
+        } else {
+            group.remove(&(start, key.into()));
+            if group.is_empty() {
+                self.names.remove(&name);
+            }
+        }
+        let Some(end) = row["endedAt"].as_u64() else {
+            return;
+        };
+        let label = row["name"].as_str().unwrap();
+        let ends = self.completed.entry(label.into()).or_default();
+        if let Some((at, _)) = ends.last() {
+            self.recent.remove(&(*at, label.into()));
+        }
+        if insert {
+            ends.insert((start, key.into()));
+        } else {
+            ends.remove(&(start, key.into()));
+        }
+        if let Some((at, _)) = ends.last() {
+            self.recent.insert((*at, label.into()));
+        } else {
+            self.completed.remove(label);
+        }
+        let (first, last) = (start / DAY, (end - 1) / DAY);
+        if last - first > 31 {
+            if insert {
+                self.long.insert(key.into());
+            } else {
+                self.long.remove(key);
+            }
+            return;
+        }
+        for day in first..=last {
+            let group = self.days.entry(day).or_default();
+            if insert {
+                group.insert(key.into());
+            } else {
+                group.remove(key);
+                if group.is_empty() {
+                    self.days.remove(&day);
+                }
+            }
+        }
+    }
+
+    fn latest(&self, now: u64) -> Option<&String> {
+        let end = self.ends.range(..(now + 1, String::new())).next_back()?.0;
+        Some(&self.ends.range((end, String::new())..).next()?.1)
+    }
+
+    fn effective(&self, key: &str, now: u64) -> Option<Value> {
+        let r = &self.rows[key];
+        let start = r["startedAt"].as_u64()?;
+        if start > now || r["endedAt"].as_u64().unwrap_or_else(|| opened(r)) > now {
+            return None;
+        }
+        let mut row = r.clone();
+        if row["endedAt"].is_null() {
+            let at = opened(r);
+            let next = self
+                .timers
+                .range((at, String::new())..)
+                .find(|(t, k)| {
+                    *t <= now
+                        && (*t > at || k.as_str() < key)
+                        && self.rows[k]["endedAt"].as_u64() <= Some(now)
+                })
+                .map(|p| p.0);
+            let other = self
+                .open
+                .iter()
+                .filter_map(|k| {
+                    let v = &self.rows[k];
+                    let t = opened(v);
+                    (t <= now
+                        && v["startedAt"].as_u64()? <= now
+                        && (t > at || t == at && k.as_str() < key))
+                        .then_some(t)
+                })
+                .min();
+            if let Some(end) = next.into_iter().chain(other).min() {
+                if end <= start {
+                    return None;
+                }
+                row["endedAt"] = end.into();
+                row["superseded"] = true.into();
+            }
+        }
+        Some(row)
+    }
+
+    fn timer_keys(&self, now: u64) -> BTreeSet<String> {
+        let mut keys = BTreeSet::new();
+        for key in self
+            .open
+            .iter()
+            .filter(|k| {
+                self.effective(k, now)
+                    .is_some_and(|r| r["endedAt"].is_null())
+            })
+            .chain(self.latest(now))
+        {
+            keys.insert(key.clone());
+            if let Some(id) = self.rows[key]["seriesId"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+            {
+                let root = format!("records/r-{id}");
+                if self.rows.contains_key(&root) {
+                    keys.insert(root);
+                }
+                if let Some(parts) = self.series.get(id) {
+                    keys.extend(parts.iter().cloned());
+                }
+            }
+        }
+        keys
+    }
+
     fn remove(&mut self, key: &str) {
         let Some(row) = self.rows.remove(key) else {
             return;
         };
         let start = row["startedAt"].as_u64().unwrap_or_default();
+        self.classify(key, &row, false);
         self.starts.remove(&(start, key.to_owned()));
         self.timers.remove(&(opened(&row), key.to_owned()));
         self.open.remove(key);
@@ -159,6 +302,7 @@ impl Index {
                 )
             });
         }
+        self.classify(&key, &row, true);
         self.rows.insert(key, row);
     }
 
@@ -299,6 +443,250 @@ impl Store {
     }
 
     pub fn history_since(&self, since: u64) -> Result<Dump, String> {
+        self.prepare_history(since, false)
+    }
+
+    fn indexed<T>(&self, session: u64, read: impl FnOnce(&Index) -> T) -> Result<T, String> {
+        if self.session() != session {
+            return Err(LOCKED.into());
+        }
+        self.prepare_history(0, true)?;
+        let state = self.history.state.lock().unwrap_or_else(|e| e.into_inner());
+        if self.session() != session {
+            return Err(LOCKED.into());
+        }
+        if !state.dirty.is_empty() {
+            return Err("Журнал изменился".into());
+        }
+        let result = read(state.index.as_ref().ok_or(LOCKED)?);
+        if self.session() != session {
+            return Err(LOCKED.into());
+        }
+        Ok(result)
+    }
+
+    pub(super) fn activity_names(&self, session: u64) -> Result<Vec<(String, usize, u64)>, String> {
+        self.indexed(session, |idx| {
+            idx.names
+                .values()
+                .map(|group| {
+                    let (at, key) = group.last().unwrap();
+                    (
+                        idx.rows[key]["name"].as_str().unwrap().into(),
+                        group.len(),
+                        *at,
+                    )
+                })
+                .collect()
+        })
+    }
+
+    pub(crate) fn timer_records(&self, now: u64) -> Result<Dump, String> {
+        let session = self.session();
+        for _ in 0..3 {
+            let epoch = self.file_epoch.load(std::sync::atomic::Ordering::Acquire);
+            let mut keys: Vec<_> = self
+                .indexed(session, |idx| idx.timer_keys(now))?
+                .into_iter()
+                .collect();
+            keys.push("settings/pinned".into());
+            let data = self.dump_keys(NS, &keys)?;
+            if self.session() != session {
+                return Err(LOCKED.into());
+            }
+            if epoch == self.file_epoch.load(std::sync::atomic::Ordering::Acquire) {
+                return Ok(data);
+            }
+        }
+        Err("Журнал изменился".into())
+    }
+
+    pub(crate) fn category_range(
+        &self,
+        session: u64,
+        bounds: &[u64],
+        now: u64,
+        settings: &Value,
+        allowed: Vec<String>,
+        check: Option<String>,
+    ) -> Result<Value, String> {
+        use super::dashboard::{activity_key, label};
+        use serde_json::json;
+        if let Some(name) = check {
+            return self.indexed(session, |idx| {
+                let found = idx
+                    .names
+                    .get(&super::dashboard::clean(&name))
+                    .is_some_and(|group| {
+                        group.iter().rev().any(|(_, key)| {
+                            idx.effective(key, now)
+                                .is_some_and(|row| label(row["name"].as_str().unwrap()) == name)
+                        })
+                    });
+                json!(found)
+            });
+        }
+        let allowed: BTreeSet<_> = allowed.into_iter().collect();
+        let data = self.journal(session, bounds, now)?;
+        let legacy = self.indexed(session, |idx| {
+            let mut legacy = BTreeMap::new();
+            for (key, value) in settings.as_object().into_iter().flatten() {
+                let Some(id) = key.strip_prefix("assignments/") else {
+                    continue;
+                };
+                let Some(category) = value.as_str().filter(|s| allowed.contains(*s)) else {
+                    continue;
+                };
+                let Some(row) = idx.rows.get(&format!("records/r-{id}")) else {
+                    continue;
+                };
+                let name = label(row["name"].as_str().unwrap());
+                let candidate = (row["startedAt"].as_u64().unwrap(), id, category);
+                if legacy.get(&name).is_none_or(|old| *old < candidate) {
+                    legacy.insert(name, candidate);
+                }
+            }
+            legacy
+        })?;
+        let mut totals = BTreeMap::<String, u64>::new();
+        let mut groups = BTreeMap::new();
+        let mut seen = BTreeSet::new();
+        for r in data["days"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_array)
+            .flatten()
+        {
+            if !seen.insert(r["id"].as_str().unwrap()) {
+                continue;
+            }
+            let at = r["startedAt"].as_u64().unwrap();
+            let from = at.max(bounds[0]);
+            let until = r["endedAt"]
+                .as_u64()
+                .unwrap_or(now)
+                .min(*bounds.last().unwrap());
+            if until <= from {
+                continue;
+            }
+            let name = label(r["name"].as_str().unwrap());
+            let saved = &settings[activity_key("activity-categories", &name)];
+            let category = if let Some(v) = saved.get(&name) {
+                v.as_str().unwrap_or_default()
+            } else if let Some((_, _, id)) = legacy.get(&name) {
+                id
+            } else {
+                super::summary::default_category(&name)
+            };
+            let category = if allowed.contains(category) {
+                category
+            } else {
+                "unassigned"
+            };
+            *totals.entry(category.to_owned()).or_default() += until - from;
+            let group = groups.entry(name).or_insert((category, 0u64, 0usize, 0u64));
+            group.1 += until - from;
+            group.2 += 1;
+            group.3 = group.3.max(at);
+        }
+        let activities:Vec<_>=groups.into_iter().map(|(name,(category,ms,sessions,latest))|{
+            json!({"name":name,"category":category,"ms":ms,"sessions":sessions,"latest":latest})
+        }).collect();
+        if self.session() != session {
+            return Err(LOCKED.into());
+        }
+        Ok(json!({"activities":activities,"totals":totals}))
+    }
+
+    pub(crate) fn journal(&self, session: u64, bounds: &[u64], now: u64) -> Result<Value, String> {
+        if !(2..=8).contains(&bounds.len())
+            || bounds
+                .windows(2)
+                .any(|p| p[1] <= p[0] || p[1] - p[0] > 2 * DAY)
+            || now > 9007199254740991
+        {
+            return Err("Проверьте даты журнала".into());
+        }
+        let generation = self.history.snapshot().0;
+        let mut result = self.indexed(session, |idx| {
+            let mut keys = idx.long.clone();
+            keys.extend(idx.open.iter().cloned());
+            let last = *bounds.last().unwrap();
+            for (_, group) in idx.days.range(bounds[0] / DAY..=(last - 1) / DAY) {
+                keys.extend(group.iter().cloned());
+            }
+            let mut rows: Vec<_> = keys
+                .iter()
+                .filter_map(|k| idx.effective(k, now))
+                .filter(|r| {
+                    r["startedAt"].as_u64().unwrap() < last
+                        && r["endedAt"].as_u64().is_none_or(|e| e > bounds[0])
+                })
+                .collect();
+            rows.sort_by_key(|r| std::cmp::Reverse(r["startedAt"].as_u64()));
+            let days: Vec<_> = bounds
+                .windows(2)
+                .map(|p| {
+                    rows.iter()
+                        .filter(|r| {
+                            let start = r["startedAt"].as_u64().unwrap();
+                            start < p[1]
+                                && (r["endedAt"].as_u64().unwrap_or(now) > p[0]
+                                    || r["endedAt"].is_null() && start >= p[0])
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let timers: Vec<_> = idx
+                .timer_keys(now)
+                .into_iter()
+                .filter_map(|k| idx.effective(&k, now))
+                .collect();
+            let current = timers.iter().find(|r| r["endedAt"].is_null());
+            let latest = idx.latest(now).map(|k| &idx.rows[k]);
+            let mut recent: Vec<(u64, &String, &String)> = Vec::new();
+            for (at, label) in idx.recent.iter().rev() {
+                if recent.len() == 6 && *at < recent[5].0 {
+                    break;
+                }
+                if let Some((t, k)) = idx.completed[label]
+                    .iter()
+                    .rev()
+                    .find(|(_, k)| idx.rows[k]["endedAt"].as_u64() <= Some(now))
+                {
+                    recent.push((*t, k, label));
+                    recent.sort_by_key(|(time, key, _)| (std::cmp::Reverse(*time), *key));
+                    recent.truncate(6);
+                }
+            }
+            let names: Vec<_> = recent.into_iter().map(|(_, _, name)| name).collect();
+            let mut series = BTreeMap::<String, u64>::new();
+            for r in &timers {
+                if let Some(end) = r["endedAt"].as_u64() {
+                    for id in [
+                        r["id"].as_str(),
+                        r["seriesId"].as_str().filter(|id| r["id"] != *id),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        let total = series.entry(id.to_owned()).or_default();
+                        *total = total.saturating_add(end - r["startedAt"].as_u64().unwrap());
+                    }
+                }
+            }
+            serde_json::json!({"days":days,"current":current,"latest":latest,
+                "recent":names,"timers":timers,"series":series})
+        })?;
+        if self.session() != session || generation != self.history.snapshot().0 {
+            return Err("Журнал изменился".into());
+        }
+        result["at"] = now.into();
+        Ok(result)
+    }
+
+    fn prepare_history(&self, since: u64, warm: bool) -> Result<Dump, String> {
         let session = self.session();
         let _reader = self
             .history
@@ -318,6 +706,9 @@ impl Store {
                         && (since == 0 || state.head.as_ref().is_none_or(|h| h.since == since))
                     {
                         drop(_files);
+                        if warm {
+                            return Ok(Dump::default());
+                        }
                         let out = index.window(since, super::now_ms());
                         if self.session() != session {
                             return Err(LOCKED.into());
@@ -375,7 +766,32 @@ impl Store {
             let rebuild = (cold && fresh.is_none())
                 || changes.len() > MAX_PATCH
                 || head.is_none() && !patch.is_empty();
-            if rebuild {
+            if rebuild && !cold {
+                // Compact the authenticated base from the warm projection. The
+                // head still carries the outstanding patch until publication.
+                let plain = {
+                    let state = self.history.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if self.session() != session {
+                        return Err(LOCKED.into());
+                    }
+                    if generation != state.generation {
+                        continue;
+                    }
+                    serde_json::to_vec(&state.index.as_ref().ok_or(LOCKED)?.rows).ok()
+                };
+                let id: [u8; 32] = rand::random();
+                base_id = Some(id);
+                base = plain.and_then(|bytes| {
+                    self.prepare_cache(
+                        BASE,
+                        &crate::crypto::seal_record(&key, &[CONTEXT, &id].concat(), &bytes),
+                    )
+                });
+                changes = patch.clone();
+                if changes.len() > MAX_PATCH {
+                    base = None;
+                }
+            } else if rebuild {
                 let mut index = Index::default();
                 for (k, row) in self.json_fields(
                     NS,
@@ -394,6 +810,10 @@ impl Store {
                     ],
                 )? {
                     index.insert(k, row);
+                }
+                #[cfg(test)]
+                {
+                    index.reads = index.rows.len();
                 }
                 patch.clear();
                 changes.clear();
@@ -427,6 +847,10 @@ impl Store {
                 }
                 state.dirty.clear();
                 let index = state.index.as_mut().expect("initialized history");
+                #[cfg(test)]
+                {
+                    index.reads += patch.len();
+                }
                 for k in patch {
                     index.remove(&k);
                 }
@@ -435,7 +859,11 @@ impl Store {
                 }
                 let stamp = self.stamp_history();
                 drop(_files);
-                let out = index.window(since, now);
+                let out = if warm {
+                    Dump::default()
+                } else {
+                    index.window(since, now)
+                };
                 let needs_save = rebuild
                     || !changes.is_empty()
                     || since > 0 && head.as_ref().map(|h| h.since) != Some(since);
@@ -514,6 +942,79 @@ impl Store {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn category_changes_and_legacy_assignments_follow_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Store::new(dir.path().into());
+        db.set_key(Some(crate::crypto::DataKey::random()));
+        let group = |settings: &Value| {
+            db.category_range(
+                db.session(),
+                &[1, DAY, 2 * DAY],
+                2 * DAY,
+                settings,
+                vec!["study".into(), "work".into()],
+                None,
+            )
+            .unwrap()
+        };
+        let mut settings = json!({"assignments/a":"study"});
+        let mut row =
+            json!({"id":"a","name":"  Е\u{308}лка  ","startedAt":DAY-500,"endedAt":DAY+2000});
+        db.set_json_quiet(NS, "records/r-a", &row).unwrap();
+        assert_eq!(group(&settings)["totals"], json!({"study":2500}));
+        settings[super::super::dashboard::activity_key("activity-categories", "Ёлка")] =
+            json!({"Ёлка":"work"});
+        let report = group(&settings);
+        assert_eq!(report["totals"], json!({"work":2500}));
+        assert_eq!(report["activities"][0]["sessions"], 1);
+        row["name"] = json!("Другое");
+        row["timer"] = json!(true);
+        row["startedAt"] = json!(DAY + 500);
+        db.set_json_quiet(NS, "records/r-a", &row).unwrap();
+        assert_eq!(group(&settings)["totals"], json!({"study":1500}));
+        assert_eq!(db.history.source_reads(), 2);
+        db.history.clear();
+        assert_eq!(group(&settings)["totals"], json!({"study":1500}));
+    }
+
+    #[test]
+    fn edits_move_days_and_timer_reads_no_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Store::new(dir.path().into());
+        db.set_key(Some(crate::crypto::DataKey::random()));
+        let session = db.session();
+        let query = |now| db.journal(session, &[1, DAY, 2 * DAY], now).unwrap();
+        for i in 1..=64 {
+            db.set_json_quiet(
+                NS,
+                &format!("records/r-{i}"),
+                &json!({"id":i.to_string(),"name":"A","startedAt":i,"endedAt":i+1}),
+            )
+            .unwrap();
+        }
+        assert_eq!(query(DAY * 2)["days"][0].as_array().unwrap().len(), 64);
+        let live = json!({"id":"1","name":"Новая категория","startedAt":DAY+1,"endedAt":null,"timer":true,"seriesId":"2"});
+        db.set_json_quiet(NS, "records/r-1", &live).unwrap();
+        let changed = query(DAY * 2);
+        assert_eq!(changed["days"][0].as_array().unwrap().len(), 63);
+        assert_eq!(changed["days"][1][0], live);
+        assert_eq!(db.history.source_reads(), 65);
+        for i in 0..60 {
+            assert_eq!(query(DAY * 2 + i * 1000)["current"], live);
+        }
+        assert_eq!(db.history.source_reads(), 65);
+        assert!(db.timer_records(DAY * 2).unwrap().json.len() <= 3);
+        db.remove_quiet(NS, "records/r-1").unwrap();
+        assert_eq!(query(DAY * 2)["days"][1], json!([]));
+        assert_eq!(db.history.source_reads(), 66);
+        db.set_json_quiet(NS, "records/r-1", &live).unwrap();
+        assert_eq!(changed, query(DAY * 2));
+        db.set_key(None);
+        db.set_key(Some(crate::crypto::DataKey::random()));
+        assert!(db.journal(session, &[1, DAY], DAY).is_err());
+    }
+
     #[test]
     fn history_updates_linked_intervals_and_discards_locked_session() {
         let dir = tempfile::tempdir().unwrap();

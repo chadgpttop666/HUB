@@ -125,6 +125,8 @@ hub.inbox.onItem(async (item, { type, label }) => {
 
 ### Календарь, напоминания, файлы и переходы
 
+Методы `hub.calendar.range`, `hub.chronos.journal` и `hub.chronos.suggest` доступны только соответствующим встроенным приложениям. Расширения управляют своими событиями через публичные методы ниже.
+
 ```js
 const event = await hub.calendar.upsert("seminar-1", {
   title: "Семинар", date: "2027-02-15", time: "15:00", endTime: "16:30",

@@ -152,7 +152,8 @@ fn history_parity() {
         let bounds = [since, since + day, since + 2 * day];
         let report = db.history_report(&bounds, false, now).unwrap();
         let home = db.history_report(&bounds, true, now).unwrap();
-        cases.push(json!({"full":full,"indexed":indexed,"since":since,"now":now,"report":report["facts"],"home":home["facts"]}));
+        let journal = db.journal(db.session(), &bounds, now).unwrap();
+        cases.push(json!({"full":full,"indexed":indexed,"since":since,"now":now,"report":report["facts"],"home":home["facts"],"journal":journal}));
         if i % 3 == 2 {
             db.remove_quiet("chronos", "records/r-edit").unwrap();
         } else {

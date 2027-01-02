@@ -121,6 +121,36 @@ async fn activity_suggestions(window: WebviewWindow, query: String) -> Result<Ve
 }
 
 #[tauri::command]
+async fn category_range(window: WebviewWindow, bounds: Vec<u64>, now: u64, settings: Value, allowed: Vec<String>, check: Option<String>) -> Result<Value, String> {
+    trusted_shell(&window)?;
+    let app = window.app_handle().clone();
+    let session = app.state::<Store>().session();
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Store>().category_range(session, &bounds, now, &settings, allowed, check)
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn calendar_range(window: WebviewWindow, query: store::CalendarRange) -> Result<Value, String> {
+    trusted_shell(&window)?;
+    let app = window.app_handle().clone();
+    let session = app.state::<Store>().session();
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Store>().calendar_range(session, query)
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn journal(window: WebviewWindow, bounds: Vec<u64>, now: u64) -> Result<Value, String> {
+    trusted_shell(&window)?;
+    let app = window.app_handle().clone();
+    let session = app.state::<Store>().session();
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Store>().journal(session, &bounds, now)
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn history_report(window: WebviewWindow, bounds: Vec<u64>, home: bool, now: u64, chart: Option<store::Chart>) -> Result<serde_json::Value, String> {
     trusted_shell(&window)?;
     let app = window.app_handle().clone();
@@ -947,6 +977,9 @@ pub fn run() {
             knowledge_note_metadata,
             dashboard,
             activity_suggestions,
+            category_range,
+            calendar_range,
+            journal,
             history_report,
             search_candidates,
             rank_search,

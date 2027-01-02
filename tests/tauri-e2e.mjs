@@ -394,6 +394,11 @@ try {
       if (!json || !(await core.activitySuggestions("отдельного")).includes("Занятие из отдельного окна")) return false;
       const home = await core.historyReport(bounds,true,now);
       const report = await core.historyReport(bounds,false,now);
+      const journal = await core.journal(bounds,now);
+      if (!journal.current || journal.current.id !== home.facts.current) return false;
+      const [range] = await core.calendarRange({bounds,now,hour:0,minute:0,layer:"fact",facts:true,
+        dates:["2026-12-28","2026-12-29"],today:"2026-12-29"});
+      if (!range.entries.some(r=>r.id===journal.current.id && !("taskId" in r))) return false;
       const [order,back] = await core.rankSearch("елка",[["a","Ёлка дома",["b","none"]],["b","Ёлка",[]]]);
       if (order.join()!=="1,0" || JSON.stringify(back)!=="[[1,0]]") return false;
       const hits = await core.searchCandidates("chronos",[["отдельного","окна"]],[]);

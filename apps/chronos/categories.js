@@ -49,7 +49,7 @@
       if (key.startsWith("categories/") && typeof name === "string" && name.trim()) categories.set(key.slice(11), name);
     }
     const categoryFor = M.activityCategories(records, categories, key => settings[key]);
-    const totals = new Map(), byName = new Map(), now = Date.now();
+    const totals = new Map(Object.entries(source.grouped?.totals || {})), byName = new Map(), now = Date.now();
     for (const row of records) {
       const ms = Math.min(row.endedAt ?? now, now, Number(after)) - Math.max(row.startedAt, Number(start));
       if (ms <= 0) continue;
@@ -59,7 +59,7 @@
       byName.set(name, entry);
       totals.set(category, (totals.get(category) || 0) + ms);
     }
-    activities = [...byName.values()].sort((a, b) => b.latest - a.latest || a.name.localeCompare(b.name, "ru"));
+    activities = (source.grouped?.activities || [...byName.values()]).sort((a, b) => b.latest - a.latest || a.name.localeCompare(b.name, "ru"));
     $("category-totals").innerHTML = '<table><caption>' + plainDate.format(start) + ' — ' + plainDate.format(new Date(+after - 1)) +
       '</caption><thead><tr><th>Категория</th><th>Цвет</th><th>Приоритет</th><th>Хронос</th><th>Дневник</th></tr></thead><tbody>' +
       [...categories].map(([id, name]) => {

@@ -2755,7 +2755,8 @@ await test("Android: виджет открывает быстрые заняти
     await phone.addInitScript(manifest => {
       if (window !== window.top) return;
       const startedAt = Date.now() - 120000;
-      window.__widgetTest = { pending: true, startedAt, updates: [] };
+      window.__widgetTest = { pending: true, startedAt, updates: [], reads: 0 };
+      let row = { id:"test", name:"Личное занятие", startedAt, endedAt:null };
       window.__TAURI__ = {
         event: { listen: async () => {} },
         core: {
@@ -2763,8 +2764,13 @@ await test("Android: виджет открывает быстрые заняти
           async invoke(command, args) {
             if (command === "hub_status") return { setupDone: true, unlocked: true, platform: "phone" };
             if (command === "apps_list") return [{ id: "chronos", source: "builtin", manifest }];
-            if (command === "data_dump") return { blobs: {}, json: args.ns === "chronos"
-              ? { "records/r-test": { id: "test", name: "Личное занятие", startedAt, endedAt: null } } : {} };
+            if (command === "data_dump") return { blobs:{}, json:{}, deferred:args.ns === "chronos" ? ["records/r-test"] : [] };
+            if (command === "data_set" && args.key === "records/r-test") row = args.value;
+            if (command === "journal") {
+              window.__widgetTest.reads++;
+              return {days:args.bounds.slice(1).map(()=>[row]),current:row.endedAt ? null : row,
+                latest:row.endedAt ? row : null,timers:[row],recent:[],series:{}};
+            }
             if (command === "chronos_widget_take_open") {
               const { pending } = window.__widgetTest;
               window.__widgetTest.pending = false;
@@ -2775,12 +2781,15 @@ await test("Android: виджет открывает быстрые заняти
         },
       };
     }, manifest);
+    await phone.clock.install();
     await phone.goto(URL0);
     const dialog = phone.frameLocator('iframe[data-app="chronos"]').locator("#quick-dialog[open]");
     await dialog.waitFor();
     await phone.waitForFunction(() => window.__widgetTest.updates.length > 0);
     const test = await phone.evaluate(() => window.__widgetTest);
     eq(test.updates[0], { startedAt: test.startedAt, precedingMs: 0 }, "виджету отправлено только время таймера");
+    await phone.clock.fastForward(60000);
+    eq(await phone.evaluate(()=>window.__widgetTest.reads),test.reads,"за минуту таймер не перезагрузил журнал");
     await dialog.getByRole("button", { name: "Пауза" }).click();
     await phone.waitForFunction(() => window.__widgetTest.updates.at(-1) === null);
   } finally { await phone.close(); }
