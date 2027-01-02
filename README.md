@@ -7,11 +7,11 @@
 <h1 align="center">Хаб</h1>
 <p align="center"><strong>Личный органайзер для Windows и Android</strong><br>Планируйте неделю, ведите заметки и сравнивайте планы с фактическим временем.<br>Хаб работает офлайн без регистрации. Для синхронизации можно подключить свой Google Drive.</p>
 <p align="center">
-  <a href="https://github.com/chadgpttop666/HUB/releases/download/v2.1.0/Hub-2.1.0-windows-x64-setup.exe"><img alt="Скачать для Windows x64" src="docs/branding/windows.svg"></a>
-  <a href="https://github.com/chadgpttop666/HUB/releases/download/v2.1.0/Hub-2.1.0-android-arm64.apk"><img alt="Скачать для Android ARM64" src="docs/branding/android.svg"></a>
+  <a href="https://github.com/chadgpttop666/HUB/releases/download/v2.2.0/Hub-2.2.0-windows-x64-setup.exe"><img alt="Скачать для Windows x64" src="docs/branding/windows.svg"></a>
+  <a href="https://github.com/chadgpttop666/HUB/releases/download/v2.2.0/Hub-2.2.0-android-arm64.apk"><img alt="Скачать для Android ARM64" src="docs/branding/android.svg"></a>
 </p>
 <p align="center">
-  <a href="https://github.com/chadgpttop666/HUB/releases/tag/v2.1.0">Файлы выпуска 2.1.0</a> ·
+  <a href="https://github.com/chadgpttop666/HUB/releases/tag/v2.2.0">Файлы выпуска 2.2.0</a> ·
   <a href="GUIDE.md">Руководство</a> ·
   <a href="docs/rust-migration.md">План перехода на Rust</a> ·
   <a href="CHANGELOG.md">История изменений</a> ·
@@ -103,8 +103,8 @@
 
 | Платформа | Установщик | Как установить |
 | --- | --- | --- |
-| Windows x64 | [Скачать EXE](https://github.com/chadgpttop666/HUB/releases/download/v2.1.0/Hub-2.1.0-windows-x64-setup.exe) | Запустите установщик для текущего пользователя. Для напоминаний оставляйте Хаб в трее. |
-| Android ARM64 | [Скачать APK](https://github.com/chadgpttop666/HUB/releases/download/v2.1.0/Hub-2.1.0-android-arm64.apk) | Откройте APK на телефоне. Если Android запросит разрешение на установку из этого источника, проверьте источник и подтвердите установку. |
+| Windows x64 | [Скачать EXE](https://github.com/chadgpttop666/HUB/releases/download/v2.2.0/Hub-2.2.0-windows-x64-setup.exe) | Запустите установщик для текущего пользователя. Для напоминаний оставляйте Хаб в трее. |
+| Android ARM64 | [Скачать APK](https://github.com/chadgpttop666/HUB/releases/download/v2.2.0/Hub-2.2.0-android-arm64.apk) | Откройте APK на телефоне. Если Android запросит разрешение на установку из этого источника, проверьте источник и подтвердите установку. |
 
 1. На первом устройстве создайте профиль. Начать можно без пароля. Если включаете пароль, сохраните **ключ восстановления** отдельно от устройства.
 2. Запишите первую задачу в Корзину и разберите её. Выберите тему в настройках и оставьте на главной нужные карточки.
