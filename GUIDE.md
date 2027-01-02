@@ -2,7 +2,7 @@
 
 [Экраны 1.3.0 на ПК и телефоне](docs/1.3.0.md) · [Интерфейс и доступность в 1.2.1](docs/1.2.1.md) · [Изменения 1.2.0 и проверка после обновления](docs/1.2.0.md).
 
-[На главную](README.md) · [Скачать](https://github.com/chadgpttop666/HUB/releases/tag/v2.0.0) · [Галерея](docs/screenshots/v1) · [Новые экраны](docs/screenshots/workspace)
+[На главную](README.md) · [Скачать](https://github.com/chadgpttop666/HUB/releases/tag/v2.1.0) · [Галерея](docs/screenshots/v1) · [Новые экраны](docs/screenshots/workspace)
 
 ## Журнал и начало суток в 2.1.0
 
