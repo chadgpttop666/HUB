@@ -160,8 +160,10 @@
       if (reports.size >= 24) reports.delete(reports.keys().next().value);
       reports.set(id, hub.stats.report(span.first, span.after, { topics }).catch(error => { reports.delete(id); throw error; }));
     }
-    if (!activities) activities = hub.stats.activity().catch(error => { activities = null; throw error; });
-    const [report, records, categoryKeys] = await Promise.all([reports.get(id), activities, hub.data.keys("categories/")]);
+    const [report, categoryKeys] = await Promise.all([reports.get(id), hub.data.keys("categories/")]);
+    if (!report.chart?.records && !activities) activities = hub.stats.activity().catch(error => { activities = null; throw error; });
+    const records=report.chart?.records ?? await activities;
+    const nativeCategories=new Map(records.map(row=>[row.name,row.category]));
     M.registerMetrics(report.metrics);
     const categories = new Map([["blocks", "Учебные блоки"], ...report.blocks.map(({ id, name }) => [id, name])]);
     for (const path of categoryKeys) {
@@ -179,7 +181,7 @@
       return [[name, /^#[\da-f]{6}$/i.test(color || "") ? color : themed || paint.color]];
     }));
     const priorityCategories = new Set([...categories.keys()].filter(id => hub.data.peek(`category-display/${id}`)?.priority === true));
-    return { report, records, categories, categoryColors, priorityCategories, categoryFor: name => categoryFor(activityName(name)) };
+    return { report, records, categories, categoryColors, priorityCategories, categoryFor: name => nativeCategories.get(name) ?? categoryFor(activityName(name)) };
   }
 
   async function runCard(card, config = panel(), now = new Date()) {

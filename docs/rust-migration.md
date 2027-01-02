@@ -26,8 +26,11 @@
 | День и неделя, `visibleOn` | `calendar_range`, события и фактические отрезки 1 или 7 дней | `store::calendar::tests` | 2.1.0, координаты и подписи в интерфейсе |
 | Импорт, синхронизация, удаление | `apply_batch`, `set_json_quiet`, `remove_quiet`, чтение до 256 ключей за раз | `journal_after_257_changes_matches_cold_rebuild`, `synced_chronos_move_delete_and_restore_refresh_both_days` | 2.1.0 |
 | Экспорт Хроноса | `hub.data.get` порциями до 64, весь JSON по запросу | `tests/run.mjs` | Выгрузка хранится в памяти |
-| Статистика, `statisticsReport`, `statisticsDiary` | `history_report`, до 366 дней, часть журналов пока целиком | `tests/history-parity.mjs` | 2.2.0 |
-| Поиск, `searchCandidates`, граф | Кандидаты по источникам, часть фильтров в JS | `tests/features.mjs` | 2.2.0 |
+| Статистика, `statisticsReport`, `statisticsDiary` | `history_report`, до 366 дней, до 31 дня для дневника. При запросе деталей отрезки периода и запас по суткам на UTC | `report_diary_export_parity` | 2.2.0, Rust. Неоднозначные равные старты обрабатывает JS |
+| Цели, входящие, книги, задачи и повторение | `report_series`, сводки по датам и счётчики вопросов | `store::statistics` | 2.2.0, Rust. Выбор версий шаблонов, сбор источников, соответствие вопросов темам и произвольные формулы панелей остаются в JS |
+| Проекты, книги, Челленджи | `dashboard`, проекции задач и шагов, 16 читаемых книг, 4 попытки на группу | `task_cards_keep_other_sources_warm`, `midnight_and_limit` | 2.2.0. Выбор даты плана и форматирование в JS |
+| Ctrl+K | `search_candidates`, `rank_search`, индексы доступных совпадений, по 8 строк на странице | `combined_search_ten_thousand`, `tests/features.mjs` | 2.2.0, Rust. Локальная дата, клавиатура и промежуточный показ в JS |
+| Граф | `graphData` → `relations`, видимые узлы, пары индексов | `tests/graph-220.mjs` | Rust/WASM. Markdown и раскладка в редакторе |
 
 В браузерном режиме без Tauri остаются эталонные расчёты. Смена сеанса сбрасывает индексы. Окно отклоняет ответы предыдущего запроса. Для чтения интервала используются границы [начало, конец), полученные в местном часовом поясе. Индекс по UTC выбирает кандидатов, фактическое пересечение проверяется в миллисекундах.
 

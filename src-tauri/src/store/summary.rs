@@ -3,7 +3,18 @@ use super::{Store, Value, LOCKED};
 use serde_json::{json, Map};
 use std::{collections::BTreeMap, sync::Arc};
 
+struct Detail {
+    name: String,
+    id: String,
+    book: Option<String>,
+    start: u64,
+    from: u64,
+    end: Option<u64>,
+}
+
 pub(super) struct Summary {
+    details: Vec<Detail>,
+    tracked_books: std::collections::BTreeSet<String>,
     at: u64,
     expires: u64,
     current: Option<String>,
@@ -62,6 +73,7 @@ struct Span<'a> {
     id: &'a str,
     name: &'a str,
     series: Option<&'a str>,
+    book: Option<&'a str>,
     start: u64,
     end: Option<u64>,
     opened: u64,
@@ -135,6 +147,7 @@ fn summarize(rows: &Map<String, Value>, now: u64) -> Option<Summary> {
         spans.push(Span {
             id: r["id"].as_str()?,
             name: r["name"].as_str()?,
+            book: r["bookId"].as_str(),
             series: r["seriesId"].as_str(),
             start,
             end,
@@ -180,10 +193,23 @@ fn summarize(rows: &Map<String, Value>, now: u64) -> Option<Summary> {
     let mut intervals = Vec::new();
     let mut covered_parts = Vec::new();
     let mut running = None;
+    let mut details = Vec::with_capacity(spans.len());
+    let mut tracked_books = std::collections::BTreeSet::new();
     let mut covered = 0;
     for r in &spans {
         let end = r.end.unwrap_or(now);
         let start = r.start.max(covered);
+        if let (Some(book), Some(_)) = (r.book, r.end) {
+            tracked_books.insert(book.to_owned());
+        }
+        details.push(Detail {
+            name: r.name.into(),
+            id: r.id.into(),
+            book: r.book.map(str::to_owned),
+            start: r.start,
+            from: start.min(end),
+            end: r.end,
+        });
         if start > r.start && end > r.start {
             covered_parts.push((r.start, start.min(end), r.name.to_owned()));
         }
@@ -200,6 +226,8 @@ fn summarize(rows: &Map<String, Value>, now: u64) -> Option<Summary> {
         }
     }
     Some(Summary {
+        details,
+        tracked_books,
         at: now,
         expires,
         current: current.map(|r| r.id.to_owned()),
@@ -291,6 +319,12 @@ pub(crate) struct Chart {
     assignments: BTreeMap<String, String>,
     allowed: Vec<String>,
     previous: Option<[u64; 2]>,
+    #[serde(default)]
+    legacy: Value,
+    #[serde(default)]
+    diary: Value,
+    #[serde(default)]
+    details: bool,
 }
 
 impl Store {
@@ -304,19 +338,55 @@ impl Store {
         let generation = self.history.snapshot().0;
         let mut result = self.history_report(bounds, false, now)?;
         let facts = &mut result["facts"];
-        // The shell's NFC normalization is significant for decomposed names.
-        // Fall back to the original lookup when normalization might differ.
-        if facts.is_object()
-            && !facts["oldest"]
-                .as_object()
-                .into_iter()
-                .flatten()
-                .any(|(s, _)| {
-                    s.chars()
-                        .any(|c| !c.is_ascii() && !('А'..='я').contains(&c) && c != 'Ё' && c != 'ё')
-                })
-        {
-            group_days(facts, &chart.assignments, &chart.allowed);
+        if facts.is_object() {
+            let mut assignments = self.legacy_categories(
+                session,
+                &chart.legacy,
+                &chart.allowed.iter().cloned().collect(),
+            )?;
+            assignments.extend(chart.assignments);
+            if chart.details {
+                let Some(cache) = self
+                    .history
+                    .snapshot()
+                    .1
+                    .filter(|s| s.at <= now && now < s.expires)
+                else {
+                    return Ok(json!({"facts":null}));
+                };
+                let mut records = Vec::new();
+
+                // Include UTC cards at the edges of the local reporting interval.
+                let begin = bounds[0].saturating_sub(86400000);
+                let finish = bounds[bounds.len() - 1] + 86400000;
+                let stop = cache.details.partition_point(|r| r.start < finish);
+                for r in &cache.details[..stop] {
+                    if r.end.unwrap_or(now) <= begin {
+                        continue;
+                    }
+                    let name = super::dashboard::label(&r.name);
+                    let category = assignments.get(&name).map_or_else(
+                        || default_category(&name),
+                        |id| {
+                            if chart.allowed.contains(id) {
+                                id.as_str()
+                            } else {
+                                "unassigned"
+                            }
+                        },
+                    );
+                    records.push(
+                        json!({"id":r.id,"name":r.name,"startedAt":r.start,"endedAt":r.end,
+                      "from":r.from,"category":category,"bookId":r.book}),
+                    );
+                }
+                facts["records"] = Value::Array(records);
+                facts["trackedBooks"] = json!(cache.tracked_books);
+            }
+            group_days(facts, &assignments, &chart.allowed);
+            if chart.diary.is_object() {
+                facts["diary"] = diary_rows(&chart.diary, &facts["days"], bounds, now);
+            }
             if let Some(previous) = chart.previous {
                 if previous[0] < previous[1] && previous[1] <= bounds[0] {
                     let prior = self.history_report(&previous, false, now)?;
@@ -359,4 +429,94 @@ fn categories_match_diary_and_chart_totals() {
     );
     assert_eq!(facts["oldest"]["work"], 11);
     assert_eq!(facts["totals"], json!([40, 4]));
+}
+
+// Keep missing entries distinct from an explicit zero and an unchecked box.
+fn diary_rows(input: &Value, days: &Value, bounds: &[u64], now: u64) -> Value {
+    let entries: BTreeMap<_, _> = input["diary"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|e| ((e["date"].as_str(), e["id"].as_str()), e))
+        .collect();
+    let mut rows = Vec::new();
+    for (i, date) in input["dates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(bounds.len() - 1)
+        .enumerate()
+    {
+        if bounds[i] > now {
+            break;
+        }
+        let mut study = 0.;
+        let mut cells = Vec::new();
+        for col in input["diaryColumns"].as_array().into_iter().flatten() {
+            let id = col["id"].as_str().unwrap_or_default();
+            let entry = entries.get(&(date.as_str(), Some(id)));
+            let tracked = days[i][id].as_u64().unwrap_or(0);
+            let block = col["type"] == "blocks";
+            let cell = if block && tracked > 0 {
+                study += tracked as f64;
+                json!({"ms":tracked,"source":"Хронос"})
+            } else if let Some(e) = entry {
+                if block || col["type"] == "minutes" {
+                    let ms = e["minutes"].as_f64().unwrap_or_default() * 60000.;
+                    if block {
+                        study += ms;
+                    }
+                    json!({"ms":ms,"source":if block {"Дневник"} else {""}})
+                } else if col["type"] == "check" {
+                    json!({"text":if e["value"]==true {"Да"}else{"Нет"},"active":e["value"]})
+                } else {
+                    let active = e["value"] != col["rest"];
+                    json!({"text":if active {e["value"].as_str().unwrap_or_default()}else{"Отдых"},"active":active})
+                }
+            } else {
+                json!({"text":"—","ms":0})
+            };
+            cells.push(cell);
+        }
+        rows.push(json!({"date":date,"start":bounds[i],"study":study,"cells":cells}));
+    }
+    json!(rows)
+}
+
+#[test]
+fn report_diary_export_parity() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Store::new(dir.path().into());
+    db.set_key(Some(crate::crypto::DataKey::random()));
+    for (id, name, start, end) in [
+        ("a", "  Е\u{308}лка  ", 1, Some(12)),
+        ("b", "Дело", 7, Some(16)),
+        ("c", "Ёлка", 16, None),
+    ] {
+        db.set_json_quiet(
+            "chronos",
+            &format!("records/r-{id}"),
+            &json!({"id":id,"startedAt":start,"endedAt":end,"name":name,"taskId":"private"}),
+        )
+        .unwrap();
+    }
+    let chart=serde_json::from_value(json!({"assignments":{},"allowed":["blocks"],"legacy":{"assignments/a":"blocks"},"details":true,
+        "diary":{"dates":["a","b"],"diaryColumns":[{"id":"blocks","type":"blocks"},{"id":"manual","type":"minutes"}],
+        "diary":[{"date":"a","id":"manual","minutes":0}]}})).unwrap();
+    let result = db.chart_report(&[2, 10, 24], 20, chart).unwrap();
+    let f = &result["facts"];
+    assert_eq!(f["totals"], json!([8, 10]));
+    assert_eq!(f["days"][1]["blocks"], 6);
+    assert_eq!(f["diary"][1]["study"], 6.);
+    assert_eq!(f["diary"][0]["cells"][1]["ms"], 0.);
+    assert!(f["diary"][0]["cells"][1]["text"].is_null());
+    assert_eq!(f["diary"][1]["cells"][1]["text"], "—");
+    let ms: u64 = f["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["endedAt"].as_u64().unwrap_or(20) - r["from"].as_u64().unwrap().max(2))
+        .sum();
+    assert_eq!(ms, 18);
+    assert!(!result.to_string().contains("private"));
 }

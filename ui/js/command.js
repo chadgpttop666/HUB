@@ -269,7 +269,7 @@ export function openCommand(ctx) {
           }, 45);
         }
       };
-      const data = await collect(ctx.enabled, current, ctx.items(), queries, source, progress, query);
+      const data = await collect(ctx.enabled, current, ctx.items(), queries, source, progress, query, switchLayout(query.trim()));
       if (current()) {
         if (filtered(data) && query !== input.value) dirty = true;
         else { all = data; loadedScope = source; render(undefined, true); }
@@ -305,6 +305,7 @@ export function openCommand(ctx) {
     failure.hidden = true;
     clearTimeout(timer);
     timer = null;
+    if (pending) dirty = true;
     if (filtered(all)) all = null;
     if (!all && candidateQueries(input.value,switchLayout(input.value.trim()))) {
       timer = setTimeout(() => { timer = null; if (dlg.open) void load(); }, 110);

@@ -17,10 +17,13 @@ mod batch;
 mod calendar;
 pub(crate) use calendar::CalendarRange;
 mod dashboard;
+mod challenges;
 mod history;
 mod search;
-pub(crate) use search::{SearchNodes, Ranking};
+pub(crate) use search::{Ranking, SearchFilter, SearchNodes};
 mod summary;
+mod statistics;
+pub(crate) use statistics::report_series;
 pub(crate) use summary::Chart;
 
 use crate::crypto::{self, DataKey};

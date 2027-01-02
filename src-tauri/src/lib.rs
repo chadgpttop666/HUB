@@ -77,12 +77,26 @@ async fn data_dump_keys(app: AppHandle, ns: String, keys: Vec<String>) -> Result
 }
 
 #[tauri::command]
-async fn rank_search(window: WebviewWindow, query: String, nodes: store::SearchNodes) -> Result<store::Ranking, String> {
+async fn report_series(window: WebviewWindow, input: Value) -> Result<Value, String> {
     trusted_shell(&window)?;
     let app = window.app_handle().clone();
     let session = app.state::<Store>().session();
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<Store>().rank_search(session, query, nodes)
+        let store = app.state::<Store>();
+        if !store.is_open() || store.session() != session { return Err("Сеанс завершён".into()); }
+        let result = store::report_series(input)?;
+        if !store.is_open() || store.session() != session { return Err("Сеанс завершён".into()); }
+        Ok(result)
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn rank_search(window: WebviewWindow, query: String, nodes: store::SearchNodes, filter: Option<store::SearchFilter>) -> Result<store::Ranking, String> {
+    trusted_shell(&window)?;
+    let app = window.app_handle().clone();
+    let session = app.state::<Store>().session();
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Store>().rank_search(session, query, nodes, filter)
     }).await.map_err(|error| error.to_string())?
 }
 
@@ -172,7 +186,7 @@ async fn knowledge_note_metadata(window: WebviewWindow) -> Result<serde_json::Ma
     trusted_shell(&window)?;
     let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<Store>().json_fields("knowledge", "notes", &["id", "vaultId", "folderId", "title", "updatedAt", "deleted", "trashedAt"])
+        app.state::<Store>().json_fields("knowledge", "notes", &["id", "vaultId", "folderId", "title", "updatedAt", "deleted", "trashedAt","createdAt","sourceCaptureId","sourceCapturedAt","private","hidden","archived","conflict","deletedAt","purged","purging"])
     }).await.map_err(|error| error.to_string())?
 }
 
@@ -983,6 +997,7 @@ pub fn run() {
             history_report,
             search_candidates,
             rank_search,
+            report_series,
             data_get,
             data_stat,
             data_preview,

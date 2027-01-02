@@ -6,6 +6,7 @@ fn main() {
         "knowledge_note_metadata",
         "search_candidates",
         "rank_search",
+        "report_series",
         "dashboard",
         "activity_suggestions",
         "journal",

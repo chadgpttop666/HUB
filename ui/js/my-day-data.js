@@ -62,7 +62,7 @@ export function dayModel(json = {}, plan = null, activity = [], statistics = {})
   const categoryFor = activityCategories(activity, categories, key => statistics[key]);
   const study = new Map();
   for (const row of activity) {
-    const category = categoryFor(activityName(row.name));
+    const category = row.category ?? categoryFor(activityName(row.name));
     if (!study.has(category)) study.set(category, []);
     study.get(category).push(row);
   }
@@ -103,7 +103,7 @@ export function dayModel(json = {}, plan = null, activity = [], statistics = {})
     }
     return [...found.values()].filter(goal => includeArchived || !goal.archived).sort(orderBy);
   }
-  function goals(date) {
+  function dayGoals(date) {
     const byId = new Map();
     const weekday = new Date(date + "T12:00").getDay();
     for (const goal of regular(date)) {
@@ -113,7 +113,29 @@ export function dayModel(json = {}, plan = null, activity = [], statistics = {})
     for (const [id, mark] of marked) {
       if (typeof mark.title === "string") byId.set(id, { ...byId.get(id), ...mark, id });
     }
-    for (const goal of byId.values()) {
+    return [...byId.values()].sort(orderBy);
+  }
+  const projections=new Map();
+  async function project(dates,details=false,now=Date.now()) {
+    if (!core.reportSeries) return;
+    const days=dates.map(date=>({
+      date,start:dateStart(date),end:Math.min(now,dateStart(shiftDay(date,1))),
+      closed:Boolean(reviews.get(date)?.done?.at),timed:plan?.timed?.[date],
+      goals:dayGoals(date).map(goal=>{
+        const saved=marks.get(date)?.get(goal.id);
+        return {goal,raw:plan?.days?.[date]?.[goal.originalId],manual:!!saved && !saved.autoStatus,
+          legacy:legacyById.has(goal.id)?legacyStatus(plan,legacyById.get(goal.id),date):undefined};
+      })
+    }));
+    const rows=activity.map(r=>[r.startedAt,Math.min(r.endedAt??now,now),r.category??categoryFor(activityName(r.name))]);
+    const result=await core.reportSeries({kind:"goals",days,details,activity:rows});
+    result.forEach(({summary,goals},i)=>projections.set(dates[i],{summary,goals:details?goals:null}));
+  }
+  function goals(date) {
+    if (projections.get(date)?.goals) return projections.get(date).goals;
+    const marked = marks.get(date) || new Map();
+    const list=dayGoals(date);
+    for (const goal of list) {
       const saved = marked.get(goal.id);
       Object.assign(goal, facts(goal, date));
       if (saved && !saved.autoStatus) { goal.choice = saved.choice ?? goal.choice; continue; }
@@ -121,9 +143,10 @@ export function dayModel(json = {}, plan = null, activity = [], statistics = {})
       if (goal.target && Number.isFinite(goal.value)) goal.status = goal.value >= goal.target ? "yes" : "unset";
       else if (goal.type === "blocks" && goal.value > 0) goal.status = "yes";
     }
-    return [...byId.values()].sort(orderBy);
+    return list;
   }
   function summary(date) {
+    if (projections.has(date)) return projections.get(date).summary;
     const list = goals(date), count = status => list.filter(goal => goal.status === status).length;
     const done = count("yes"), missed = count("no"), skipped = count("skip"), pending = count("unset");
     return { date, done, missed, skipped, pending, total: list.length - skipped, closed: Boolean(reviews.get(date)?.done?.at) };
@@ -131,10 +154,10 @@ export function dayModel(json = {}, plan = null, activity = [], statistics = {})
   function setReflection(date, reflection) {
     reviews.set(date, { ...reviews.get(date), reflection });
   }
-  return { regular, goals, summary, review: date => reviews.get(date) || {}, setReflection, settings: json["day/options"] || {} };
+  return { regular, goals, summary, project, review: date => reviews.get(date) || {}, setReflection, settings: json["day/options"] || {} };
 }
 
-export async function readDayModel(legacyAvailable = true, migrate = false, readActivity = () => [], statisticsAvailable = false) {
+export async function readDayModel(legacyAvailable = true, migrate = false, readActivity = () => [], statisticsAvailable = false, selected=dayDate()) {
   const settings = Promise.resolve(statisticsAvailable ? core.dump("statistics") : { json: {} });
   const [{ json, basis = {} }, legacy, activity, { json: statistics }] = await Promise.all([
     core.dump("hub", "day"),
@@ -153,7 +176,9 @@ export async function readDayModel(legacyAvailable = true, migrate = false, read
     basis[key] = await core.set("hub", key, value, basis[key] || {}) || {};
     json[key] = value;
   }
-  return { ...dayModel(json, plan, activity, statistics), basis };
+  const updated=dayModel(json,plan,activity,statistics);
+  await updated.project([...new Set([today,selected])],true);
+  return {...updated,basis};
 }
 
 export function timeOnDay(records, date, now = Date.now()) {

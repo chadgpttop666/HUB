@@ -2537,6 +2537,7 @@ await test("Статистика: дела, Корзина, автоматиче
     const download = await downloaded;
     const exportData = JSON.parse(await readFile(await download.path(), "utf8"));
     eq(exportData.rows.length, 3);
+    eq(exportData.rows.reduce((sum,row)=>sum+row.milliseconds,0),120*60000);
     eq(exportData.rows.map(row => [row.source, row.category, row.minutes]),
       [["Хронос", "Учебные блоки", 20], ["Хронос", "Учебные блоки", 75], ["Хронос", "Учебные блоки", 25]]);
     assert(exportData.rows.every(row => !Object.hasOwn(row, "title") && !Object.hasOwn(row, "note")));

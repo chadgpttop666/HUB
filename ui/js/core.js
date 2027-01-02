@@ -10,7 +10,8 @@ export const inTauri = !!(T && T.core);
 const tauriCore = {
   async apps() { return T.core.invoke("apps_list"); },
   async dump(ns, prefix, search = false) { return T.core.invoke("data_dump", { ns, prefix, search }); },
-  async rankSearch(query,nodes) { return T.core.invoke("rank_search", {query,nodes}); },
+  reportSeries: input => T.core.invoke("report_series", {input}),
+  async rankSearch(query,nodes,filter=null) { return T.core.invoke("rank_search", {query,nodes,filter}); },
   async searchCandidates(ns, queries, linked) { return T.core.invoke("search_candidates", {ns, queries, linked}); },
   categoryRange: (bounds, settings, allowed, check = null) => T.core.invoke("category_range", {bounds, settings, allowed, check, now: Date.now()}),
   calendarRange: query => T.core.invoke("calendar_range", {query}),
@@ -267,7 +268,7 @@ const devCore = {
   async knowledgeNoteMetadata() {
     const { json } = await this.dump("knowledge", "notes");
     return Object.fromEntries(Object.entries(json).map(([key, note]) => [key, {
-      id: note?.id, vaultId: note?.vaultId, folderId: note?.folderId, title:note?.title, updatedAt:note?.updatedAt, deleted:note?.deleted, trashedAt:note?.trashedAt,
+      createdAt:note?.createdAt,sourceCapturedAt:note?.sourceCapturedAt,sourceCaptureId:note?.sourceCaptureId,private:note?.private,hidden:note?.hidden,archived:note?.archived,conflict:note?.conflict,deletedAt:note?.deletedAt,purged:note?.purged,purging:note?.purging, id: note?.id, vaultId: note?.vaultId, folderId: note?.folderId, title:note?.title, updatedAt:note?.updatedAt, deleted:note?.deleted, trashedAt:note?.trashedAt,
     }]));
   },
   async get(ns, key) {

@@ -501,6 +501,43 @@ impl Store {
         Err("Журнал изменился".into())
     }
 
+    pub(super) fn legacy_categories(
+        &self,
+        session: u64,
+        settings: &Value,
+        allowed: &BTreeSet<String>,
+    ) -> Result<BTreeMap<String, String>, String> {
+        if settings
+            .as_object()
+            .is_none_or(|m| !m.keys().any(|k| k.starts_with("assignments/")))
+        {
+            return Ok(BTreeMap::new());
+        }
+        self.indexed(session, |idx| {
+            let mut legacy = BTreeMap::new();
+            for (key, value) in settings.as_object().into_iter().flatten() {
+                let Some(id) = key.strip_prefix("assignments/") else {
+                    continue;
+                };
+                let Some(category) = value.as_str().filter(|s| allowed.contains(*s)) else {
+                    continue;
+                };
+                let Some(row) = idx.rows.get(&format!("records/r-{id}")) else {
+                    continue;
+                };
+                let name = super::dashboard::label(row["name"].as_str().unwrap());
+                let candidate = (row["startedAt"].as_u64().unwrap(), id, category);
+                if legacy.get(&name).is_none_or(|old| *old < candidate) {
+                    legacy.insert(name, candidate);
+                }
+            }
+            legacy
+                .into_iter()
+                .map(|(name, (_, _, id))| (name, id.to_owned()))
+                .collect()
+        })
+    }
+
     pub(crate) fn category_range(
         &self,
         session: u64,
@@ -528,26 +565,7 @@ impl Store {
         }
         let allowed: BTreeSet<_> = allowed.into_iter().collect();
         let data = self.journal(session, bounds, now)?;
-        let legacy = self.indexed(session, |idx| {
-            let mut legacy = BTreeMap::new();
-            for (key, value) in settings.as_object().into_iter().flatten() {
-                let Some(id) = key.strip_prefix("assignments/") else {
-                    continue;
-                };
-                let Some(category) = value.as_str().filter(|s| allowed.contains(*s)) else {
-                    continue;
-                };
-                let Some(row) = idx.rows.get(&format!("records/r-{id}")) else {
-                    continue;
-                };
-                let name = label(row["name"].as_str().unwrap());
-                let candidate = (row["startedAt"].as_u64().unwrap(), id, category);
-                if legacy.get(&name).is_none_or(|old| *old < candidate) {
-                    legacy.insert(name, candidate);
-                }
-            }
-            legacy
-        })?;
+        let legacy = self.legacy_categories(session, settings, &allowed)?;
         let mut totals = BTreeMap::<String, u64>::new();
         let mut groups = BTreeMap::new();
         let mut seen = BTreeSet::new();
@@ -574,7 +592,7 @@ impl Store {
             let saved = &settings[activity_key("activity-categories", &name)];
             let category = if let Some(v) = saved.get(&name) {
                 v.as_str().unwrap_or_default()
-            } else if let Some((_, _, id)) = legacy.get(&name) {
+            } else if let Some(id) = legacy.get(&name) {
                 id
             } else {
                 super::summary::default_category(&name)

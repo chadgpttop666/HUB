@@ -35,7 +35,7 @@ export function createMyDay(ctx) {
 
   async function load() {
     const own = ++reading;
-    const updated = await readDayModel(ctx.builtIn("repetition"), true, settings => ctx.activity(settings, dialog?.open && date !== dayDate()), ctx.builtIn("statistics"));
+    const updated = await readDayModel(ctx.builtIn("repetition"), true, settings => ctx.activity(settings, dialog?.open && date !== dayDate()), ctx.builtIn("statistics"),date);
     if (own !== reading) return;
     model = updated;
     ctx.changed();

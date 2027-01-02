@@ -81,11 +81,11 @@ function nextOccasion(rows, date) {
   return next ? " · "+next.day.toLocaleDateString("ru",{day:"numeric",month:"short"})+" — "+next.title : "";
 }
 
-export function header(id, json) {
+export function header(id, json, snapshot) {
   const rows = prefix => Object.entries(json).filter(([k,v])=>v && k.startsWith(prefix+"/")).map(([,v])=>v);
   if (id === "books") {
-    const books = rows("books"), read = books.filter(b=>b.status==="read").length;
-    return {main:plural(books.length,["книга","книги","книг"]),note:read ? "прочитано: "+read : "",
+    const books = rows("books"), read = snapshot?.books?.read ?? books.filter(b=>b.status==="read").length;
+    return {main:plural(snapshot?.books?.count ?? books.length,["книга","книги","книг"]),note:read ? "прочитано: "+read : "",
       action:{label:"Библиотека",open:"book"}};
   }
   if (id === "challenges") {

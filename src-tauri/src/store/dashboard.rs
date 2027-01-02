@@ -286,6 +286,13 @@ impl Store {
                                 "vaultId",
                                 "deleted",
                                 "trashedAt",
+                                "hidden",
+                                "private",
+                                "archived",
+                                "deletedAt",
+                                "purging",
+                                "purged",
+                                "conflict",
                             ],
                         )?,
                         ..Default::default()
@@ -312,6 +319,13 @@ impl Store {
         };
         let result = if ns == "knowledge" {
             knowledge(&data)
+        } else if ns == "challenges" {
+            super::challenges::cards(&data, jiff::Timestamp::now().as_millisecond())
+                .unwrap_or_else(|| select(ns, &data, dates, &calendar))
+        } else if ns == "books" {
+            books(&data)
+        } else if ns == "nine-lists" {
+            task_cards(&data)
         } else if ns == "repetition" {
             repetition(&data, dates).unwrap_or_else(|| select(ns, &data, dates, &calendar))
         } else {
@@ -422,6 +436,12 @@ fn project(ns: &str, key: &str, v: &mut Value) -> bool {
                 "deleted",
                 "trashedAt",
                 "hidden",
+                "private",
+                "archived",
+                "deletedAt",
+                "purging",
+                "purged",
+                "conflict",
                 "status",
                 "progress",
             ],
@@ -436,11 +456,49 @@ fn project(ns: &str, key: &str, v: &mut Value) -> bool {
                 "vaultId",
                 "deleted",
                 "trashedAt",
+                "hidden",
+                "private",
+                "archived",
+                "deletedAt",
+                "purging",
+                "purged",
+                "conflict",
             ],
         ),
-        "knowledge" if key.starts_with("folders/") => retain(v, &["id", "name", "parent"]),
+        "knowledge" if key.starts_with("folders/") => retain(
+            v,
+            &[
+                "id",
+                "name",
+                "parent",
+                "hidden",
+                "private",
+                "deleted",
+                "trashedAt",
+                "archived",
+                "deletedAt",
+                "purging",
+                "purged",
+                "conflict",
+            ],
+        ),
         "knowledge" if key.starts_with("trash/") => retain(v, &["id", "kind", "trashedAt"]),
-        "knowledge" if key.starts_with("vaults/") => retain(v, &["id", "name", "purged"]),
+        "knowledge" if key.starts_with("vaults/") => retain(
+            v,
+            &[
+                "id",
+                "name",
+                "purged",
+                "hidden",
+                "private",
+                "deleted",
+                "trashedAt",
+                "archived",
+                "deletedAt",
+                "purging",
+                "conflict",
+            ],
+        ),
         "repetition" => {
             if let Some(text) = v.as_str() {
                 *v = serde_json::from_str(text).unwrap_or_default();
@@ -654,7 +712,7 @@ fn knowledge(data: &Dump) -> Value {
             Some(v)
                 if v["id"] == id && v["name"].as_str().is_some_and(|s| !s.trim().is_empty()) =>
             {
-                v["purged"] != true
+                available_row(v)
             }
             _ => id == "default",
         }
@@ -686,7 +744,7 @@ fn knowledge(data: &Dump) -> Value {
             || id.is_empty()
             || vault != Some(owner)
             || trashed(id)
-            || n["deleted"] == true
+            || !available_row(n)
             || n["trashedAt"].is_string()
         {
             continue;
@@ -700,12 +758,18 @@ fn knowledge(data: &Dump) -> Value {
                 break;
             }
             if !seen.insert(parent) {
+                skip = true;
                 break;
             }
             let Some(f) = get("folders", parent) else {
+                skip = true;
                 break;
             };
-            if f["id"] != parent || f["name"].as_str().is_none_or(str::is_empty) {
+            if f["id"] != parent
+                || !available_row(f)
+                || f["name"].as_str().is_none_or(str::is_empty)
+            {
+                skip = true;
                 break;
             }
             if trashed(parent) {
@@ -826,28 +890,10 @@ fn select(ns: &str, data: &Dump, dates: &[String], calendar: &CalendarIndex) -> 
                     continue;
                 }
             }
-            "nine-lists" if key.starts_with("records/") => {
-                // Keep full editable records and revision clocks. An organisation
-                // override or a linked step can still move a completed row.
-                let id = row["id"].as_str().unwrap_or_default();
-                if row["deleted"] == true
-                    || row["trashedAt"].is_string()
-                    || (row["list"] == "done"
-                        && row["projectStep"].is_null()
-                        && data
-                            .json
-                            .get("organization")
-                            .is_none_or(|o| o["placements"][id].is_null())
-                        && row["completedAt"].is_null()
-                        && row["planDate"].is_null())
-                {
-                    continue;
-                }
-            }
             _ => (),
         }
         out.json.insert(key.clone(), row.clone());
-        if matches!(ns, "nine-lists" | "calendar" | "challenges") {
+        if matches!(ns, "calendar" | "challenges") {
             if let Some(clock) = data.basis.get(key) {
                 out.basis.insert(key.clone(), clock.clone());
             }
@@ -937,5 +983,215 @@ mod tests {
         db.set_key(None);
         assert!(db.activity_suggestions(session, "хай").is_err());
         assert!(db.dashboard(session, "calendar", &day).is_err());
+    }
+}
+
+pub(super) fn available_row(v: &Value) -> bool {
+    v.is_object()
+        && [
+            "deleted",
+            "hidden",
+            "private",
+            "trashedAt",
+            "archived",
+            "deletedAt",
+            "purging",
+            "purged",
+            "conflict",
+        ]
+        .iter()
+        .all(|field| {
+            let x = &v[*field];
+            x.is_null() || x == false || x == "" || x == 0
+        })
+}
+
+fn books(data: &Dump) -> Value {
+    let mut reading = Vec::new();
+    let (mut count, mut read) = (0, 0);
+    for (k, v) in &data.json {
+        if !available_row(v) {
+            continue;
+        }
+        count += 1;
+        if v["status"] == "read" {
+            read += 1;
+        }
+        if v["status"] == "reading" {
+            reading.push((k, v));
+        }
+    }
+    reading.sort_by_key(|(_, v)| std::cmp::Reverse(v["updatedAt"].as_i64().unwrap_or_default()));
+    let json: Map<_, _> = reading
+        .into_iter()
+        .take(16)
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    json!({"json":json,"books":{"count":count,"read":read}})
+}
+
+fn task_cards(data: &Dump) -> Value {
+    let db = &data.json;
+    let mut tasks = Vec::new();
+    let mut projects = Map::new();
+    let mut steps: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
+    let mut raw = Map::new();
+    for (key, row) in db {
+        if key == "organization" {
+            raw.insert(key.clone(), row.clone());
+            continue;
+        }
+        if !available_row(row) {
+            continue;
+        }
+        if key.starts_with("project-steps/") {
+            if let Some(id) = row["projectId"].as_str() {
+                steps.entry(id).or_default().push(row);
+            }
+            raw.insert(key.clone(), row.clone());
+            continue;
+        }
+        let Some(id) = key.strip_prefix("records/") else {
+            continue;
+        };
+        if row["id"] != id
+            || !matches!(
+                row["list"].as_str(),
+                Some("projects" | "backlog" | "waiting" | "someday" | "done")
+            )
+        {
+            continue;
+        }
+        let mut r = row.clone();
+        let placement = &db.get("organization").unwrap_or(&Value::Null)["placements"][id];
+        if placement.is_object() && placement["recordRevision"] == row["placementRevision"] {
+            for field in ["list", "sectionId", "completedAt", "completedFrom"] {
+                r[field] = placement[field].clone();
+            }
+        }
+        if let (Some(project), Some(step)) = (
+            r["projectStep"]["projectId"].as_str(),
+            r["projectStep"]["stepId"].as_str(),
+        ) {
+            if let Some(v) = db
+                .get(&format!("project-steps/{project}/{step}"))
+                .filter(|v| available_row(v))
+            {
+                if v["completed"] == true {
+                    r["list"] = json!("done");
+                    r["completedAt"] = v["completedAt"].clone();
+                } else if r["list"] == "done" {
+                    r["completedAt"] = Value::Null;
+                    r["list"] = json!(r["completedFrom"]["list"].as_str().unwrap_or("backlog"));
+                }
+            }
+        }
+        if !matches!(
+            r["list"].as_str(),
+            Some("projects" | "backlog" | "waiting" | "someday" | "done")
+        ) {
+            continue;
+        }
+        if r["list"] == "done" && r["planDate"].is_null() && r["projectStep"].is_null() {
+            continue;
+        }
+        // The form fetches the complete record and checks its revision before writing.
+        retain(
+            &mut r,
+            &[
+                "id",
+                "text",
+                "planOrder",
+                "planDate",
+                "priority",
+                "list",
+                "sectionId",
+                "completedAt",
+                "completedFrom",
+                "projectStep",
+                "nextStep",
+            ],
+        );
+        raw.insert(
+            key.clone(),
+            if data.basis.contains_key(key) {
+                json!({"id":id})
+            } else {
+                row.clone()
+            },
+        );
+        tasks.push(r);
+    }
+    tasks.sort_by(|a, b| {
+        a["planOrder"]
+            .as_f64()
+            .unwrap_or(0.)
+            .total_cmp(&b["planOrder"].as_f64().unwrap_or(0.))
+    });
+    for p in tasks.iter().filter(|v| v["list"] == "projects") {
+        let id = p["id"].as_str().unwrap();
+        let mut items = steps.remove(id).unwrap_or_default();
+        items.sort_by_key(|s| s["order"].as_i64().unwrap_or_default());
+        let first = json!({"id":"first","text":p["nextStep"]});
+        if p["nextStep"].as_str().is_some_and(|s| !s.is_empty())
+            && !db.contains_key(&format!("project-steps/{id}/first"))
+        {
+            items.insert(0, &first);
+        }
+        let done = items.iter().filter(|s| s["completed"] == true).count();
+        let next = items
+            .iter()
+            .find(|s| s["completed"] != true && s["text"].as_str().is_some_and(|s| !s.is_empty()));
+        projects.insert(
+            id.into(),
+            json!({"done":done,"total":items.len(),"next":next}),
+        );
+    }
+    let basis: BTreeMap<_, _> = data
+        .basis
+        .iter()
+        .filter(|(k, _)| raw.contains_key(*k))
+        .collect();
+    json!({"json":raw,"basis":basis,"tasks":tasks,"projects":projects})
+}
+
+#[test]
+fn task_cards_keep_other_sources_warm() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Store::new(dir.path().into());
+    db.set_key(Some(crate::crypto::DataKey::random()));
+    let put = |k: &str, v: Value| db.set_json_quiet("nine-lists", k, &v).unwrap();
+    for ns in ["books", "knowledge"] {
+        db.dashboard(db.session(), ns, &[]).unwrap();
+    }
+    put("records/a", json!({"id":"a","list":"waiting","text":"А"}));
+    put(
+        "organization",
+        json!({"placements":{"a":{"list":"backlog"}}}),
+    );
+    put(
+        "records/b",
+        json!({"id":"b","list":"backlog","private":true}),
+    );
+    put("records/p", json!({"id":"p","list":"projects"}));
+    put(
+        "project-steps/p/s",
+        json!({"id":"s","projectId":"p","text":"Шаг"}),
+    );
+    let read = || db.dashboard(db.session(), "nine-lists", &[]).unwrap();
+    let first = read();
+    assert_eq!(first["tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(first["tasks"][0]["list"], "backlog");
+    assert_eq!(first["projects"]["p"]["next"]["id"], "s");
+    put(
+        "records/a",
+        json!({"id":"a","list":"backlog","planDate":"2026-02-02","text":"После правки"}),
+    );
+    let second = read();
+    assert_eq!(second["tasks"][0]["planDate"], "2026-02-02");
+    let sources = db.dashboard.0.lock().unwrap();
+    for ns in ["books", "knowledge"] {
+        assert_eq!(sources[ns].version, 0);
+        assert!(sources[ns].cached.is_some());
     }
 }

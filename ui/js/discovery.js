@@ -23,6 +23,7 @@ const sources = {
 export function affectsSearch(ns, keys) {
   if (!Object.hasOwn(sources, ns)) return false;
   return !keys?.length || keys.some(key => {
+    if (ns === "knowledge" && key === "localstorage/active-vault") return true;
     if (ns === "repetition") return key === "localstorage/tb-records" || key.startsWith("localstorage/tb-record%2Fr-");
     if (ns === "hub" && /^(inbox|deliveries)(\/|$)/.test(key)) return true;
     return sources[ns].some(prefix => key === prefix || key.startsWith(prefix + "/"));
@@ -70,6 +71,7 @@ function yieldToUI() {
 }
 
 const nativeSources = new Set(["chronos","calendar","nine-lists","knowledge","repetition"]);
+const alternatives = new WeakMap();
 const partial = new WeakSet(), scoped = new WeakSet();
 export const ranked = new WeakMap();
 export const filtered = rows => partial.has(rows);
@@ -79,11 +81,11 @@ export const filtered = rows => partial.has(rows);
 export function candidateQueries(raw, alternate) {
   if (!core.searchCandidates || !raw.trim()) return null;
   const queries = [...new Set([raw,alternate].map(s=>norm(s).trim()))].map(s=>
-    s.split(/\s+/).filter(term=>/^#?[а-яa-z0-9._-]{1,80}$/.test(term) || /^@2\d{3}-\d\d-\d\d$/.test(term)).slice(0,8));
+    s.split(/\s+/).filter(term=>/^#?[а-яa-z0-9._-]{1,80}$/.test(term) || /^@\d{4}(?:-\d\d(?:-\d\d)?)?$/.test(term)).slice(0,8));
   return queries.every(words=>words.length) ? queries : null;
 }
 
-export async function collect(enabled,active,items=[],queries=null,scope="",progress=null,query=""){
+export async function collect(enabled,active,items=[],queries=null,scope="",progress=null,query="",alternate=""){
   const all = new Map(), data = {}, staged = new Map(), epoch = generation;
   const current = active;
   active = () => generation === epoch && current();
@@ -111,6 +113,7 @@ export async function collect(enabled,active,items=[],queries=null,scope="",prog
         return;
       }
     }
+    if (ns==="knowledge") records["localstorage/active-vault"]=await core.get(ns,"localstorage/active-vault");
     const narrow = queries && nativeSources.has(ns);
     if (narrow) {
       narrowed.add(ns);
@@ -142,7 +145,7 @@ export async function collect(enabled,active,items=[],queries=null,scope="",prog
   const signature = JSON.stringify([versions, Object.entries(data.hub).filter(([k]) => /^(connections|conflicts)\//.test(k))]);
   if (index.size && metadata !== signature) {
     clearSearchIndex();
-    return collect(enabled, current, items, queries, scope, progress, query);
+    return collect(enabled, current, items, queries, scope, progress, query, alternate);
   }
   metadata = signature;
   const conflicts=new Set(Object.entries(data.hub||{}).filter(([k])=>k.startsWith("conflicts/")).map(([,v])=>ref(v?.ns,v?.key)));
@@ -166,6 +169,13 @@ export async function collect(enabled,active,items=[],queries=null,scope="",prog
   async function processSource(ns) {
     let scanned = 0;
     const json = data[ns];
+    let vault;
+    if (ns==="knowledge") {
+      const available = id => !json["trash/"+id] && !conflicts.has("knowledge/trash/"+id) &&
+        !conflicts.has("knowledge/vaults/"+id) && (visible(json["vaults/"+id]) || (id==="default" && !json["vaults/default"]));
+      vault=[json["localstorage/active-vault"],"default",...Object.keys(json).filter(k=>k.startsWith("vaults/")).sort().map(k=>k.slice(7))]
+        .find(id=>id && available(id));
+    }
     for (const path in json) {
       if (++scanned % 1000 === 0) {
         await yieldToUI();
@@ -175,13 +185,13 @@ export async function collect(enabled,active,items=[],queries=null,scope="",prog
       if(!visible(v))continue;
       const [prefix,id,tail,sub]=path.split("/");
       if(ns==="knowledge"){
-        if (prefix !== "notes" || !id || json["trash/"+id] || json["trash/"+v.vaultId] ||
+        if (prefix !== "notes" || !id || (v.vaultId||"default")!==vault || json["trash/"+id] || json["trash/"+v.vaultId] ||
             conflicts.has("knowledge/trash/"+id) || conflicts.has("knowledge/trash/"+v.vaultId)) continue;
         if (v.vaultId && (conflicts.has("knowledge/vaults/"+v.vaultId) ||
             ((v.vaultId !== "default" || json["vaults/default"]) && !visible(json["vaults/"+v.vaultId])))) continue;
         let folder=v.folderId;
         const seen=new Set();
-        while (folder && !seen.has(folder) && visible(json["folders/"+folder]) && !json["trash/"+folder] &&
+        while (folder && !seen.has(folder) && visible(json["folders/"+folder]) && (json["folders/"+folder].vaultId||"default")===vault && !json["trash/"+folder] &&
             !conflicts.has("knowledge/folders/"+folder) && !conflicts.has("knowledge/trash/"+folder)) {
           seen.add(folder);folder=json["folders/"+folder].parent;
         }
@@ -269,7 +279,8 @@ export async function collect(enabled,active,items=[],queries=null,scope="",prog
   if(core.rankSearch&&all.size){
     const rows=[...all.values()];
     const q=norm(query.trim());
-    const [order,reverse]=await core.rankSearch(q,rows.map(r=>[r.key,r.title,[...(r.links||[])]]));
+    const filter=q ? {alternate:norm(alternate),fields:rows.map(r=>[r.text,r.tags,dateOf(r.date)])} : null;
+    const [order,reverse,other]=await core.rankSearch(q,rows.map(r=>[r.key,r.title,q?[]:[...(r.links||[])]]),filter);
     if(!active())return new Map();
     const result=new Map(order.map(i=>[rows[i].key,rows[i]]));
     const cloned=new Set();
@@ -281,7 +292,8 @@ export async function collect(enabled,active,items=[],queries=null,scope="",prog
       }
       result.get(key).links.add(rows[from].key);
     }
-    if(partial.has(all))partial.add(result);
+    if(q) alternatives.set(result,{query:filter.alternate,rows:other.map(i=>rows[i])});
+    if(q||partial.has(all))partial.add(result);
     if(scoped.has(all))scoped.add(result);
     ranked.set(result,q);
     return result;
@@ -304,7 +316,13 @@ export async function collect(enabled,active,items=[],queries=null,scope="",prog
 }
 
 export function* find(all, q, source = "") {
-  const terms = norm(q).trim().split(/\s+/);
+  const normalized=norm(q).trim(), alternative=alternatives.get(all);
+  if (ranked.get(all)===normalized || alternative?.query===normalized) {
+    const rows = ranked.get(all)===normalized ? all.values() : alternative.rows;
+    for (const row of rows) if (!source || row.ns===source) yield row;
+    return;
+  }
+  const terms = normalized.split(/\s+/);
   for (const row of all.values()) {
     if (source && row.ns !== source) continue;
     if (terms.every(term => {
@@ -352,10 +370,10 @@ export function connections(row,all,ctx){
     }
     const shown = new Set([...links, ...incoming]);
     for(const k of shown){
+      if (!all.has(k)) continue;
       const x=all.get(k), line=document.createElement("div");
       area.append(line);
-      if(x)button(line,labels[x.ns]+" · "+x.title,()=>{dlg.close();visit(x,ctx);});
-      else line.textContent="Запись недоступна";
+      button(line,labels[x.ns]+" · "+x.title,()=>{dlg.close();visit(x,ctx);});
       if(links.has(k))button(line,"Убрать",()=>{links.delete(k);draw();});
     }
     if (!lookup.value.trim()) return;

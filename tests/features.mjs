@@ -122,6 +122,10 @@ try {
     await core.set("knowledge", "folders/unknown", {id:"unknown", parent:null});
     await core.set("knowledge", "notes/unsafe", {title:"Страничная выдача в папке", folderId:"unknown"});
     await core.set("hub", "conflicts/causal/folder", {ns:"knowledge", key:"folders/unknown"});
+    await core.set("knowledge","vaults/inactive",{id:"inactive",name:"Другое"});
+    await core.set("knowledge","notes/inactive",{title:"Страничная выдача в другом хранилище",vaultId:"inactive"});
+    await core.set("knowledge","folders/private",{id:"private",name:"Личное",private:true});
+    await core.set("knowledge","notes/invisible",{title:"Страничная выдача в закрытой папке",folderId:"private"});
     await core.set("books", "books/private", {title:"Страничная выдача личная", private:true});
   });
   await search("Страничная выдача");
@@ -238,7 +242,7 @@ try {
     const {candidateQueries}=await import("/js/discovery.js");
     window.filterTerms=[candidateQueries("#Ёлка","#Ёлка"),candidateQueries("@2026-03-01","@2026-03-01"),candidateQueries("@2026","@2026")];
   });
-  assert.deepEqual(await page.evaluate(()=>window.filterTerms),[[["#елка"]],[["@2026-03-01"]],null]);
+  assert.deepEqual(await page.evaluate(()=>window.filterTerms),[[["#елка"]],[["@2026-03-01"]],[["@2026"]]]);
   await page.keyboard.press("Control+k");
   await page.selectOption(".cmd-filter select", "knowledge");
   await page.fill("#cmd-q","история");

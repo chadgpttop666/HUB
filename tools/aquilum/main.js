@@ -348,6 +348,13 @@ function findNote(target) {
 const getNote = id => drafts.get(id) ?? notes.get(id);
 const isHidden = note => !note || trash.has(note.id) || !vaultAvailable(vaultOf(note)) || folderIsHidden(note.folderId);
 const visibleInVault = note => !isHidden(note) && vaultOf(note) === currentVault();
+const shared = row => row && !row.hidden && !row.private && !row.archived && !row.deleted &&
+  !row.deletedAt && !row.trashedAt && !row.purging && !row.purged && !row.conflict;
+function graphVisible(note) {
+  if (!visibleInVault(note) || !shared(note) || !shared(vaultChoices().find(v=>v.id===currentVault()))) return false;
+  const trail=folderTrail(note.folderId);
+  return (!note.folderId || (trail.length && !trail[0].parent)) && trail.every(f=>shared(f) && vaultOf(f)===currentVault());
+}
 const availableNotes = () => [...new Map([...notes, ...drafts]).values()].filter(visibleInVault);
 const noteName = note => note.title.trim() || "Без названия";
 
@@ -429,6 +436,7 @@ function noteTargets(note) {
 
 let linkRevision=0;
 async function renderBacklinks(all) {
+  all=all.filter(graphVisible);
   const note = activeNote();
   const revision=++linkRevision;
   let inbound=[],linked=[];
@@ -553,7 +561,7 @@ function renderGraph() {
     }).catch(showError).finally(() => { graphLoading = null; });
     return;
   }
-  setGraphNotes([...notes.values()].filter(visibleInVault)
+  setGraphNotes(availableNotes().filter(graphVisible)
     .map(note => ({ ...note, targets:noteTargets(note), folder: folderPath(note.folderId) })));
   render(h(GraphView, {
     key: graphTheme,
@@ -1026,7 +1034,7 @@ async function deleteVault() {
 
 function visualApi(id){
   // Resolve by stable ID on every refresh. Never copy a linked note's body into a card.
-  const allowed=n=>visibleInVault(n)&&!n.hidden&&!n.private&&!n.archived&&!n.deleted&&!n.conflict;
+  const allowed=graphVisible;
   const active=()=>activeId===id&&visibleInVault(getNote(id));
   return {
     active,key:id,save:()=>persist(id),copy:copyPath,

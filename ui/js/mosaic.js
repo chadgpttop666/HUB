@@ -4,7 +4,7 @@ import { importNote, visibleNotes } from "./knowledge-import.js";
 import { core } from "./core.js";
 import { dayDate, shiftDay } from "./my-day-data.js";
 import { chronosCategories, homeTotals } from "./statistics-data.js";
-import { range, feed, groups } from "../apps/challenges/model.js";
+import { range, feed, groups, presentation, todayCard } from "../apps/challenges/model.js";
 
 const lists = "nine-lists";
 const names = {
@@ -220,6 +220,14 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
       }
       const snapshot = await core.dashboard(id,days);
       if (id === "knowledge") return snapshot;
+      if (snapshot.progress) {
+        const sections={finish:[],today:[],running:[]};
+        for (const [id,stats] of snapshot.progress) {
+          const a=snapshot.json["attempts/"+id];
+          sections[stats.group].push({a,summary:{...stats,...presentation(a,stats)}});
+        }
+        return {...snapshot,sections,card:todayCard(sections,snapshot.plans,snapshot.counts)};
+      }
       if (snapshot.review) return {...snapshot,card:reviewHeader(snapshot.review)};
       if (id === "repetition") return {card:repetitionCard(snapshot.json),json:{"localstorage/tb-log":snapshot.json["localstorage/tb-log"] || []}};
       return {...snapshot,days};
@@ -249,7 +257,7 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
     const snapshot = data[id];
     if (!snapshot || snapshot.failed || host().frames.has(id)) return;
     try {
-      const card = snapshot.card || header(id, snapshot.json);
+      const card = snapshot.card || header(id, snapshot.json, snapshot);
       if (card) state.setCard(id, card);
     } catch { snapshot.failed = true; }
   }
@@ -295,6 +303,7 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
     }
     // data_dump_keys accepts up to 256 keys. Keep the write atomic even
     // when several pages of tasks were selected.
+    const edits = new Map(changes.map(c=>[c.key,c]));
     const unique = [...new Set(keysToCheck)];
     for (let start = 0; start < unique.length; start += 256) {
       const keys = unique.slice(start, start + 256);
@@ -303,9 +312,19 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
         !active ||
         session !== host() || version !== epoch ||
         !builtIn(id) ||
-        keys.some((k) => JSON.stringify(fresh.json[k]) !== JSON.stringify(snapshot.json[k]))
+        keys.some(k => {
+          const basis = snapshot.basis?.[k];
+          if (JSON.stringify(fresh.basis?.[k] || {}) !== JSON.stringify(basis || {})) return true;
+          if (!snapshot.projects || !k.startsWith("records/") || !basis)
+            return JSON.stringify(fresh.json[k]) !== JSON.stringify(snapshot.json[k]);
+          return !fresh.json[k];
+        })
       )
         throw Error("Данные изменились. Обновите выбор.");
+      if (snapshot.projects) for (const k of keys) {
+        const edit = edits.get(k);
+        if (edit && k.startsWith("records/")) edit.value = {...fresh.json[k],...edit.value};
+      }
     }
     await core.batch(
       id,
@@ -430,7 +449,7 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
     const db = data[lists]?.json || {};
     if (data[lists]?.tasks) return data[lists].tasks;
     const rows = values(db, "records")
-      .filter((r) => db["records/" + r.id] === r && Object.hasOwn(names, r.list))
+      .filter((r) => db["records/" + r.id] === r && Object.hasOwn(names, r.list) && !r.private && !r.hidden && !r.conflict)
       .map((raw) => {
         const p = db.organization?.placements?.[raw.id];
         const r =
@@ -449,7 +468,7 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
           if (step.completed) {
             r.completedAt = step.completedAt;
             r.list = "done";
-          } else if (r.list === "done") r.list = r.completedFrom?.list || "backlog";
+          } else if (r.list === "done") { r.list = r.completedFrom?.list || "backlog"; r.completedAt = null; }
         }
         return r;
       });
@@ -494,7 +513,7 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
     // tasks() resolves bulk moves and the current state of linked project steps.
     // Keep other lists out of both the picker and its submit handler.
     const rows = all.filter(r => r.list === "backlog" && r.planDate !== targetDay &&
-      !r.purging && !r.purged && !r.deletedAt && !r.archived);
+      !r.purging && !r.purged && !r.deletedAt && !r.archived && !r.completedAt);
     const groups = snapshot.json.organization?.sections;
     const sections = new Map((Array.isArray(groups) ? groups : [])
       .filter(s => s?.list === "backlog" && s.id && s.name).map(s => [s.id, s.name]));
@@ -618,6 +637,11 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
         : "")
     );
   }
+  function projectProgress(db,p) {
+    const steps=values(db,"project-steps").filter(s=>s.projectId===p.id).sort((a,b)=>a.order-b.order);
+    if (p.nextStep && !db["project-steps/"+p.id+"/first"]) steps.unshift({id:"first",text:p.nextStep});
+    return {next:steps.find(s=>!s.completed && s.text),done:steps.filter(s=>s.completed).length,total:steps.length};
+  }
   function projects() {
     const db = data[lists].json,
       all = tasks();
@@ -625,17 +649,12 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
       all
         .filter((r) => r.list === "projects")
         .map((p) => {
-          const steps = values(db, "project-steps")
-            .filter((s) => s.projectId === p.id)
-            .sort((a, b) => a.order - b.order);
-          if (p.nextStep && !db["project-steps/" + p.id + "/first"])
-            steps.unshift({ id: "first", text: p.nextStep });
-          const next = steps.find((s) => !s.completed && s.text);
+          const {next,done,total} = data[lists].projects?.[p.id] ?? projectProgress(db,p);
           return (
             "<strong>" +
             esc(p.text) +
             "</strong>" +
-            progress(steps.filter((s) => s.completed).length, steps.length) +
+            progress(done,total) +
             (next
               ? row(
                   "<span>" +
@@ -786,7 +805,8 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
     }
     if (periodic && new Date().getSeconds() === 0) {
       updateHeader("calendar");
-      updateHeader("challenges");
+      if (data.challenges?.progress?.length) { invalidate("challenges"); refresh(); }
+      else updateHeader("challenges");
       if (new Date().getHours() === 4 && new Date().getMinutes() === 0) invalidate("repetition");
       for (const id of ["clock","calendar","challenges"]) repaint.add(id);
       paint(false);
@@ -803,9 +823,9 @@ export function createMosaic({ state, host, builtIn, isPhone, esc, myDay, toast,
   }
   function challenges() {
     const db = data.challenges.json;
-    const sections = feed(values(db,"attempts"),[...values(db,"entries"),...values(db,"checkins")]);
+    const sections = data.challenges.sections ?? feed(values(db,"attempts"),[...values(db,"entries"),...values(db,"checkins")]);
     return Object.entries(sections).map(([id,items]) => items.length ?
-      row(btn("challengeGroup",groups[id]+" · "+items.length,id)) +
+      row(btn("challengeGroup",groups[id]+" · "+(data.challenges.counts?.[id] ?? items.length),id)) +
       items.slice(0,4).map(({a,summary:s}) => row("<span>"+esc(a.snapshot.title)+"</span>"+
         (id==="finish"?btn("challenge","Итог",a.id):btn("mark",s.action[0]==="done"?"Отметить":s.action[1],a.id)))+
         note(s.label+(s.info?" · "+s.info:""))+progress(s.percent,100)).join("") : "").join("") || note("Нет активных челленджей");

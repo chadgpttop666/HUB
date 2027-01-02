@@ -29,6 +29,7 @@
     "allow-knowledge-note-metadata",
     "allow-search-candidates",
     "allow-rank-search",
+    "allow-report-series",
     "allow-activity-suggestions",
     "allow-dashboard",
     "allow-journal",

@@ -125,7 +125,7 @@ fn index_rows(ns: &str, data: Map<String, Value>) -> Rows {
 enum Term<'a> {
     Word(&'a str),
     Tag(&'a str),
-    Day(&'a str, Option<i64>),
+    Day(&'a str, Option<(i64, i64)>),
 }
 
 impl<'a> Term<'a> {
@@ -133,7 +133,14 @@ impl<'a> Term<'a> {
         if let Some(tag) = s.strip_prefix('#') {
             Self::Tag(tag)
         } else if let Some(date) = s.strip_prefix('@') {
-            Self::Day(date, super::dashboard::day_number(date))
+            let range = match date.len() {
+                4 => {
+                    super::dashboard::day_number(&format!("{date}-01-01")).map(|d| (d - 1, d + 366))
+                }
+                7 => super::dashboard::day_number(&format!("{date}-01")).map(|d| (d - 1, d + 31)),
+                _ => super::dashboard::day_number(date).map(|d| (d - 1, d + 1)),
+            };
+            Self::Day(date, range)
         } else {
             Self::Word(s)
         }
@@ -166,15 +173,14 @@ impl<'a> Term<'a> {
                         Value::String(s) if s.is_empty() => continue,
                         Value::Number(n) if n.as_f64() == Some(0.) => continue,
                         Value::Number(n) => {
-                            return n
-                                .as_i64()
-                                .zip(*day)
-                                .is_none_or(|(ms, d)| ms.div_euclid(86_400_000).abs_diff(d) <= 1)
+                            return n.as_i64().zip(*day).is_none_or(|(ms, d)| {
+                                (d.0..=d.1).contains(&ms.div_euclid(86_400_000))
+                            })
                         }
                         Value::String(s)
                             if s.len() == 10 && super::dashboard::day_number(s).is_some() =>
                         {
-                            return s == *date
+                            return s.starts_with(date)
                         }
                         _ => return true,
                     }
@@ -375,6 +381,84 @@ impl Search {
     }
 }
 
+// A record may stay indexed while its parent folder is hidden or the
+// active vault changes. Resolve permissions again on every native lookup.
+#[derive(Default)]
+struct NoteScope {
+    vault: Option<String>,
+    folders: Map<String, Value>,
+    trash: Map<String, Value>,
+    conflicts: BTreeSet<String>,
+}
+impl NoteScope {
+    fn load(store: &Store) -> Result<Self, String> {
+        let mut scope = Self::default();
+        scope.folders = store.search_dump("knowledge", "folders")?.json;
+        scope.trash = store.search_dump("knowledge", "trash")?.json;
+        scope.conflicts = store
+            .search_dump("hub", "conflicts")?
+            .json
+            .into_values()
+            .filter(|v| v["ns"] == "knowledge")
+            .filter_map(|v| v["key"].as_str().map(str::to_owned))
+            .collect();
+        let vaults = store.search_dump("knowledge", "vaults")?.json;
+        let saved = store.get_json("knowledge", "localstorage/active-vault")?;
+        scope.vault = saved
+            .as_ref()
+            .and_then(Value::as_str)
+            .into_iter()
+            .chain(["default"])
+            .chain(vaults.keys().filter_map(|k| k.strip_prefix("vaults/")))
+            .find(|id| {
+                let key = format!("vaults/{id}");
+                !scope.denied(&key, id)
+                    && vaults
+                        .get(&key)
+                        .map_or(*id == "default", super::dashboard::available_row)
+            })
+            .map(str::to_owned);
+        Ok(scope)
+    }
+    fn denied(&self, key: &str, id: &str) -> bool {
+        let trash = format!("trash/{id}");
+        self.conflicts.contains(key)
+            || self.conflicts.contains(&trash)
+            || self.trash.get(&trash) == Some(&Value::Bool(true))
+    }
+    fn allows(&self, key: &str, row: &Value) -> bool {
+        let owner = |r: &Value| {
+            self.vault.as_deref()
+                == Some(
+                    r["vaultId"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("default"),
+                )
+        };
+        if !owner(row) || self.denied(key, key.trim_start_matches("notes/")) {
+            return false;
+        }
+        let mut parent = row["folderId"].as_str();
+        let mut seen = BTreeSet::new();
+        while let Some(id) = parent.filter(|s| !s.is_empty()) {
+            let k = format!("folders/{id}");
+            let Some(folder) = self.folders.get(&k) else {
+                return false;
+            };
+            if !seen.insert(id)
+                || !owner(folder)
+                || self.denied(&k, id)
+                || !super::dashboard::available_row(folder)
+            {
+                return false;
+            }
+            parent = folder["parent"].as_str();
+        }
+        true
+    }
+}
+
 impl Store {
     pub fn search_candidates(
         &self,
@@ -454,6 +538,9 @@ impl Store {
             }
         };
         let mut result = Map::new();
+        let scope = (ns == "knowledge")
+            .then(|| NoteScope::load(self))
+            .transpose()?;
         let mut legacy = Vec::new();
         let mut bytes = 0usize;
         for (key, row) in &rows {
@@ -480,11 +567,17 @@ impl Store {
             } else {
                 &row.value
             };
+            if ns != "repetition" && !super::dashboard::available_row(record) {
+                continue;
+            }
             if tagged
                 || terms
                     .iter()
                     .any(|words| words.iter().all(|term| term.accepts(row, record)))
             {
+                if scope.as_ref().is_some_and(|s| !s.allows(key, record)) {
+                    continue;
+                }
                 if old {
                     // A newer per-card file overrides the legacy entry even
                     // when it is a tombstone or no longer matches the query.
@@ -536,13 +629,35 @@ impl Store {
 // The caller has already checked ancestor visibility and conflict versions.
 // Return only indices into that exact snapshot, never titles or hidden IDs.
 pub(crate) type SearchNodes = Vec<(String, String, Vec<String>)>;
-pub(crate) type Ranking = (Vec<usize>, Vec<(usize, usize)>);
+pub(crate) type Ranking = (Vec<usize>, Vec<(usize, usize)>, Vec<usize>);
+#[derive(serde::Deserialize)]
+pub(crate) struct SearchFilter {
+    alternate: String,
+    // These projections are built only after resolving permissions, local dates,
+    // shared tags, parent folders and conflicts in the shell.
+    fields: Vec<(String, Vec<String>, String)>,
+}
+fn matches(terms: &[Term], fields: &(String, Vec<String>, String)) -> bool {
+    let (text, tags, date) = fields;
+    terms.iter().all(|term| match term {
+        Term::Word(word) => text.contains(word),
+        Term::Tag(tag) => tags.iter().any(|t| {
+            t.strip_prefix('#')
+                .unwrap_or(t)
+                .to_lowercase()
+                .replace('ё', "е")
+                == *tag
+        }),
+        Term::Day(prefix, _) => date.starts_with(prefix),
+    })
+}
 impl Store {
-    pub fn rank_search(
+    pub(crate) fn rank_search(
         &self,
         session: u64,
         query: String,
         nodes: SearchNodes,
+        filter: Option<SearchFilter>,
     ) -> Result<Ranking, String> {
         let current = || self.is_open() && self.session() == session;
         if !current() {
@@ -553,9 +668,30 @@ impl Store {
             .enumerate()
             .map(|(i, (key, _, _))| (key, i))
             .collect();
+        if filter
+            .as_ref()
+            .is_some_and(|f| f.fields.len() != nodes.len())
+        {
+            return Err("Изменился состав выдачи".into());
+        }
+        let alt = filter.as_ref().map_or("", |f| f.alternate.as_str());
+        let terms: Vec<_> = query.split_whitespace().map(Term::parse).collect();
+        let other: Vec<_> = alt.split_whitespace().map(Term::parse).collect();
         let mut order = [Vec::new(), Vec::new(), Vec::new()];
+        let mut alternate = Vec::new();
         let mut reverse = Vec::new();
         for (i, (_, title, links)) in nodes.iter().enumerate() {
+            if i % 256 == 0 && !current() {
+                return Err(LOCKED.into());
+            }
+            if let Some(f) = &filter {
+                if !other.is_empty() && matches(&other, &f.fields[i]) {
+                    alternate.push(i);
+                }
+                if !matches(&terms, &f.fields[i]) {
+                    continue;
+                }
+            }
             let name = title.to_lowercase().replace('ё', "е");
             let bucket = if name == query {
                 0
@@ -565,6 +701,9 @@ impl Store {
                 2
             };
             order[bucket].push(i);
+            if filter.is_some() {
+                continue;
+            } // Resolve links on demand against the complete snapshot.
             for target in links {
                 if let Some(&j) = ids.get(target) {
                     reverse.push((j, i));
@@ -574,7 +713,7 @@ impl Store {
         if !current() {
             return Err(LOCKED.into());
         }
-        Ok((order.into_iter().flatten().collect(), reverse))
+        Ok((order.into_iter().flatten().collect(), reverse, alternate))
     }
 }
 #[cfg(test)]
@@ -649,8 +788,9 @@ mod tests {
             ("d".into(), "ёлка зимой".into(), vec![]),
         ];
         assert_eq!(
-            db.rank_search(db.session(), "елка".into(), nodes).unwrap(),
-            (vec![2, 1, 3, 0], vec![(1, 0)])
+            db.rank_search(db.session(), "елка".into(), nodes, None)
+                .unwrap(),
+            (vec![2, 1, 3, 0], vec![(1, 0)], vec![])
         );
     }
     #[test]
@@ -716,6 +856,11 @@ mod tests {
         write("b", json!({"title":"Winter"}));
         write("linked", json!({"title":"Другое"}));
         write("c", json!({"body":"Только ёлка"}));
+        write("private", json!({"title":"Winter","private":true}));
+        write("hidden", json!({"title":"Winter","folderId":"f"}));
+        db.set_json_quiet("knowledge", "folders/f", &json!({"id":"f","hidden":true}))
+            .unwrap();
+        write("other", json!({"title":"Winter","vaultId":"v"}));
         let result = query().unwrap();
         assert_eq!(result.len(), 3);
         assert!(result["notes/a"].get("history").is_none());
@@ -901,4 +1046,41 @@ mod tests {
         assert_eq!(updated["notes/n9999"]["title"], "Правка");
         eprintln!("Поиск после одной правки {:?}", start.elapsed());
     }
+}
+
+#[test]
+fn combined_search_ten_thousand() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Store::new(dir.path().into());
+    db.set_key(Some(crate::crypto::DataKey::random()));
+    let nodes = (0..10000)
+        .map(|i| (i.to_string(), format!("Ёлка {i}"), vec![]))
+        .collect();
+    let fields = (0..10000)
+        .map(|i| {
+            (
+                "елка".into(),
+                vec!["#Всё".into()],
+                if i % 2 == 0 {
+                    "2026-03-04"
+                } else {
+                    "2025-03-04"
+                }
+                .into(),
+            )
+        })
+        .collect();
+    let (hits, _, alt) = db
+        .rank_search(
+            db.session(),
+            "елка #все @2026-03".into(),
+            nodes,
+            Some(SearchFilter {
+                alternate: "елка @2025".into(),
+                fields,
+            }),
+        )
+        .unwrap();
+    assert_eq!(hits, (0..10000).step_by(2).collect::<Vec<_>>());
+    assert_eq!(alt, (1..10000).step_by(2).collect::<Vec<_>>());
 }

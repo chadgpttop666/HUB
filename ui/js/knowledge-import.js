@@ -17,12 +17,13 @@ export async function visibleNotes(full=false, snapshot=null, query="") {
   return filterNotes(notes,vaults,folders,trash,saved);
 }
 function filterNotes(notes,vaults,folders,trash,saved) {
+  const closed = row => row && (row.deleted || row.deletedAt || row.hidden || row.private || row.archived || row.trashedAt || row.conflict || row.purged || row.purging);
   const trashed = id => typeof trash[`trash/${id}`]?.trashedAt === "string" && trash[`trash/${id}`].id === id;
   const available = ["default", ...Object.keys(vaults).filter(key=>key.startsWith("vaults/")).sort().map(key => key.slice("vaults/".length)).filter(id => id !== "default")]
     .filter(id => {
       const vault = vaults[`vaults/${id}`];
       const valid = vault?.id === id && typeof vault.name === "string" && vault.name.trim();
-      return !(trashed(id) && trash[`trash/${id}`].kind === "vault") && (valid ? !vault.purged : id === "default");
+      return !closed(vault) && !(trashed(id) && trash[`trash/${id}`].kind === "vault") && (valid ? !vault.purged : id === "default");
     });
   const vault = available.includes(saved) ? saved : available[0];
   const hidden = new Map();
@@ -33,15 +34,15 @@ function filterNotes(notes,vaults,folders,trash,saved) {
       if (folder?.id !== id || !folder.name) break;
       if (hidden.has(id)) break;
       seen.add(id);
-      if (trashed(id)) break;
+      if (trashed(id) || closed(folder) || (folder.vaultId||"default")!==vault) break;
       id = folder.parent;
     }
-    const result = hidden.get(id) ?? (seen.has(id) && trashed(id));
+    const result = hidden.get(id) ?? Boolean(id);
     for (const folder of seen) hidden.set(folder, result);
     return result;
   };
   return Object.entries(notes).filter(([key, note]) => note?.id && key === `notes/${note.id}`
-    && (note.vaultId || "default") === vault && !trashed(note.id) && !hiddenFolder(note.folderId));
+    && !closed(note) && (note.vaultId || "default") === vault && !trashed(note.id) && !hiddenFolder(note.folderId));
 }
 export async function knowledgeCard() {
   const count = core.dashboard ? (await core.dashboard(ns)).noteCount : (await visibleNotes()).length;

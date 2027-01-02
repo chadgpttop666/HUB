@@ -64,10 +64,9 @@ function buildCategories(blocks) {
 }
 
 // Keep detail rows for the ledger and export. Use precomputed daily series
-// only while they match the displayed period and there is no moving timer.
+// only while they match the displayed period at the same instant, including the running timer.
 function currentChart() {
-  if (activityDirty || dataDirty || loading || reportPeriod !== range().key || !report?.chart ||
-      records.some(r=>r.endedAt === null)) return null;
+  if (activityDirty || dataDirty || loading || reportPeriod !== range().key || !report?.chart) return null;
   return report.chart;
 }
 function makeDays({ start, after }, plans, reviews) {
@@ -83,11 +82,13 @@ function makeDays({ start, after }, plans, reviews) {
   }
   for (const plan of plans) days.get(plan.date).plan += (plan.minutes || 0) * minute;
   for (const review of reviews) days.get(review.date).answers = review.answers;
-  const now = Date.now(), categoryFor = activityCategories(records, categories, key => hub.data.peek(key)), activities = new Map();
+  const now = chart?.at ?? Date.now(), categoryFor = activityCategories(records, categories, key => hub.data.peek(key)), activities = new Map();
   visibleRecords = [];
-  for (const { record, start: from, end: to } of window.HubStatisticsModel.intervals(records, +start, +after, now)) {
+  const parts=chart?.records ? chart.records.map(record=>({record,start:Math.max(record.from,+start),end:Math.min(record.endedAt??now,+after)}))
+    : window.HubStatisticsModel.intervals(records, +start, +after, now);
+  for (const { record, start: from, end: to } of parts) {
     if (from >= to) continue;
-    const name = activityName(record.name), category = categoryFor(name);
+    const name = activityName(record.name), category = record.category ?? categoryFor(name);
     visibleRecords.push({ ...record, from, to, category });
     if (!activities.has(name)) activities.set(name, { name, category, ms: 0, sessions: 0, latest: 0 });
     const activity = activities.get(name);
@@ -269,7 +270,7 @@ function renderInbox(inbox) {
 }
 
 function renderDiary(days, diary, columns) {
-  const history = diaryDays(days, diary, columns);
+  const history = currentChart()?.diary ?? diaryDays(days, diary, columns);
   const filled = history.filter(day => day.cells.some(cell => cell.text !== "—")).length;
   $("diary-summary").innerHTML = inboxTile("Дни с записями", `${filled} из ${history.length}`) + columns.map(({ name, type, rest }, i) => {
     const cells = history.map(day => day.cells[i]);
@@ -364,7 +365,7 @@ function renderCreations(creations) {
 
 // Compare calendar periods in local time, including DST and shorter months.
 function renderTrend(days,total){
-  const {start,after}=range(), now=new Date();
+  const {start,after}=range(), now=new Date(currentChart()?.at ?? Date.now());
   const previous=nextDate(start,-days.length);
   let stop=+start;
   if(now<after){
@@ -521,11 +522,8 @@ async function refresh() {
   loading = true;
   render();
   try {
-    const [activity, stats] = await Promise.all([
-      readActivity ? hub.stats.activity() : records,
-      readData ? hub.stats.report(dateKey(dates.start), dateKey(dates.after)) : report,
-    ]);
-    records = activity;
+    const stats = readData || readActivity ? await hub.stats.report(dateKey(dates.start), dateKey(dates.after)) : report;
+    records = stats.chart?.records ?? await hub.stats.activity();
     if (dates.key === range().key) {
       report = stats;
       reportPeriod = dates.key;
@@ -642,7 +640,7 @@ hub.apps.onOpen(action => {
 
 const csvFields = {
   source: "Источник", date: "Дата", title: "Название", note: "Заметка", category: "Категория", start: "Начало",
-  end: "Конец", minutes: "Минуты", answers: "Ответы", graded: "Оценено", remembered: "Помню", sessions: "Сессии", value: "Отметка",
+  end: "Конец", minutes: "Минуты", milliseconds: "Миллисекунды", answers: "Ответы", graded: "Оценено", remembered: "Помню", sessions: "Сессии", value: "Отметка",
   eligible: "Прошло 24 часа", quick: "Разобрано за 24 часа", added: "Добавлено", moved: "Перенесено", trashed: "В мусор", destination: "Назначение", count: "Количество", recordedIn: "Где записано",
 };
 function csvCell(value) {
@@ -663,7 +661,7 @@ function exportRows(data) {
     if (chosen !== "all" && record.category !== chosen) continue;
     rows.push({ source: "Хронос", date: dateKey(new Date(record.from)), title: record.name,
       category: categories.get(record.category) || "Без категории", start: new Date(record.from).toISOString(),
-      end: new Date(record.to).toISOString(), minutes: Math.round(100 * (record.to - record.from) / minute) / 100 });
+      end: new Date(record.to).toISOString(), milliseconds: record.to - record.from, minutes: (record.to - record.from) / minute });
   }
   if (sources.has("repetition")) for (const { date, answers, graded, remembered, sessions, seconds } of report.reviews) {
     rows.push({ source: "Повторение", date, answers, graded, remembered, sessions, minutes: Math.round(100 * seconds / 60) / 100 });
@@ -671,14 +669,14 @@ function exportRows(data) {
   if (sources.has("diary")) {
     const blocks = report.diaryColumns.filter(column => column.type === "blocks");
     for (const { date, tracked } of visibleDays) for (const { id, name } of blocks) {
-      if (tracked.has(id)) rows.push({ source: "Дневник плана", date, title: name,
-        minutes: Math.round(100 * tracked.get(id) / minute) / 100, recordedIn: "Хронос" });
+      if (tracked.get(id)) rows.push({ source: "Дневник плана", date, title: name,
+        milliseconds: tracked.get(id), minutes: tracked.get(id) / minute, recordedIn: "Хронос" });
     }
     const tracked = new Map(visibleDays.map(day => [day.date, day.tracked]));
     const automatic = new Set(blocks.map(column => column.id));
     for (const { date, id, type, title, minutes, value } of report.diary) {
-      if (type === "blocks" && automatic.has(id) && tracked.get(date)?.has(id)) continue;
-      rows.push({ source: "Дневник плана", date, title, minutes, value });
+      if (type === "blocks" && automatic.has(id) && tracked.get(date)?.get(id)) continue;
+      rows.push({ source: "Дневник плана", date, title, minutes, milliseconds: minutes == null ? undefined : minutes * minute, value });
     }
   }
   if (sources.has("inbox")) {
@@ -721,10 +719,17 @@ $("export-form").onsubmit = e => {
   const period = { from: dateKey(start), through: dateKey(new Date(+after - 1)) };
   const format = data.get("format");
   const fields = Object.keys(csvFields).filter(key => key === "source" || key === "date" || rows.some(row => Object.hasOwn(row, key)));
-  const csv = () => "\uFEFF" + [fields.map(key => csvCell(csvFields[key])).join(","),
-    ...rows.map(row => fields.map(key => csvCell(row[key])).join(","))].join("\r\n");
-  const json = () => JSON.stringify({ period, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, rows }, null, 2);
-  const file = new Blob([format === "json" ? json() : csv()], { type: format === "json" ? "application/json" : "text/csv;charset=utf-8" });
+  const json = format === "json";
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const parts = [json ? JSON.stringify({period,timeZone}).slice(0,-1) + ',"rows":[' :
+    "\uFEFF" + fields.map(key => csvCell(csvFields[key])).join(",")];
+  for (let i=0; i<rows.length; i+=256) {
+    const chunk = rows.slice(i,i+256);
+    parts.push(json ? (i ? "," : "") + chunk.map(row=>JSON.stringify(row)).join(",") :
+      "\r\n" + chunk.map(row => fields.map(key => csvCell(row[key])).join(",")).join("\r\n"));
+  }
+  if (json) parts.push("]}");
+  const file = new Blob(parts, { type: json ? "application/json" : "text/csv;charset=utf-8" });
   const url = URL.createObjectURL(file), link = document.createElement("a");
   link.href = url;
   link.download = `hub-statistics-${period.from}_${period.through}.${format}`;
@@ -739,9 +744,9 @@ hub.on("stats.activity-changed", () => { resetDiaryHistory(); activityDirty = tr
 hub.on("stats.report-changed", () => { resetDiaryHistory(); dataDirty = true; void refresh(); });
 hub.on("app.visibility", visible => { if (visible) { render(); void refresh(); } });
 hub.data.watch(categoryDisplayKey, render);
-hub.data.watch("categories/", () => { if (report) delete report.chart; void loadCategories().then(render).catch(showError); });
-hub.data.watch(legacyAssignments, () => { if (report) delete report.chart; render(); });
-hub.data.watch(namedAssignments, () => { if (report) delete report.chart; render(); });
-setInterval(() => { if (hub.visible && records.some(record => record.endedAt === null)) render(); }, 60000);
+hub.data.watch("categories/", () => { dataDirty=true; void loadCategories().then(refresh).catch(showError); });
+hub.data.watch(legacyAssignments, () => { dataDirty=true; void refresh(); });
+hub.data.watch(namedAssignments, () => { dataDirty=true; void refresh(); });
+setInterval(() => { if (hub.visible && records.some(record => record.endedAt === null)) { if (report?.chart) { dataDirty=true; void refresh(); } else render(); } }, 60000);
 H.icons(document.body);
 void loadCategories().then(() => { showScreen(hub.stats.initialScreen === "overview" ? "overview" : "dashboard"); }).catch(showError);

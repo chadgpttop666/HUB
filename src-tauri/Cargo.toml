@@ -1,6 +1,6 @@
 [package]
 name = "hub"
-version = "2.1.0"
+version = "2.2.0"
 description = "Личный хаб: оболочка, корзина, приложения в песочницах"
 edition = "2021"
 publish = false
@@ -13,6 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+jiff = { version = "0.2", features = ["serde", "tzdb-bundle-always"] }
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 tauri = { version = "2", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
@@ -37,14 +38,8 @@ tempfile = "3"
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
 
-[target.'cfg(any(windows, target_os = "android"))'.dependencies]
-jiff = { version = "0.2", features = ["serde", "tzdb-bundle-always"] }
-
 [target.'cfg(target_os = "android")'.dependencies]
 tauri-plugin-fs = "2"
-
-[dev-dependencies]
-jiff = { version = "0.2", features = ["serde", "tzdb-bundle-always"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri = { version = "2", features = ["devtools"] }
